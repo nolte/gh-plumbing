@@ -108,5 +108,21 @@ The fix is itself the guard for the class (the masking guard refuses the forms m
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| P2 hypothesis refuted: cause is `Checker.summary_text` skipping a statement whose last stage sends stdout elsewhere, not `numeric_printf_args` | specialist result | fixed directly | issue form 3 probes: develop `[]`, head `['VALUE']` | none |
+| `#` inside `${...}`/backticks read as a comment (develop refuses, head accepts, bash leaks); 881 of 20,000 | diff review @ 7cdd964 | fixed directly | `echo "$VALUE" > f ${x:- #} >&2` | none |
+| 344 of 200,000 newly accepted (`> f # >&2`) | diff review @ 7cdd964 | fixed directly (stream evidence read on the whole line) | verifier `run.py forms.jsonl` | none |
+| form 4 only on the bare statement; `>|`, globs, concatenation, arrays, assigned runner dirs, permissive mktemp | diff review @ 7cdd964 | fixed directly | `{ echo "$VALUE" >/dev/std"err"; } > f`, `echo "$VALUE" >| /dev/stderr` | none |
+| pipe in a trailing comment; here-string / `< <(...)` on a closer; quoted `2>&"1"` | diff review @ 7cdd964 | fixed directly | `echo "$VALUE" # | grep q > f`, `{ cat >&2; } <<< "$VALUE" > f` | none |
+| `RUNNER_FILES` took `> ""$GITHUB_OUTPUT` off the env-file rule; unset/local runner dir; `mktemp` function; quadratic closer inputs; `( cat >&2 ) > f <<<` | diff review @ 5bf46c9 | fixed directly | verifier probes `r2a.txt`-`r2d.txt`; n=400: 10.91 s -> 0.94 s | none |
+| pre-existing on develop: comment in a substitution holding `)`, one-line subshell into the summary, `1>` to the summary in a group, redirect on the continuation line of an open quote, exponential time on many open `$(` | diff review @ 5bf46c9 | documented under "Not covered"; to be filed after the green gate | verifier `r3_leaks.json` (692 leaking accepted forms, all in these classes) | to file |
+| obfuscated unset/alias/hash/`declare -l` spellings bypass the new trust rules (develop accepts too) | diff review @ 93e1e76 | documented under "Not covered" | `\unset RUNNER_TEMP` + `echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"` | to file |
+| `Allowed.line` binds the sink line, not the value's origin (pre-existing) | diff review @ 7cdd964 | documented in the `Allowed` docstring; to be filed | `install_dir="$1"` before the anchored line: no finding on develop or head | to file |
+| final gate: 0 of 410,000 newly accepted vs develop; blocking findings in code: 0 | diff review @ 93e1e76 | no findings requiring a code change | verifier `run4.py`; suite `3199 passed`; self-audit rc=0 | none |
+| abe5df1 (docs only) after the reviewed head | orchestrator check | AST without docstrings identical to 93e1e76 | `ast.dump` comparison: True | none |
 
 ## Dispatch log
+
+2026-11-27 P1-P3 dispatched to nolte-engineering:fullstack-developer - three commits; P2 hypothesis refuted and fixed at the real cause; new `Allowed.line` field
+2026-11-27 P4 dispatched to general-purpose - review @ 7cdd964 failed (1 regression class, sibling gaps); round 2 fixed them
+2026-11-28 P4 re-review @ 5bf46c9 - zero-newly-accepted gate holds; 5 flaws in new code fixed in round 3; 5 pre-existing classes documented
+2026-11-28 branch rebased onto origin/develop a465579; P4 final @ 93e1e76 - 0 of 410,000 newly accepted, 3199 passed, self-audit rc=0; docs-only commit abe5df1 follows
