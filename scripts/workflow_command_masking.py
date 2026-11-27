@@ -364,6 +364,9 @@ a `{ ...; } >> "$GITHUB_STEP_SUMMARY"` group, a function body (`f() {`,
 into `tee` there as a whole, its opening line included, unless it sends its
 own stdout into a file (to stderr or a standard stream it may still reach
 the summary: `>&2` under a closer's `>&`, `> /dev/stdout`, `> >(cat)`, #513)
+and its stderr not where stdout went before (`printf '%d' "$(shown "$v")"
+2>&1 >/dev/null` in a group, `if` or `for` redirected there writes printf's
+error, the masked but not encoded value in it, into the summary, #517)
 -- statements split at `;`, `&&`, `||` and a background
 `&` (`true & echo "$v" >> ...`, #513), openers and closers count anywhere at
 statement level (`echo "$v"; } >> ...` ends its group), and a closer redirected there whose
@@ -917,6 +920,11 @@ Refused although harmless (the summary rule errs towards a finding):
     reads every print of the line and doesn't take `md_code` as a mask --
     encode a masked value (`m=$(shown "$V")` on a line of its own, then
     `$(md_code "$m")`), or put the writes on lines of their own;
+  * a statement inside a group or compound redirected to the summary that
+    sends its stderr where stdout went and then its stdout into a file
+    (`echo "x $(shown "$V")" 2>&1 >/dev/null`, #517): read as a summary
+    write, whatever reaches stderr -- redirect stderr after stdout
+    (`>/dev/null 2>&1`), or encode the value;
   * a print to stderr inside a group or compound redirected to the summary
     by `>>` (`{ echo "x $(shown "$V")" >&2; } >> "$GITHUB_STEP_SUMMARY"`,
     #513): its text reaches the log, where the mask suffices, but it is
@@ -1042,6 +1050,11 @@ STDERR_TO_ENV_FILE = re.compile(
     r"""|(?<![0-9])0*2>&\s*0*1\b"""
     r"""|(?<![0-9])0*2>>?\|?\s*["']?/(?:dev/stdout\b|dev/fd/0*1\b|proc/self/fd/0*1\b)"""
     r"""|\|&""")
+# A duplication of stderr onto stdout (`2>&1`, `2>&01`, `2>/dev/stdout`,
+# `2>/dev/fd/1`, `2>/proc/self/fd/1`): before a stdout redirect elsewhere,
+# stderr keeps going where stdout went (#517).
+STDERR_TO_STDOUT = re.compile(
+    r"""(?<![0-9])0*2>&\s*0*1\b|(?<![0-9])0*2>>?\|?\s*["']?/(?:dev/stdout\b|dev/fd/0*1\b|proc/self/fd/0*1\b)""")
 # The most continuation lines an env-file heredoc's print call is joined over.
 JOINED_LINES = 50
 # The depth `canonical_shown` reads a line above a `def` from, so a closing
@@ -4184,7 +4197,13 @@ class Checker:
             # the statement's output (`true > f | echo "$v"`, #515); a
             # standard stream anywhere on it still keeps it read.
             tail = last_command(statement)
-            elsewhere = STDOUT_ELSEWHERE.search(unquoted(tail)) and not STD_STREAM.search(statement)
+            outs = list(STDOUT_ELSEWHERE.finditer(unquoted(tail)))
+            elsewhere = outs and not STD_STREAM.search(statement)
+            # Nor one whose stderr goes where stdout went before it does:
+            # `2>&1 >/dev/null` sends stderr -- printf's error, a command's
+            # message -- into the summary (#517).
+            if elsewhere and any(m.start() < outs[-1].start() for m in STDERR_TO_STDOUT.finditer(tail)):
+                elsewhere = False
             if not here and (not grouped_here or elsewhere):
                 continue
             # A pipeline: the summary gets the last command's output; every

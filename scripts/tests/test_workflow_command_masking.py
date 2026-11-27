@@ -4245,3 +4245,38 @@ def test_issue_517_a_target_from_the_step_s_env_is_the_log(tmp_path):
 ])
 def test_issue_517_a_target_the_guard_reads_as_a_plain_file_stays_unread(tmp_path, run):
     assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    "{{ printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; }} >> \"$GITHUB_STEP_SUMMARY\"",
+    "if true; then printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; fi >> \"$GITHUB_STEP_SUMMARY\"",
+    "for i in 1; do printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; done >> \"$GITHUB_STEP_SUMMARY\"",
+    "{{\nprintf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}\n}} >> \"$GITHUB_STEP_SUMMARY\"",
+    "{{ printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; }} | tee -a \"$GITHUB_STEP_SUMMARY\"",
+])
+@pytest.mark.parametrize("redirect", ["2>&1 >/dev/null", "2>&01 > f", "2>/dev/stdout >/dev/null"])
+def test_issue_517_a_numeric_printf_error_into_the_summary_through_a_group_is_refused(tmp_path, run, redirect):
+    # printf names the masked argument in its error, on stderr, which the
+    # statement sends where the group's stdout goes: into the summary,
+    # masked but not encoded.
+    assert "VALUE" in check(tmp_path, f"{HELPER}\n{run.format(redirect=redirect)}")
+
+
+def test_issue_517_a_numeric_printf_error_straight_into_the_summary_stays_refused(tmp_path):
+    assert "VALUE" in check(tmp_path, f'{HELPER}\nprintf \'%d\\n\' "$(shown "$VALUE")" 2>> "$GITHUB_STEP_SUMMARY"')
+
+
+@pytest.mark.parametrize("run", [
+    # stderr to the log: the mask suffices there.
+    "printf '%d\\n' \"$(shown \"$VALUE\")\" 2>&1 >/dev/null",
+    "printf 'x %d\\n' \"$(shown \"$VALUE\")\" > f",
+    # stderr redirected after stdout: both go to /dev/null.
+    "{ printf '%d\\n' \"$(shown \"$VALUE\")\" >/dev/null 2>&1; } >> \"$GITHUB_STEP_SUMMARY\"",
+    "{ command -v jq >/dev/null 2>&1; } >> \"$GITHUB_STEP_SUMMARY\"",
+])
+def test_issue_517_a_numeric_printf_error_that_does_not_reach_the_summary_stays_accepted(tmp_path, run):
+    assert check(tmp_path, f"{HELPER}\n{run}") == []
+
+
+def test_issue_517_a_command_s_stderr_into_the_summary_through_a_group_is_command_output(tmp_path):
+    assert guard.OUTPUT_NAME in check(tmp_path, '{ gh api x 2>&1 >/dev/null; } >> "$GITHUB_STEP_SUMMARY"')
