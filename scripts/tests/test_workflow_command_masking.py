@@ -4128,3 +4128,120 @@ def test_issue_515_a_stderr_print_on_a_heredoc_line_that_begins_with_a_value_lea
 
 def test_issue_515_a_masked_stderr_print_after_a_literal_on_a_heredoc_line_is_clean(tmp_path):
     assert check(tmp_path, f'{HELPER}\ncat > f <<EOF\n$(echo "x $(shown "$VALUE")" >&2)\nEOF') == []
+
+
+# --- #517: comment redirects, a stream redirect before a pipe, unreadable targets ------
+
+
+@pytest.mark.parametrize("run", [
+    # A redirect in the line's trailing comment is no redirect.
+    'echo "x $VALUE" # > f.txt',
+    'echo "x $VALUE" #> f.txt',
+    'echo "x $VALUE"; # > f.txt',
+    'cat <<EOF #> f.txt\nx $VALUE\nEOF',
+    '{ echo "x $VALUE"; } # > f.txt',
+    '{\necho "x $VALUE"\n} # > f.txt',
+])
+def test_issue_517_a_redirect_in_a_comment_leaves_the_print_on_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" > f.txt',
+    'echo "x # $VALUE" > f.txt',
+    'echo "x $VALUE" a#b > f.txt',
+    'echo "x $VALUE" $# > f.txt',
+    'echo "x $VALUE" ${#x} > f.txt',
+    'echo "x $VALUE" > f.txt # a comment',
+    # A heredoc line that starts with `#` is data, not a comment.
+    'cat <<EOF > f.txt\n# > /dev/stderr\nx $VALUE\nEOF',
+])
+def test_issue_517_a_hash_that_starts_no_comment_keeps_the_redirect(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("pipe", ["|", "|&"])
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" >&2 {pipe} grep q > f.txt',
+    'echo "x $VALUE" >&2 {pipe} sort > f.txt',
+    'echo "x $VALUE" 1>&2 {pipe} wc -l > f.txt',
+    'echo "x $VALUE" > /dev/stderr {pipe} echo a > f.txt',
+    'echo "x $VALUE" >&2 {pipe} : > f.txt',
+    'echo "x $VALUE" >&3 {pipe} sort > f.txt',
+    'echo a {pipe} echo "x $VALUE" >&2 {pipe} sort > f.txt',
+    'x=$(echo "x $VALUE" >&2 {pipe} sort > f.txt)',
+    # Controls refused before #517 as well.
+    'echo "x $VALUE" >&2 {pipe} cat > f.txt',
+    'echo "x $VALUE" >&2 {pipe} tee > f.txt',
+])
+def test_issue_517_a_stream_redirect_before_a_pipe_into_a_file_is_a_log_print(tmp_path, run, pipe):
+    # bash: `|&` adds 2>&1 after the stage's own redirects, so `>&2 |&`
+    # still prints to the log.
+    assert "VALUE" in check(tmp_path, run.format(pipe=pipe))
+
+
+@pytest.mark.parametrize("run", [
+    '{ cat >&2; } <<EOF > f.txt\nx $VALUE\nEOF',
+    '( cat >&2 ) <<EOF > f.txt\nx $VALUE\nEOF',
+    'if true; then cat >&2; fi <<EOF > f.txt\nx $VALUE\nEOF',
+    '{\ncat >&2\n} <<EOF > f.txt\nx $VALUE\nEOF',
+    '{ cat >&2; } <<EOF | grep q > f.txt\nx $VALUE\nEOF',
+])
+def test_issue_517_a_heredoc_fed_to_a_group_that_prints_to_stderr_is_a_log_line(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" | grep q > f.txt',
+    'echo "x $VALUE" 2>&1 | grep q > f.txt',
+    'echo "x $VALUE" 2>/dev/null | sort > f.txt',
+    '{ cat; } <<EOF > f.txt\nx $VALUE\nEOF',
+])
+def test_issue_517_a_pipeline_into_a_file_without_a_stream_redirect_stays_unread(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" >/dev/std"err"',
+    "echo \"x $VALUE\" > '/dev/'stderr",
+    'echo "x $VALUE" > \\/dev/stderr',
+    'echo "x $VALUE" > //dev/stderr',
+    'echo "x $VALUE" > /dev/./stderr',
+    'echo "x $VALUE" > /proc/1/fd/2',
+    'echo "x $VALUE" > ../../../../../dev/stderr',
+    'cat <<EOF >/dev/std"err"\nx $VALUE\nEOF',
+    '{ echo "x $VALUE"; } >/dev/std"err"',
+    'f=/dev/stderr; echo "x $VALUE" > "$f"',
+    'f=/dev/stderr\necho "x $VALUE" > "$f"',
+    'f="/dev/"stderr\necho "x $VALUE" >> "${f}"',
+    'f=out.txt\nf=/dev/stderr\necho "x $VALUE" > "$f"',
+    'read -r f\necho "x $VALUE" > "$f"',
+    'echo "x $VALUE" > "$1"',
+    'echo "x $VALUE" > "$(echo /dev/stderr)"',
+    'echo "x $VALUE" > "${f:-/dev/stderr}"',
+    'tmp=$(mktemp)\necho "x $VALUE" > "$tmp/../../dev/stderr"',
+    'f=/dev/stderr\ncat <<EOF > "$f"\nx $VALUE\nEOF',
+    'f=/dev/stderr\n{ echo "x $VALUE"; } > "$f"',
+    'f=/dev/stderr\necho "x $VALUE" | sort > "$f"',
+])
+def test_issue_517_a_redirect_target_the_guard_cannot_read_as_a_file_is_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_a_target_from_the_step_s_env_is_the_log(tmp_path):
+    env = "          VALUE: ${{ inputs.value }}\n          OUT: ${{ inputs.out }}\n"
+    assert "VALUE" in check(tmp_path, 'echo "x $VALUE" > "$OUT"', env=env)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" > /dev/null',
+    'echo "x $VALUE" > "$RUNNER_TEMP/x"',
+    'echo "x $VALUE" >> "${RUNNER_TEMP}/x.txt"',
+    'tmp=$(mktemp)\necho "x $VALUE" > "$tmp"',
+    'tmp="$(mktemp -d)"\necho "x $VALUE" > "$tmp"',
+    'notes=release-notes.md\necho "x $VALUE" > "$notes"',
+    'out="${RUNNER_TEMP}/out.txt"\necho "x $VALUE" > "$out"',
+    'out=$RUNNER_TEMP/a\necho "x $VALUE" | sort > "$out"',
+])
+def test_issue_517_a_target_the_guard_reads_as_a_plain_file_stays_unread(tmp_path, run):
+    assert check(tmp_path, run) == []

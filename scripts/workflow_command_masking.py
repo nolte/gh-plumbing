@@ -31,7 +31,11 @@ Predicate: EVERY line of a `run:` body that
     redirected to a file nor piped into commands the last of which sends its
     own stdout into one (`| tee out.log`, `|& cat` print it to the log, #513;
     `| sed p`, `| grep x` too, and a print at the end of a pipeline, `true |
-    echo "$V"`: what the last command writes reaches the log, #515), also
+    echo "$V"`: what the last command writes reaches the log, #515) --
+    but for a print in an earlier stage that sends its own stdout to stderr,
+    another descriptor or a standard stream, which prints to the log
+    whatever the last command does (`echo "$V" >&2 | grep q > f`, `|&` too:
+    bash adds its `2>&1` after the stage's own redirects, #517) --, also
     inside a process substitution -- a `>(...)`, or a `<(...)` read by `cat`
     (`cat <(echo "$V")`, #515) -- or next to a backtick substitution, the
     line read both with it blanked like a `$(...)` (`` echo `true | tee f`
@@ -57,7 +61,10 @@ Predicate: EVERY line of a `run:` body that
     closer pipes it into `tee` or `cat`, opened on a line of its own or not
     -- likewise a line
     of a shell heredoc (`cat <<EOF | tee out.log`; a line of one that starts
-    with `#` is data, not a comment, #513) --, a Python
+    with `#` is data, not a comment, #513; one fed to a group, compound or
+    subshell on its closer whose commands send their own stdout to stderr,
+    another descriptor or a standard stream, `{ cat >&2; } <<EOF > f`, the
+    group opened on an earlier line too, #517) --, a Python
     `print(...)`, `raise SystemExit(...)` or `sys.stdout/stderr.write(...)`, a
     Node `console.*(...)` or `process.stdout/stderr.write(...)` -- stdout
     counting when the heredoc's own stdout is not redirected or is piped into
@@ -70,7 +77,17 @@ Predicate: EVERY line of a `run:` body that
     print into a plain file is not read. A redirect to `/dev/stdout`,
     `/dev/stderr`, `/dev/fd/1` or `2`, `/proc/self/fd/1` or `2`, or into a
     process substitution (`> >(cat)`) is the log, not a file (#513), in
-    shell and on a heredoc's opener alike; so is a redirect of another
+    shell and on a heredoc's opener alike -- the target read as bash passes
+    it, its quotes and backslashes removed and `//` and `/./` collapsed
+    (`/dev/std"err"`, `\\/dev/stderr`, `//dev/stderr`), any path below `/dev`
+    but `/dev/null` or below `/proc`, or climbing there by `..`, failing
+    closed; and a target that expands anything but a plain `$name` or
+    `${name}` of a name the body assigns only `$(mktemp ...)` or such a plain
+    path (a literal, or a runner directory with a literal rest), or of a
+    runner directory (`RUNNER_TEMP`, `GITHUB_WORKSPACE`, ...): `f=/dev/stderr`
+    then `> "$f"`, `> "$OUT"` from `env:`, `> "$1"`, `> "$(cmd)"`, #517 --;
+    a redirect in a trailing comment is none (`echo "$V" # > f`, #517); so
+    is a redirect of another
     file descriptor (`2>> err.log`, `2> f`: the second `>` of `2>>` is no
     stdout redirect, #515) and a duplication of stdout after the last file
     redirect (`> f >&2`), on a print, a here-string, a group's closer and a
@@ -622,6 +639,12 @@ Not covered (each would need a parser this script doesn't have):
     (`N=1 &`), in a function that is never called or under `if false` still
     makes an otherwise unset name constant, though the print sees the name
     unset (or as the runner set it);
+  * a redirect target that is a standard stream by a route the guard
+    doesn't read as one (#517): a literal path that a symlink makes one
+    (`echo "$V" > f` where repository content holds `f -> /dev/stderr`),
+    a name the guard reads as a plain file that is reassigned in a way it
+    doesn't read as an assignment (`printf -v f /dev/stderr`, `eval`,
+    `source`, a nameref, `: "${f:=/dev/stderr}"`);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -794,6 +817,27 @@ of an unquoted shell heredoc err towards a finding, #515):
     so (`} | grep -q x`) -- mask the value, or redirect the last command's
     stdout (`| jq . > out.json`).
 
+Refused although harmless (the redirect target and pipeline-stage readings
+err towards a finding, #517):
+
+  * a stdout redirect whose target the guard can't read as a plain file
+    though bash writes one: an expansion of a name the step's `env:` sets
+    or the body assigns from anything but `$(mktemp ...)` or a plain path
+    (`out=$(dirname "$p")/x`, `read -r out`), of one assigned nowhere, a
+    `$name` inside single quotes (`> '$f'`, a literal file name), a path
+    that climbs out with `..` towards a `dev` or `proc` directory that
+    doesn't exist, and any other path below `/dev` but `/dev/null` (`>
+    /dev/tty`) -- the print is read as a log print, and the target's names
+    are charged to it (`echo x > "$V"` is refused by `V`: bash names a
+    target it can't open in its error, on stderr) -- assign the target a
+    literal or `$(mktemp)` on a line of its own, or build it from
+    `$RUNNER_TEMP`;
+  * a print in a pipeline stage before the last, or a group a heredoc is
+    fed to on its closer, that sends its own stdout to stderr, another
+    descriptor or a standard stream and then into a file after all (`echo
+    "$V" >&2 > g | grep q > f`, `{ cat >&2 > g; } <<EOF > f`): every such
+    print is read as a log print, as one in a group always was.
+
 Refused although harmless (the env-file line-start and the escape rules
 err towards a finding, #515):
 
@@ -889,6 +933,7 @@ import argparse
 import re
 import sys
 import unicodedata
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1513,7 +1558,58 @@ STDOUT_REDIRECT = re.compile(r"(?<![0-9&<>])(?:&(?=>>)|0*1(?=>>))?(?P<op>>>?)(?!
 STDOUT_DUP = re.compile(r"(?<![0-9])(?:0*1)?>&(?!\s*-)(?!\s*[A-Za-z_./])")
 
 
-def destination(text: str, backticks: bool = False) -> str:
+# A redirect's target word: plain characters, escapes and quoted pieces up to
+# the next blank or operator (`/dev/std"err"`, `"$f"`, `"${RUNNER_TEMP}"/x`).
+TARGET_WORD = re.compile(r"""\s*(?P<word>(?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)""")
+# An expansion in a target word the guard can read: a plain `$name` or
+# `${name}`. Any other (`${f:-x}`, `$(cmd)`, a backtick, `$1`) is not.
+TARGET_NAME = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# The runner's own directories: a target built from one with a literal rest
+# is a path below it, never a standard stream (unless the rest climbs out).
+RUNNER_DIRS = frozenset({"RUNNER_TEMP", "GITHUB_WORKSPACE", "GITHUB_ACTION_PATH", "RUNNER_TOOL_CACHE"})
+# The names a stdout redirect target may expand and still be read as a file
+# (#517): those the body assigns only a path that can't be a standard stream
+# (`file_target_names`), set by `audit_body` for the body it reads. Outside
+# it none is, and every expanded target is read as the log.
+FILE_TARGETS: ContextVar[frozenset[str]] = ContextVar("FILE_TARGETS", default=frozenset())
+
+
+def stream_path(path: str) -> bool:
+    """A literal path, its quotes and backslashes removed, may name a standard stream, a descriptor or a device (#517).
+
+    Read after collapsing `//` and `/./`: anything below `/dev` or `/proc`
+    but `/dev/null`, and any path that climbs out with `..` towards a `dev`
+    or `proc` directory (`../../dev/stderr` from the workspace is
+    `/dev/stderr`), failing closed.
+    """
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if path.startswith("/") and parts and parts[0] in ("dev", "proc") and parts != ["dev", "null"]:
+        return True
+    return ".." in parts and any(p in ("dev", "proc") for p in parts)
+
+
+def unreadable_target(word: str, files: frozenset[str] | None = None) -> bool:
+    """A stdout redirect's target word may be a standard stream, read as the log (#517).
+
+    The word with its quotes and backslashes removed is read as a path:
+    `/dev/std"err"` and `"/dev/"stderr` are `/dev/stderr` (`stream_path`).
+    An expansion in it must be a plain `$name` or `${name}` of a name in
+    `files` (FILE_TARGETS by default) or of one of the runner's directories,
+    read as a directory of its own (`"$tmpfile"`, `"${RUNNER_TEMP}/x"`); any
+    other expansion (`"$f"` with `f=/dev/stderr`, an input, `$(cmd)`) makes
+    the target unreadable, failing closed.
+    """
+    files = FILE_TARGETS.get() if files is None else files
+    for m in TARGET_NAME.finditer(word):
+        if (m.group(1) or m.group(2)) not in files | RUNNER_DIRS:
+            return True
+    rest = TARGET_NAME.sub("/s", word)
+    if re.search(r"[$`]", rest):
+        return True
+    return stream_path(re.sub(r"""\\(.)|["']""", r"\1", rest))
+
+
+def destination(text: str, backticks: bool = False, extended: bool = True) -> str:
     """Where a shell line's stdout goes: log, file, envfile, summary or pipe.
 
     A redirect to `/dev/stdout`, `/dev/stderr`, `/dev/fd/1` or `2`,
@@ -1521,7 +1617,12 @@ def destination(text: str, backticks: bool = False) -> str:
     log (#513), failing closed: one such redirect makes the line a log line,
     whatever other redirect it holds. Another descriptor's redirect (`2>>
     f`) leaves stdout on the log, and so does a duplication of stdout after
-    the last file redirect (`> f >&2`, #515). `backticks`: as in `unquoted`.
+    the last file redirect (`> f >&2`, #515). A redirect in the line's
+    trailing comment is no stdout redirect (`echo "$V" # > f` prints to the
+    log, #517); an env file, the summary or a pipe there is still read, as
+    before. So is a target the guard can't read as a plain file
+    (`unreadable_target`, #517). `backticks`: as in `unquoted`; `extended=False`
+    is the reading before #517, without those two rules.
     """
     bare = unquoted(text, backticks=backticks)
     if ENV_FILE.search(text):
@@ -1530,8 +1631,16 @@ def destination(text: str, backticks: bool = False) -> str:
         return "summary"
     if PIPE.search(bare):
         return "pipe"
+    if extended:
+        text = code_of(text)
+        bare = unquoted(text, backticks=backticks)
     redirects = list(STDOUT_REDIRECT.finditer(bare))
     if any(LOG_TARGET.match(text, m.end("op")) for m in redirects):
+        return "log"
+    # A target the guard can't read as a plain file: a stream path in quoted
+    # pieces, or an expansion it can't resolve (#517).
+    if extended and any(unreadable_target(w.group("word"))
+                        for m in redirects if (w := TARGET_WORD.match(text, m.end("op")))):
         return "log"
     # The last stdout redirect wins: `> f >&2` prints to the log (#515).
     if redirects and any(m.start() > redirects[-1].start() for m in STDOUT_DUP.finditer(bare)):
@@ -1605,18 +1714,60 @@ def partly_quoted_delimiter(text: str) -> bool:
     return False
 
 
-def heredoc_reading(text: str, match: re.Match) -> tuple[str, bool, bool, bool]:
+def heredoc_reading(text: str, match: re.Match, extended: bool = True) -> tuple[str, bool, bool, bool]:
     """How a heredoc opened by `match` on the shell line `text` is read: destination, piped, fd_logged, summary.
 
     Read from the whole line, its other statements' redirects included, not
     from the heredoc's own statement; `ambiguous_heredoc_opener` refuses a
-    line where the two differ (#515).
+    line where the two differ (#515), compared in the reading before #517
+    (`extended=False`, see `destination`), so a line refused as ambiguous
+    stays refused.
     """
     rest = text[:match.start()] + text[match.end():]
-    dest = destination(rest)
+    dest = destination(rest, extended=extended)
     piped = PIPE.search(unquoted(text[:match.start()] + " " + text[match.end():])) is not None
-    fd_logged = dest == "envfile" and destination(OTHER_FD_TO_ENV_FILE.sub(" ", rest)) == "log"
+    fd_logged = dest == "envfile" and destination(OTHER_FD_TO_ENV_FILE.sub(" ", rest), extended=extended) == "log"
     return dest, piped, fd_logged, writes_summary(rest)
+
+
+def heredoc_on_closer(text: str, match: re.Match) -> bool:
+    """The heredoc opened by `match` is fed to a group, compound or subshell on its closer (#517).
+
+    `} <<EOF`, `done <<EOF`, `fi <<EOF`, `) <<EOF`: the heredoc's command is
+    the closer, its lines the input of the commands inside.
+    """
+    bare = unquoted(text[:match.start()])
+    seps = [*PIPELINE_SPLIT.finditer(bare), *PIPE.finditer(bare)]
+    last = max(seps, key=lambda m: m.end(), default=None)
+    words = (bare[last.end():] if last else bare).split()
+    if words:
+        return words[0] in CLOSERS
+    return last is not None and last.group() == ")"
+
+
+def closed_group(units: list[Logical], head: str) -> str:
+    """The text of the group a line's `head` closes, back to its opener, comments removed (#517).
+
+    Read statement by statement from `head` back over the shell lines before
+    it, counting openers and closers (`segment_role`) and a subshell's `(`
+    and `)`; failing closed, every earlier shell line counts where the
+    opener isn't found.
+    """
+    def balance(text: str) -> int:
+        net = 0
+        for _, bare, sep in statements_of(code_of(text)):
+            opens, closes = segment_role(bare)
+            net += opens - closes + {"(": 1, ")": -1}.get(sep, 0)
+        return net
+
+    texts, net = [code_of(head)], balance(head)
+    for unit in reversed(units):
+        if net >= 0:
+            break
+        if unit.lang == "sh" and not is_comment(unit.text):
+            texts.append(code_of(unit.text))
+            net += balance(unit.text)
+    return "\n".join(reversed(texts))
 
 
 HEREDOC_OPENER_NAME = "<heredoc opener>"
@@ -1685,7 +1836,7 @@ def ambiguous_heredoc_opener(text: str) -> bool:
         if closes > depth:
             keep.add(n)
         depth = max(depth - closes, 0) + opens
-    reading = heredoc_reading(text, match)
+    reading = heredoc_reading(text, match, extended=False)
 
     def without(kept: set[int]) -> tuple[str, bool, bool, bool]:
         alone = list(text)
@@ -1693,7 +1844,7 @@ def ambiguous_heredoc_opener(text: str) -> bool:
             if n not in kept:
                 alone[a:b] = " " * (b - a)
         alone_text = "".join(alone)
-        return heredoc_reading(alone_text, HEREDOC.search(alone_text))
+        return heredoc_reading(alone_text, HEREDOC.search(alone_text), extended=False)
 
     if without(keep) != reading:
         return True
@@ -1751,6 +1902,14 @@ def logical_lines(lines: list[str]) -> list[Logical]:
         if match and not text.lstrip().startswith("#"):
             command = text[:match.start()]
             dest, piped, fd_logged, summary = heredoc_reading(text, match)
+            if dest in ("file", "pipe") and heredoc_on_closer(text, match) \
+                    and to_std_stream(closed_group(out, text[:match.start()])):
+                # Fed to a group, compound or subshell on its closer, whose
+                # commands send their own stdout to stderr, another
+                # descriptor or a standard stream: they print it to the log,
+                # whatever the closer's redirect (`{ cat >&2; } <<EOF > f`,
+                # the group opened on an earlier line too, #517).
+                dest = "log"
             # Quoted delimiter: text the shell leaves alone. Unquoted: the
             # shell expands it -- in a Python or Node heredoc too, before the
             # interpreter reads it (see UNQUOTED_NAME).
@@ -1980,9 +2139,10 @@ def reaches_log(text: str, backticks: bool = False, tails: bool = True) -> bool:
     sed's arguments, `echo "$V" | sed p` the value, `true | echo "$V"` the
     print at the end. Failing closed: what the commands after a print do
     with its text isn't read, so `echo "$V" | grep -q x` reads as a log print
-    too. `tails=False` is the reading before #515, without that rule.
+    too. `tails=False` is the reading before #515, without that rule (nor
+    #517's in `destination`).
     """
-    dest = destination(text, backticks)
+    dest = destination(text, backticks, tails)
     return dest == "log" or (dest == "pipe" and (
         pipes_to_log(text, backticks) or (tails and destination(last_command(text, backticks), backticks) == "log")))
 
@@ -2259,16 +2419,26 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         logs = reaches_log(text[a:b], backticks, extended)
         # Logged only by its last command (#515): a print that sends its own
         # stdout into a file before the next pipe doesn't feed it.
-        by_tail = logs and destination(text[a:b], backticks) == "pipe" and not pipes_to_log(text[a:b], backticks)
-        if logs:
+        by_tail = logs and destination(text[a:b], backticks, extended) == "pipe" \
+            and not pipes_to_log(text[a:b], backticks)
+        if logs or (extended and PIPE.search(bare, a, b)):
             # Every print word of the pipeline, each to its statement's end:
             # one after a prefix, by its path or quoted too (`print_words`).
             found = {p.start(1): p for p in [*print_words(text, a, b), *prints] if a <= p.start(1) < b}
             for at in sorted(found):
                 m = found[at]
-                if by_tail:
+                if not logs:
+                    # A pipeline whose last command writes a file: a print in
+                    # a stage before it that sends its own stdout to stderr,
+                    # another descriptor or a standard stream prints to the
+                    # log all the same (`echo "$V" >&2 | grep q > f`, `|&`
+                    # too, #517), as one in a group does.
                     pipe = PIPE.search(bare, m.end(), b)
-                    if destination(text[at:pipe.start() if pipe else b], backticks) == "file":
+                    if pipe is None or not to_std_stream(text[at:pipe.start()]):
+                        continue
+                elif by_tail:
+                    pipe = PIPE.search(bare, m.end(), b)
+                    if destination(text[at:pipe.start() if pipe else b], backticks, extended) == "file":
                         continue
                 end = STATEMENT_END.search(bare, m.end(), b)
                 logged[at] = (m, end.start() if end else b)
@@ -4838,8 +5008,43 @@ def env_line_leads(checker: "Checker", k: int, envfile: set[int]) -> bool:
     return False
 
 
+# `$(mktemp ...)`, quoted or not: a fresh file, never a standard stream.
+MKTEMP = re.compile(r"""^("?)\$\(\s*mktemp\b[^()`]*\)\1$""")
+
+
+def file_target_names(body: Body) -> frozenset[str]:
+    """The names a stdout redirect target may expand and still be read as a file (#517, FILE_TARGETS).
+
+    A name the body assigns -- and the step's `env:` doesn't set -- whose
+    every assignment is `$(mktemp ...)` or a path that isn't a standard
+    stream (`unreadable_target` with no names of the body's own: a literal,
+    or one of the runner's directories with a literal rest). An assignment
+    the guard reads as unknown (`read`, `for`, an append, an element) or
+    from any other expansion leaves the name out, failing closed.
+    """
+    assigned: dict[str, list[str | None]] = {}
+    for unit in logical_lines(body.lines):
+        for name, rhs in assignments(unit):
+            assigned.setdefault(name, []).append(rhs)
+    return frozenset(
+        name for name, values in assigned.items()
+        if name not in body.env and name not in RUNNER_DIRS and all(
+            rhs is not None and not rhs.startswith("+")
+            and (MKTEMP.match(rhs) is not None or not unreadable_target(rhs, frozenset()))
+            for rhs in values))
+
+
 def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Allowed, ...] = ALLOWED,
                used: set[Allowed] | None = None) -> list[dict]:
+    token = FILE_TARGETS.set(file_target_names(body))
+    try:
+        return _audit_body(body, siblings, entries, used)
+    finally:
+        FILE_TARGETS.reset(token)
+
+
+def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
+                used: set[Allowed] | None) -> list[dict]:
     checker = Checker(body, siblings if siblings is not None else [body], entries,
                       used if used is not None else set())
     findings = []
