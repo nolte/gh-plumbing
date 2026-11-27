@@ -64,7 +64,12 @@ Predicate: EVERY line of a `run:` body that
     with `#` is data, not a comment, #513; one fed to a group, compound or
     subshell on its closer whose commands send their own stdout to stderr,
     another descriptor or a standard stream, `{ cat >&2; } <<EOF > f`, the
-    group opened on an earlier line too, #517) --, a Python
+    group opened on an earlier line too, #517 -- and so is a here-string or
+    a `< <(...)` fed to such a group, `{ cat >&2; } <<< "$V" > f`; one fed
+    to a group whose commands write an env file is read as an env-file
+    heredoc, and one fed to a group that writes the summary as a summary
+    heredoc as well, `{`, `cat >> "$GITHUB_OUTPUT"`, `} <<EOF > f`, #517) --,
+    a Python
     `print(...)`, `raise SystemExit(...)` or `sys.stdout/stderr.write(...)`, a
     Node `console.*(...)` or `process.stdout/stderr.write(...)` -- stdout
     counting when the heredoc's own stdout is not redirected or is piped into
@@ -77,17 +82,26 @@ Predicate: EVERY line of a `run:` body that
     print into a plain file is not read. A redirect to `/dev/stdout`,
     `/dev/stderr`, `/dev/fd/1` or `2`, `/proc/self/fd/1` or `2`, or into a
     process substitution (`> >(cat)`) is the log, not a file (#513), in
-    shell and on a heredoc's opener alike -- the target read as bash passes
-    it, its quotes and backslashes removed and `//` and `/./` collapsed
-    (`/dev/std"err"`, `\\/dev/stderr`, `//dev/stderr`), any path below `/dev`
-    but `/dev/null` or below `/proc`, or climbing there by `..`, failing
-    closed; and a target that expands anything but a plain `$name` or
-    `${name}` of a name the body assigns only `$(mktemp ...)` or such a plain
-    path (a literal, or a runner directory with a literal rest), or of a
-    runner directory (`RUNNER_TEMP`, `GITHUB_WORKSPACE`, ...): `f=/dev/stderr`
-    then `> "$f"`, `> "$OUT"` from `env:`, `> "$1"`, `> "$(cmd)"`, #517 --;
-    a redirect in a trailing comment is none (`echo "$V" # > f`, #517); so
-    is a redirect of another
+    shell and on a heredoc's opener alike -- and so is, since #517, every
+    stdout target (after `>`, `>>`, `>|`, also on a statement inside a
+    group, compound or subshell and on a pipeline stage, `to_std_stream`)
+    the guard can't read as a plain file with certainty (`unreadable_target`):
+    one with a glob character (`/de?/stderr`) or a leading `~`; a literal, read with its
+    quotes and backslashes removed and `//` and `/./` collapsed
+    (`/dev/std"err"`, `\\/dev/stderr`, `//dev/stderr`), below `/dev` but
+    `/dev/null`, below `/proc` or climbing there by `..`; and one with an
+    expansion unless the whole word is one plain `$name` or `${name}` of an
+    env file, the summary or a name the body assigns only `$(mktemp ...)`
+    (options and literal arguments, no command list) or a literal plain
+    path, or the word starts with `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`,
+    `$GITHUB_ACTION_PATH/` or `$RUNNER_TOOL_CACHE/` -- one neither the body
+    nor the step's `env:` sets -- followed by a literal rest without `..`:
+    `f=/dev/stderr` then `> "$f"`, `> "$OUT"` from `env:`, `> "/$p/x"`,
+    `f=(/dev/stderr)`, `> "$1"`, `> "$(cmd)"`. What takes a line off the log
+    -- a file redirect, a pipe -- is read only on the line without its
+    trailing comment, what keeps it there on the whole line (#517): `echo
+    "$V" # > f` and `echo "$V" # | grep q > f` print to the log, `echo "$V"
+    > f # >&2` is read as before; so is a redirect of another
     file descriptor (`2>> err.log`, `2> f`: the second `>` of `2>>` is no
     stdout redirect, #515) and a duplication of stdout after the last file
     redirect (`> f >&2`), on a print, a here-string, a group's closer and a
@@ -363,10 +377,15 @@ a `{ ...; } >> "$GITHUB_STEP_SUMMARY"` group, a function body (`f() {`,
 `function f {`) or a `for`/`while`/`until`/`if` compound redirected or piped
 into `tee` there as a whole, its opening line included, unless it sends its
 own stdout into a file (to stderr or a standard stream it may still reach
-the summary: `>&2` under a closer's `>&`, `> /dev/stdout`, `> >(cat)`, #513)
+the summary: `>&2` under a closer's `>&`, `> /dev/stdout`, `> >(cat)`, #513,
+or a target the guard can't read as a plain file, `> "$f"`, #517) -- read
+on the code, a redirect in a trailing comment taking nothing out (#517) --
 and its stderr not where stdout went before (`printf '%d' "$(shown "$v")"
 2>&1 >/dev/null` in a group, `if` or `for` redirected there writes printf's
-error, the masked but not encoded value in it, into the summary, #517)
+error, the masked but not encoded value in it, into the summary, #517; the
+target read as bash passes it, `2>&"1"`, `2>/dev/std"out"`, and failing
+closed a duplication onto a descriptor other than 2, `2>&3`, `2>&$fd`, and a
+target the guard can't read as a plain file but a stderr path)
 -- statements split at `;`, `&&`, `||` and a background
 `&` (`true & echo "$v" >> ...`, #513), openers and closers count anywhere at
 statement level (`echo "$v"; } >> ...` ends its group), and a closer redirected there whose
@@ -643,11 +662,24 @@ Not covered (each would need a parser this script doesn't have):
     makes an otherwise unset name constant, though the print sees the name
     unset (or as the runner set it);
   * a redirect target that is a standard stream by a route the guard
-    doesn't read as one (#517): a literal path that a symlink makes one
-    (`echo "$V" > f` where repository content holds `f -> /dev/stderr`),
-    a name the guard reads as a plain file that is reassigned in a way it
-    doesn't read as an assignment (`printf -v f /dev/stderr`, `eval`,
-    `source`, a nameref, `: "${f:=/dev/stderr}"`);
+    doesn't read as one (#517): a relative literal path after a `cd` or
+    `pushd` into `/dev`, `/dev/fd` or `/` (`cd /dev; echo "$V" > stderr`), a
+    literal path that a symlink makes one (`ln -s /dev/stderr f`, or
+    repository content holding one), a name the guard reads as a plain file
+    that is reassigned in a way it doesn't read as an assignment (`printf -v
+    f /dev/stderr`, `eval`, `source`, a nameref, `: "${f:=/dev/stderr}"`) or
+    only in a branch that doesn't run (`if false; then f=out; fi`), and an
+    env-file or summary variable the body rebinds (`GITHUB_OUTPUT=/dev/stderr`);
+  * a stream written by a command rather than a redirect (#517): `tee
+    /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
+    /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
+    printed (`echo "$V" > f; cat f`), and a function that prints to stderr
+    fed a heredoc, a here-string or a pipe at its call (`fn() { cat >&2;
+    }`, then `fn <<EOF > f`): what a command or a function called elsewhere
+    does with its input isn't read;
+  * a `#` inside ANSI-C quoting with an escaped quote (`$'\\' #'`): the
+    quotes are read as `'\\'`, so what follows reads as a comment and its
+    redirects -- a `>&2` too -- as quoted text (#517);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -825,16 +857,28 @@ err towards a finding, #517):
 
   * a stdout redirect whose target the guard can't read as a plain file
     though bash writes one: an expansion of a name the step's `env:` sets
-    or the body assigns from anything but `$(mktemp ...)` or a plain path
-    (`out=$(dirname "$p")/x`, `read -r out`), of one assigned nowhere, a
-    `$name` inside single quotes (`> '$f'`, a literal file name), a path
-    that climbs out with `..` towards a `dev` or `proc` directory that
-    doesn't exist, and any other path below `/dev` but `/dev/null` (`>
-    /dev/tty`) -- the print is read as a log print, and the target's names
-    are charged to it (`echo x > "$V"` is refused by `V`: bash names a
-    target it can't open in its error, on stderr) -- assign the target a
-    literal or `$(mktemp)` on a line of its own, or build it from
-    `$RUNNER_TEMP`;
+    or the body assigns from anything but `$(mktemp ...)` or a literal plain
+    path (`out=$(dirname "$p")/x`, `read -r out`, `out="$dir/x"`), of one
+    assigned nowhere, a name joined into a word (`> "$dir/x"`, `>
+    "${out}.bak"`), a runner directory the body or `env:` sets, a `$name`
+    inside single quotes (`> '$f'`, a literal file name), a glob character
+    bash wouldn't expand (`> "a[1].txt"`), a path that climbs out with `..`
+    towards a `dev` or `proc` directory that doesn't exist, and any other
+    path below `/dev` but `/dev/null` (`> /dev/tty`) -- also inside a group,
+    compound or subshell and on a pipeline stage -- the print is read as a
+    log print, and the target's names are charged to it (`echo x > "$V"`
+    is refused by `V`: bash names a target it can't open in its error, on
+    stderr) -- assign the target a literal or `$(mktemp)` on a line of its
+    own and redirect to the whole name (`> "$out"`), or build it from
+    `$RUNNER_TEMP/` and literals;
+  * a line whose trailing comment holds a pipe or a stream redirect (`echo
+    "$V" > f # | cat`, `> f # >&2`), or a `#` the guard takes for a comment's
+    start though bash doesn't (`> f ${x:- #}`): what takes the line off the
+    log is read only before that `#`, so the print is read as a log print --
+    keep such text out of the comment; and a print on a line that leaves a
+    `$(`, `<(` or `>(` open, whatever its redirects (`echo "$V" > f
+    "$(`, then `date`, then `)"`): read as a log print -- keep the
+    substitution on one line;
   * a print in a pipeline stage before the last, or a group a heredoc is
     fed to on its closer, that sends its own stdout to stderr, another
     descriptor or a standard stream and then into a file after all (`echo
@@ -923,9 +967,10 @@ Refused although harmless (the summary rule errs towards a finding):
     `$(md_code "$m")`), or put the writes on lines of their own;
   * a statement inside a group or compound redirected to the summary that
     sends its stderr where stdout went and then its stdout into a file
-    (`echo "x $(shown "$V")" 2>&1 >/dev/null`, #517): read as a summary
-    write, whatever reaches stderr -- redirect stderr after stdout
-    (`>/dev/null 2>&1`), or encode the value;
+    (`echo "x $(shown "$V")" 2>&1 >/dev/null`, #517), or stderr onto a
+    descriptor other than 2 or a target the guard can't read (`2>&3`, `2>
+    "$err"`): read as a summary write, whatever reaches stderr -- redirect
+    stderr after stdout (`>/dev/null 2>&1`), or encode the value;
   * a print to stderr inside a group or compound redirected to the summary
     by `>>` (`{ echo "x $(shown "$V")" >&2; } >> "$GITHUB_STEP_SUMMARY"`,
     #513): its text reaches the log, where the mask suffices, but it is
@@ -1051,11 +1096,9 @@ STDERR_TO_ENV_FILE = re.compile(
     r"""|(?<![0-9])0*2>&\s*0*1\b"""
     r"""|(?<![0-9])0*2>>?\|?\s*["']?/(?:dev/stdout\b|dev/fd/0*1\b|proc/self/fd/0*1\b)"""
     r"""|\|&""")
-# A duplication of stderr onto stdout (`2>&1`, `2>&01`, `2>/dev/stdout`,
-# `2>/dev/fd/1`, `2>/proc/self/fd/1`): before a stdout redirect elsewhere,
-# stderr keeps going where stdout went (#517).
-STDERR_TO_STDOUT = re.compile(
-    r"""(?<![0-9])0*2>&\s*0*1\b|(?<![0-9])0*2>>?\|?\s*["']?/(?:dev/stdout\b|dev/fd/0*1\b|proc/self/fd/0*1\b)""")
+# A redirect of stderr (`2>&...`, `2> ...`, `2>> ...`, `2>| ...`), read by
+# `stderr_to_stdout` with its target word.
+STDERR_REDIRECT = re.compile(r"(?<![0-9&<>])0*2(?P<op>>&|>>?)")
 # The most continuation lines an env-file heredoc's print call is joined over.
 JOINED_LINES = 50
 # The depth `canonical_shown` reads a line above a `def` from, so a closing
@@ -1205,7 +1248,9 @@ class Allowed:
     that is exactly that text, leading and trailing blanks aside, and not a
     comment -- where the body holds two such lines, it covers neither (#517):
     a reason read by hand for one line covers no other line of the file, and
-    the entry is stale when that line is gone, changed or repeated.
+    the entry is stale when that line is gone, changed or repeated. It binds
+    the line, not the value's origin: what the line's value holds is still
+    the reason's, read by hand.
     `sink` is the channel the reason holds for:
     "log" (log lines and env files) or "summary" (`$GITHUB_STEP_SUMMARY`) --
     a value safe on a command channel is not safe in Markdown, so an entry
@@ -1559,9 +1604,6 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
 # A stdout redirect whose target is the log after all: a standard stream by
 # its path, or a process substitution (`> >(cat)`), whose output the guard
 # doesn't follow (#513).
-# A redirect of stdout to stderr or to a standard stream, anywhere in a
-# statement, quoted or not (`>&2`, `>&1`, `> "/dev/stderr"`, `> >(cat)`).
-STD_STREAM = re.compile(r"""(?<![0-9])>&\s*[12]\b|/dev/std(?:out|err)\b|/dev/fd/0*[12]\b|/proc/self/fd/0*[12]\b|>\(""")
 LOG_TARGET = re.compile(r"""\s*(?:["']?(?:/dev/std(?:out|err)|/dev/fd/0*[12]|/proc/self/fd/0*[12])\b|>\()""")
 
 
@@ -1578,19 +1620,31 @@ STDOUT_DUP = re.compile(r"(?<![0-9])(?:0*1)?>&(?!\s*-)(?!\s*[A-Za-z_./])")
 
 
 # A redirect's target word: plain characters, escapes and quoted pieces up to
-# the next blank or operator (`/dev/std"err"`, `"$f"`, `"${RUNNER_TEMP}"/x`).
-TARGET_WORD = re.compile(r"""\s*(?P<word>(?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)""")
-# An expansion in a target word the guard can read: a plain `$name` or
-# `${name}`. Any other (`${f:-x}`, `$(cmd)`, a backtick, `$1`) is not.
-TARGET_NAME = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-# The runner's own directories: a target built from one with a literal rest
-# is a path below it, never a standard stream (unless the rest climbs out).
+# the next blank or operator (`/dev/std"err"`, `"$f"`, `"${RUNNER_TEMP}"/x`),
+# after the `|` of `>|`.
+TARGET_WORD = re.compile(r"""\|?\s*(?P<word>(?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)""")
+# A target word, its double quotes removed, that is one plain `$name` or
+# `${name}`, or one that starts with one followed by `/`.
+WHOLE_NAME = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+LEADING_NAME = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=/)")
+# The runner's own directories: a target that starts with one, then `/` and a
+# literal rest that doesn't climb out with `..`, is a path below it.
 RUNNER_DIRS = frozenset({"RUNNER_TEMP", "GITHUB_WORKSPACE", "GITHUB_ACTION_PATH", "RUNNER_TOOL_CACHE"})
-# The names a stdout redirect target may expand and still be read as a file
-# (#517): those the body assigns only a path that can't be a standard stream
-# (`file_target_names`), set by `audit_body` for the body it reads. Outside
-# it none is, and every expanded target is read as the log.
+# The runner's env files and the summary: a whole target word that names one
+# is that file, read by the env-file and summary rules, as everywhere else
+# (a body that rebinds one is not covered, see the module docstring).
+RUNNER_FILES = frozenset({"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STATE", "GITHUB_PATH", "GITHUB_STEP_SUMMARY"})
+# What a stdout redirect target may expand and still be read as a file
+# (#517), set by `audit_body` for the body it reads (`file_target_names`):
+# the names the body assigns only a path that can't be a standard stream,
+# and the runner directories neither the body nor the step's `env:` sets.
+# Outside it neither is, and every expanded target is read as the log.
 FILE_TARGETS: ContextVar[frozenset[str]] = ContextVar("FILE_TARGETS", default=frozenset())
+TRUSTED_DIRS: ContextVar[frozenset[str]] = ContextVar("TRUSTED_DIRS", default=frozenset())
+# A stdout redirect with a target word: `>`, `>>`, `>|`, `1>`, `1>>`, `&>`,
+# `&>>` -- not another descriptor's (`2> f`), a duplication (`>&2`) or a
+# process substitution (`> >(cat)`).
+STDOUT_TARGET = re.compile(r"(?<![0-9&<>])(?:&|0*1)?>>?(?![&(>])")
 
 
 def stream_path(path: str) -> bool:
@@ -1607,25 +1661,43 @@ def stream_path(path: str) -> bool:
     return ".." in parts and any(p in ("dev", "proc") for p in parts)
 
 
-def unreadable_target(word: str, files: frozenset[str] | None = None) -> bool:
-    """A stdout redirect's target word may be a standard stream, read as the log (#517).
+def unreadable_target(word: str, files: frozenset[str] | None = None, dirs: frozenset[str] | None = None) -> bool:
+    """A redirect's target word may be a standard stream, read as the log (#517).
 
-    The word with its quotes and backslashes removed is read as a path:
-    `/dev/std"err"` and `"/dev/"stderr` are `/dev/stderr` (`stream_path`).
-    An expansion in it must be a plain `$name` or `${name}` of a name in
-    `files` (FILE_TARGETS by default) or of one of the runner's directories,
-    read as a directory of its own (`"$tmpfile"`, `"${RUNNER_TEMP}/x"`); any
-    other expansion (`"$f"` with `f=/dev/stderr`, an input, `$(cmd)`) makes
-    the target unreadable, failing closed.
+    The guard believes a plain file only where it can read the word with
+    certainty, as bash passes it:
+
+      * a word with a glob character (`*`, `?`, `[`) or a leading `~` is
+        unreadable: bash may expand it (`/de?/stderr`);
+      * a word without an expansion is read as a path, its quotes and
+        backslashes removed (`/dev/std"err"`, `\\/dev/stderr`: `stream_path`);
+      * a word that is one plain `$name` or `${name}`, double-quoted or not,
+        is a file where `files` (FILE_TARGETS by default) holds the name, or
+        the name is an env file or the summary (RUNNER_FILES);
+      * a word that starts with a plain expansion of a runner directory in
+        `dirs` (TRUSTED_DIRS by default), then `/` and a literal rest without
+        a `..` component, is a file below it (`"${RUNNER_TEMP}/x"`);
+      * any other word with an expansion -- a name joined into a word
+        (`"/$p/stderr"`, `"$f/x"`), `$1`, `${f:-x}`, `$(cmd)`, a backtick, a
+        `$` next to a single quote or a backslash -- is unreadable.
     """
     files = FILE_TARGETS.get() if files is None else files
-    for m in TARGET_NAME.finditer(word):
-        if (m.group(1) or m.group(2)) not in files | RUNNER_DIRS:
-            return True
-    rest = TARGET_NAME.sub("/s", word)
-    if re.search(r"[$`]", rest):
+    dirs = TRUSTED_DIRS.get() if dirs is None else dirs
+    if re.search(r"[*?\[]", word) or word.startswith("~"):
         return True
-    return stream_path(re.sub(r"""\\(.)|["']""", r"\1", rest))
+    if not re.search(r"[$`]", word):
+        return stream_path(re.sub(r"""\\(.)|["']""", r"\1", word))
+    if re.search(r"['\\`]", word):
+        return True
+    plain = word.replace('"', "")
+    whole = WHOLE_NAME.fullmatch(plain)
+    if whole:
+        return (whole.group(1) or whole.group(2)) not in files | RUNNER_FILES
+    lead = LEADING_NAME.match(plain)
+    if lead and (lead.group(1) or lead.group(2)) in dirs:
+        rest = plain[lead.end():]
+        return "$" in rest or ".." in rest.split("/")
+    return True
 
 
 def destination(text: str, backticks: bool = False, extended: bool = True) -> str:
@@ -1636,39 +1708,57 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
     log (#513), failing closed: one such redirect makes the line a log line,
     whatever other redirect it holds. Another descriptor's redirect (`2>>
     f`) leaves stdout on the log, and so does a duplication of stdout after
-    the last file redirect (`> f >&2`, #515). A redirect in the line's
-    trailing comment is no stdout redirect (`echo "$V" # > f` prints to the
-    log, #517); an env file, the summary or a pipe there is still read, as
-    before. So is a target the guard can't read as a plain file
-    (`unreadable_target`, #517). `backticks`: as in `unquoted`; `extended=False`
-    is the reading before #517, without those two rules.
+    the last file redirect (`> f >&2`, #515).
+
+    Since #517 what takes the line off the log -- a file redirect, a pipe --
+    is read only on the line without its trailing comment (`code_of`), and
+    what keeps it there -- a stream target, a target the guard can't read as
+    a plain file (`unreadable_target`), a duplication of stdout after the
+    last file redirect -- on the whole line, as before: `echo "$V" # > f`
+    and `echo "$V" # | grep q > f` print to the log, and a `#` the guard
+    takes for a comment's start though bash doesn't (`${x:- #}`, a
+    backtick's) can only make the reading stricter. A line that leaves a
+    `$(`, `<(` or `>(` open is read as the log: the statement goes on, its
+    redirects too, on the next line (`echo "$V" > f $(true #`, then `) >&2`).
+    `backticks`: as in `unquoted`; `extended=False` is the reading before
+    #517.
     """
     bare = unquoted(text, backticks=backticks)
     if ENV_FILE.search(text):
         return "envfile"
     if writes_summary(text, backticks):
         return "summary"
-    if PIPE.search(bare):
-        return "pipe"
-    if extended:
-        text = code_of(text)
-        bare = unquoted(text, backticks=backticks)
     redirects = list(STDOUT_REDIRECT.finditer(bare))
+    if not extended:
+        if PIPE.search(bare):
+            return "pipe"
+        if any(LOG_TARGET.match(text, m.end("op")) for m in redirects):
+            return "log"
+        if redirects and any(m.start() > redirects[-1].start() for m in STDOUT_DUP.finditer(bare)):
+            return "log"
+        for m in redirects:
+            if ENV_FILE.search(text[m.start():]):
+                return "envfile"
+            return "file"
+        return "log"
+    if opens_substitution(text):
+        return "log"  # a substitution over lines: what follows on the next line is the statement's too
+    code = len(code_of(text))
+    if PIPE.search(bare, 0, code):
+        return "pipe"
+    if PIPE.search(bare):
+        return "log"  # a pipe in the comment only: no pipe, but no file redirect believed either
     if any(LOG_TARGET.match(text, m.end("op")) for m in redirects):
         return "log"
-    # A target the guard can't read as a plain file: a stream path in quoted
-    # pieces, or an expansion it can't resolve (#517).
-    if extended and any(unreadable_target(w.group("word"))
-                        for m in redirects if (w := TARGET_WORD.match(text, m.end("op")))):
+    if any(unreadable_target(w.group("word")) for m in redirects if (w := TARGET_WORD.match(text, m.end("op")))):
         return "log"
+    files = [m for m in redirects if m.start() < code]
     # The last stdout redirect wins: `> f >&2` prints to the log (#515).
-    if redirects and any(m.start() > redirects[-1].start() for m in STDOUT_DUP.finditer(bare)):
+    if not files or any(m.start() > files[-1].start() for m in STDOUT_DUP.finditer(bare)):
         return "log"
-    for m in redirects:
-        if ENV_FILE.search(text[m.start():]):
-            return "envfile"
-        return "file"
-    return "log"
+    if ENV_FILE.search(text[files[0].start():]):
+        return "envfile"
+    return "file"
 
 
 def writes_summary(text: str, backticks: bool = False) -> bool:
@@ -1755,7 +1845,18 @@ def heredoc_on_closer(text: str, match: re.Match) -> bool:
     `} <<EOF`, `done <<EOF`, `fi <<EOF`, `) <<EOF`: the heredoc's command is
     the closer, its lines the input of the commands inside.
     """
-    bare = unquoted(text[:match.start()])
+    return fed_on_closer(text, match.start())
+
+
+def closer_inputs(text: str) -> list[int]:
+    """Offsets of every here-string (`<<<`) and input process substitution (`< <(...)`, `<(...)`) on a line (#517)."""
+    found = [m.start() for m in re.finditer(r"<<<", unquoted(text))]
+    return found + [start - 2 for kind, start, _ in process_substitutions(text) if kind == "<"]
+
+
+def fed_on_closer(text: str, at: int) -> bool:
+    """What stands at offset `at` -- a heredoc, a here-string, `< <(...)` -- is the input of a closer (#517)."""
+    bare = unquoted(text[:at]).rstrip().removesuffix("<")
     seps = [*PIPELINE_SPLIT.finditer(bare), *PIPE.finditer(bare)]
     last = max(seps, key=lambda m: m.end(), default=None)
     words = (bare[last.end():] if last else bare).split()
@@ -1921,14 +2022,21 @@ def logical_lines(lines: list[str]) -> list[Logical]:
         if match and not text.lstrip().startswith("#"):
             command = text[:match.start()]
             dest, piped, fd_logged, summary = heredoc_reading(text, match)
-            if dest in ("file", "pipe") and heredoc_on_closer(text, match) \
-                    and to_std_stream(closed_group(out, text[:match.start()])):
-                # Fed to a group, compound or subshell on its closer, whose
+            if heredoc_on_closer(text, match):
+                # Fed to a group, compound or subshell on its closer, the
+                # group opened on an earlier line too (#517): whose commands
+                # write an env file, the heredoc is read as one written there
+                # (`cat >> "$GITHUB_OUTPUT"`, then `} <<EOF > f`); whose
                 # commands send their own stdout to stderr, another
-                # descriptor or a standard stream: they print it to the log,
-                # whatever the closer's redirect (`{ cat >&2; } <<EOF > f`,
-                # the group opened on an earlier line too, #517).
-                dest = "log"
+                # descriptor or a standard stream, as one printed to the log
+                # whatever the closer's redirect (`{ cat >&2; } <<EOF > f`);
+                # and whose commands write the summary, as a summary heredoc.
+                group = closed_group(out, text[:match.start()])
+                if dest != "envfile" and ENV_FILE.search(group):
+                    dest = "envfile"
+                elif dest in ("file", "pipe") and to_std_stream(group):
+                    dest = "log"
+                summary = summary or writes_summary(group)
             # Quoted delimiter: text the shell leaves alone. Unquoted: the
             # shell expands it -- in a Python or Node heredoc too, before the
             # interpreter reads it (see UNQUOTED_NAME).
@@ -2068,9 +2176,37 @@ def to_std_stream(text: str) -> bool:
 
     `>&2`, `1>&2`, `>&02`, `>&3`, `>&"$fd"`, `> /dev/stderr`, `>/dev/fd/2`,
     `> >(cat)`: a group's file redirect doesn't take such a print off the
-    log. Failing closed: a path counts wherever it stands on the statement.
+    log. Failing closed: a path counts wherever it stands on the statement,
+    and so does a stdout target the guard can't read as a plain file, read
+    as `destination` reads one (`>/dev/std"err"`, `> "$f"` with
+    `f=/dev/stderr`, `>| /dev/stderr`, `1> /de?/stderr`, #517).
     """
-    return bool(STDOUT_DUP.search(unquoted(text)) or STREAM_PATH.search(text))
+    bare = unquoted(text)
+    return bool(STDOUT_DUP.search(bare) or STREAM_PATH.search(text) or any(
+        unreadable_target(w.group("word")) for m in STDOUT_TARGET.finditer(bare)
+        if (w := TARGET_WORD.match(text, m.end()))))
+
+
+def stderr_to_stdout(text: str, before: int) -> bool:
+    """A redirect of stderr before offset `before` of `text` sends it where stdout goes (#517).
+
+    `2>&1`, `2>&01`, `2>/dev/stdout`, `2>/dev/fd/1`, `2>/proc/self/fd/1`,
+    read on the target word as bash passes it (`2>&"1"`, `2>/dev/std"out"`)
+    -- and, failing closed, a duplication onto any descriptor but 2 or a
+    closing `-` (`2>&3`, `2>&$fd`), and a file target the guard can't read
+    as a plain file (`unreadable_target`) but a literal stderr path.
+    """
+    bare = unquoted(text)
+    for m in STDERR_REDIRECT.finditer(bare, 0, before):
+        w = TARGET_WORD.match(text, m.end())
+        word = w.group("word") if w else ""
+        plain = re.sub(r"""\\(.)|["']""", r"\1", word)
+        if m.group("op") == ">&":
+            if re.search(r"[$`]", word) or not re.fullmatch(r"0*2|-", plain):
+                return True
+        elif unreadable_target(word) and not re.fullmatch(r"/+dev/+(?:stderr|fd/+0*2)|/+proc/+self/+fd/+0*2", plain):
+            return True
+    return False
 
 
 OPENERS = {"{", "for", "while", "until", "select", "if", "case"}
@@ -2167,8 +2303,13 @@ def reaches_log(text: str, backticks: bool = False, tails: bool = True) -> bool:
 
 
 def last_command(text: str, backticks: bool = False) -> str:
-    """The last command of a shell pipeline: the text after its last `|` (or `|&`)."""
-    pipes = list(PIPE.finditer(unquoted(text, backticks=backticks)))
+    """The last command of a shell pipeline: the text after its last `|` (or `|&`).
+
+    The last pipe of the line's code, not of its trailing comment (#517):
+    `echo "$V" | sort # | grep q > f` ends in `sort`. The command keeps the
+    comment, which `destination` reads as it reads one.
+    """
+    pipes = list(PIPE.finditer(unquoted(code_of(text), backticks=backticks)))
     return text[pipes[-1].end():].removeprefix("&") if pipes else text
 
 
@@ -2472,6 +2613,10 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 stage = head[pipes[-1].end():].lstrip("&") if pipes else head
                 words = [w for w in stage.split() if w not in ("!", "{", "time", "then", "do", "else")]
                 read = bool(words and words[0].rsplit("/", 1)[-1] == "cat")
+                # Fed to a group on its closer whose commands print to stderr
+                # or a standard stream, whatever the closer's redirect (`{
+                # cat >&2; } < <(echo "$V") > f`, #517).
+                read = read or (fed_on_closer(text, start - 2) and to_std_stream(code_of(text[:start - 2])))
             # Its own prints, read as on a line of their own and placed back;
             # in a `<(...)` nothing reads to the log, only those that send
             # their own stdout to stderr or a standard stream.
@@ -2856,6 +3001,12 @@ def sink_units(units: list[Logical]) -> set[int]:
             sinks.add(k)
         if unit.lang == "sh":
             dest = destination(text)
+            if any(fed_on_closer(text, at) and to_std_stream(closed_group(units[:k], text[:at]))
+                   for at in closer_inputs(text)):
+                # A here-string or `< <(...)` fed to a group on its closer
+                # whose commands print to stderr or a standard stream (`{ cat
+                # >&2; } <<< "$V" > f`, the group opened earlier too, #517).
+                sinks.add(k)
             if dest == "envfile":
                 sinks.add(k)
             elif (logged_prints(text)
@@ -4205,13 +4356,16 @@ class Checker:
             # Of a pipeline, only its last command's: what that one writes is
             # the statement's output (`true > f | echo "$v"`, #515); a
             # standard stream anywhere on it still keeps it read.
+            # A redirect elsewhere is read on the code, not in a trailing
+            # comment, and a stream target -- one the guard can't read as a
+            # plain file too (`to_std_stream`) -- anywhere keeps it (#517).
             tail = last_command(statement)
-            outs = list(STDOUT_ELSEWHERE.finditer(unquoted(tail)))
-            elsewhere = outs and not STD_STREAM.search(statement)
+            outs = list(STDOUT_ELSEWHERE.finditer(unquoted(code_of(tail))))
+            elsewhere = outs and not to_std_stream(statement)
             # Nor one whose stderr goes where stdout went before it does:
             # `2>&1 >/dev/null` sends stderr -- printf's error, a command's
             # message -- into the summary (#517).
-            if elsewhere and any(m.start() < outs[-1].start() for m in STDERR_TO_STDOUT.finditer(tail)):
+            if elsewhere and stderr_to_stdout(tail, outs[-1].start()):
                 elsewhere = False
             if not here and (not grouped_here or elsewhere):
                 continue
@@ -5037,38 +5191,47 @@ def env_line_leads(checker: "Checker", k: int, envfile: set[int]) -> bool:
 
 
 # `$(mktemp ...)`, quoted or not: a fresh file, never a standard stream.
-MKTEMP = re.compile(r"""^("?)\$\(\s*mktemp\b[^()`]*\)\1$""")
+MKTEMP = re.compile(r"""^("?)\$\(\s*mktemp\b[^()`;|&<>]*\)\1$""")
 
 
-def file_target_names(body: Body) -> frozenset[str]:
-    """The names a stdout redirect target may expand and still be read as a file (#517, FILE_TARGETS).
+def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
+    """What a stdout redirect target may expand and still be read as a file (#517: FILE_TARGETS, TRUSTED_DIRS).
 
-    A name the body assigns -- and the step's `env:` doesn't set -- whose
-    every assignment is `$(mktemp ...)` or a path that isn't a standard
-    stream (`unreadable_target` with no names of the body's own: a literal,
-    or one of the runner's directories with a literal rest). An assignment
-    the guard reads as unknown (`read`, `for`, an append, an element) or
-    from any other expansion leaves the name out, failing closed.
+    The runner directories (RUNNER_DIRS) that neither the body assigns
+    anywhere (`RUNNER_TEMP=/dev`, `export ...`, `read`, `for`) nor the step's
+    `env:` sets; and the names the body assigns -- the step's `env:` doesn't
+    set them -- whose every assignment is `$(mktemp ...)`, options and
+    literal arguments only (no `;`, `|`, `&`, `<`, `>`, `(` or backtick), or
+    a path `unreadable_target` reads as a plain file with no name of the
+    body's own: a literal, or one of those directories with a literal rest.
+    An assignment the guard reads as unknown (`read`, `for`, an append, an
+    element), an array (`f=(...)`) or any other expansion leaves the name
+    out, failing closed.
     """
     assigned: dict[str, list[str | None]] = {}
     for unit in logical_lines(body.lines):
         for name, rhs in assignments(unit):
             assigned.setdefault(name, []).append(rhs)
-    return frozenset(
+    dirs = frozenset(RUNNER_DIRS - assigned.keys() - body.env.keys())
+    names = frozenset(
         name for name, values in assigned.items()
         if name not in body.env and name not in RUNNER_DIRS and all(
             rhs is not None and not rhs.startswith("+")
-            and (MKTEMP.match(rhs) is not None or not unreadable_target(rhs, frozenset()))
+            and (MKTEMP.match(rhs) is not None
+                 or ("(" not in rhs and not unreadable_target(rhs, frozenset(), dirs)))
             for rhs in values))
+    return names, dirs
 
 
 def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Allowed, ...] = ALLOWED,
                used: set[Allowed] | None = None) -> list[dict]:
-    token = FILE_TARGETS.set(file_target_names(body))
+    names, dirs = file_target_names(body)
+    tokens = FILE_TARGETS.set(names), TRUSTED_DIRS.set(dirs)
     try:
         return _audit_body(body, siblings, entries, used)
     finally:
-        FILE_TARGETS.reset(token)
+        TRUSTED_DIRS.reset(tokens[1])
+        FILE_TARGETS.reset(tokens[0])
 
 
 def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],

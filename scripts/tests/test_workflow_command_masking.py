@@ -4330,3 +4330,129 @@ def test_issue_517_a_line_entry_covers_only_its_line(tmp_path):
     findings, stale = guard.audit(tmp_path, (entry, *(e for e in guard.ALLOWED if e.path == "*")))
     assert [f["line"] for f in findings if guard.ENV_LEADING in f["message"]] == [2 + 11]
     assert entry not in stale
+
+
+# --- #517 review: what takes a print off the log is read only where it is certain ------
+
+
+@pytest.mark.parametrize("run", [
+    # R1: a `#` bash doesn't read as a comment's start cuts nothing that keeps the print on the log.
+    'echo "$VALUE" > f ${x:- #} >&2',
+    'echo "$VALUE" > f ${x:+ #} >&2',
+    'echo "$VALUE" > f ${x- #} > /dev/stderr',
+    'echo "$VALUE" > f ${x/ #/y} >&2',
+    'echo "$VALUE" > f `echo #` >&2',
+    'echo "$VALUE" > f `true #` > /dev/stderr',
+    # R2: a stream redirect in the comment is still read, as before #517.
+    'echo "$VALUE" >> f # >&2',
+    'echo "$VALUE" >| /dev/stderr # >&2',
+    'echo "$VALUE" > /de?/stderr # >&2',
+    # R5: a pipe in the comment takes nothing off the log.
+    'echo "$VALUE" # | grep q > f',
+    'echo "$VALUE" #| grep q > f',
+    'echo "$VALUE" # |& grep q > f',
+    'echo "$VALUE" | sort # | grep q > f',
+    'cat <<EOF # | grep q > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_a_comment_takes_no_print_off_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    # R3: one target reading inside a group, a compound, a subshell and a pipeline stage.
+    '{ echo "$VALUE" >/dev/std"err"; } > f',
+    '( echo "$VALUE" > /dev/std\\err ) > /dev/null',
+    'if true; then echo "$VALUE" > "/dev/"stderr; fi > f',
+    'f=/dev/stderr\n{ echo "$VALUE" > "$f"; } > g',
+    'f=/dev/stderr\necho "$VALUE" > "$f" | grep q > g',
+    'echo "$VALUE" >/dev/std"err" | grep q > g',
+    'f=/dev/stdout\n{ echo "$VALUE" >> "$f"; } >> "$GITHUB_STEP_SUMMARY"',
+    'if true; then cat <<< "$VALUE" > /dev/std\\err; fi &>> "$GITHUB_STEP_SUMMARY"',
+    '{\n  cat >/dev/std"err"\n} <<EOF > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_a_quoted_or_variable_stream_target_is_read_inside_groups(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    # R4: targets the guard can't read as a plain file.
+    'echo "$VALUE" >| /dev/stderr',
+    'f=/dev/stderr\necho "$VALUE" >| "$f"',
+    'echo "$VALUE" > /de?/stderr',
+    'echo "$VALUE" > /d*/stderr',
+    'echo "$VALUE" > /de[v]/fd/2',
+    'd=/\necho "$VALUE" > "${d}dev/stderr"',
+    'p=dev\necho "$VALUE" > "/$p/stderr"',
+    'a=/de\necho "$VALUE" > "${a}v/stderr"',
+    'f=/\necho "$VALUE" > "$f/dev/stderr"',
+    'x=..\necho "$VALUE" > "$RUNNER_TEMP/$x/$x/$x/dev/stderr"',
+    'echo "$VALUE" > "$RUNNER_TEMP/../../dev/stderr"',
+    'f=(/dev/stderr)\necho "$VALUE" > "$f"',
+    'RUNNER_TEMP=/dev\necho "$VALUE" > "$RUNNER_TEMP/stderr"',
+    'export RUNNER_TEMP=/dev\necho "$VALUE" > "$RUNNER_TEMP/stderr"',
+    'GITHUB_WORKSPACE=/dev\necho "$VALUE" > "$GITHUB_WORKSPACE/stderr"',
+    "tmp=$(mktemp >/dev/null; echo /dev/stderr)\necho \"$VALUE\" > \"$tmp\"",
+    "tmp=$(mktemp -u | sed 's|.*|/dev/stderr|')\necho \"$VALUE\" > \"$tmp\"",
+])
+def test_issue_517_review_a_target_built_in_a_way_the_guard_cannot_read_is_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_review_a_runner_directory_set_in_the_step_s_env_is_not_trusted(tmp_path):
+    env = "          VALUE: ${{ inputs.value }}\n          RUNNER_TEMP: ${{ inputs.dir }}\n"
+    assert "VALUE" in check(tmp_path, 'echo "$VALUE" > "$RUNNER_TEMP/x"', env=env)
+
+
+@pytest.mark.parametrize("run", [
+    # R6: input fed to a group on its closer.
+    '{ cat >&2; } <<< "$VALUE" > f',
+    '{ cat >&2; } < <(echo "$VALUE") > f',
+    '{\n  cat >&2\n} <<< "$VALUE" > f',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} <<EOF > f\n$VALUE\nEOF',
+    '{\n  cat >> "$GITHUB_ENV"\n} <<EOF > f\n$VALUE\nEOF',
+    'if true; then\n  cat >> "$GITHUB_STATE"\nfi <<EOF > f\n$VALUE\nEOF',
+    'for i in 1; do\n  cat >> "$GITHUB_PATH"\ndone <<EOF > f\n$VALUE\nEOF',
+    '(\n  cat >> "$GITHUB_OUTPUT"\n) <<EOF > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_input_fed_to_a_group_on_its_closer_is_read_where_the_group_writes(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_review_a_masked_heredoc_fed_to_an_env_file_group_keeps_the_line_start_rule(tmp_path):
+    run = f'{HELPER}\n{{\n  cat >> "$GITHUB_OUTPUT"\n}} <<EOF > f\n$(shown "$VALUE")\nEOF'
+    assert guard.ENV_LEADING in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("redirect", ['2>&"1" >/dev/null', '2>/dev/std"out" >/dev/null', '2>&$one >/dev/null',
+                                      "2>&3 >/dev/null", '2> "$err" >/dev/null'])
+def test_issue_517_review_stderr_sent_where_stdout_went_is_read_as_bash_passes_it(tmp_path, redirect):
+    # R7: printf (or any command, `<command output>`) names the masked but not
+    # encoded value in its error, which reaches the summary.
+    run = f'{HELPER}\none=1\n{{ printf "%d" "$(shown "$VALUE")" {redirect}; }} >> "$GITHUB_STEP_SUMMARY"'
+    assert "VALUE" in check(tmp_path, run)
+    run = f'{HELPER}\none=1\n{{ ls "x $(shown "$VALUE")" {redirect}; }} >> "$GITHUB_STEP_SUMMARY"'
+    assert guard.OUTPUT_NAME in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "$VALUE" > f # a note',
+    '{ ls x >/dev/null 2>&1; } >> "$GITHUB_STEP_SUMMARY"',
+    '{ ls x 2>/dev/null >/dev/null; } >> "$GITHUB_STEP_SUMMARY"',
+    '{ ls x 2>&- >/dev/null; } >> "$GITHUB_STEP_SUMMARY"',
+    'echo "$VALUE" > "${RUNNER_TEMP}/a/b.txt"',
+    'out="${RUNNER_TEMP}/x"\n{ echo "$VALUE"; } > "$out"',
+    'tmp=$(mktemp)\necho "$VALUE" | sort > "$tmp"',
+    '{ cat; } <<< "x $VALUE" > f',
+])
+def test_issue_517_review_a_target_or_stderr_the_guard_reads_with_certainty_stays_accepted(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    'echo "$VALUE" > f $(true #\n) >&2',
+    'echo "$VALUE" > f <( #\n) >/dev/fd/2',
+    'printf \'%s\\n\' "$VALUE" >| f $(true #\n) >> "$GITHUB_OUTPUT"',
+])
+def test_issue_517_review_a_print_whose_substitution_goes_on_over_lines_is_a_log_print(tmp_path, run):
+    # The statement's redirects go on on the next line, which the guard reads as a line of its own.
+    assert "VALUE" in check(tmp_path, run)
