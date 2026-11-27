@@ -98,12 +98,14 @@ Predicate: EVERY line of a `run:` body that
     quote at most on either side; `""$GITHUB_OUTPUT` is unreadable), or one
     plain `$name` or `${name}` of a name the body assigns only `$(mktemp
     ...)` (options and literal arguments, no command list, and no function
-    or alias `mktemp` in the body) or a literal plain path -- not an env
-    file's or the summary's variable (`f=$GITHUB_OUTPUT`) -- and never
-    empties or rebinds otherwise (`unset`, `local x`, `declare -n`, `printf
-    -v`), or the word starts with `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`,
-    `$GITHUB_ACTION_PATH/` or `$RUNNER_TOOL_CACHE/` -- one neither the body
-    (`unset` and `local` included) nor the step's `env:` sets -- followed by
+    or alias `mktemp` in the body in the spellings the guard reads, see
+    "Not covered") or a literal plain path -- not an env file's or the
+    summary's variable (`f=$GITHUB_OUTPUT`) -- and never empties or rebinds
+    otherwise in the spellings the guard reads (`unset`, `local x`,
+    `declare -n`, `printf -v`; see "Not covered"), or the word starts with
+    `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`, `$GITHUB_ACTION_PATH/` or
+    `$RUNNER_TOOL_CACHE/` -- one neither the body (`unset` and `local`
+    included, in those spellings) nor the step's `env:` sets -- followed by
     a literal rest without `..`:
     `f=/dev/stderr` then `> "$f"`, `> "$OUT"` from `env:`, `> "/$p/x"`,
     `f=(/dev/stderr)`, `> "$1"`, `> "$(cmd)"`. What takes a line off the log
@@ -675,10 +677,23 @@ Not covered (each would need a parser this script doesn't have):
     `pushd` into `/dev`, `/dev/fd` or `/` (`cd /dev; echo "$V" > stderr`), a
     literal path that a symlink makes one (`ln -s /dev/stderr f`, or
     repository content holding one), a name the guard reads as a plain file
-    that is reassigned in a way it doesn't read as an assignment (`printf -v
-    f /dev/stderr`, `eval`, `source`, a nameref, `: "${f:=/dev/stderr}"`) or
-    only in a branch that doesn't run (`if false; then f=out; fi`), and an
-    env-file or summary variable the body rebinds (`GITHUB_OUTPUT=/dev/stderr`);
+    that is reassigned in a way it doesn't read as an assignment (`printf
+    -vf /dev/stderr`, `-v` glued to the name -- `printf -v f` is read --,
+    `eval`, `source`, a nameref from another name, `declare -n r=f` then
+    `r=/dev/stderr`, `: "${f:=/dev/stderr}"`) or only in a branch that
+    doesn't run (`if false; then f=out; fi`), and an env-file or summary
+    variable the body rebinds (`GITHUB_OUTPUT=/dev/stderr`);
+  * a trusted name, runner directory or `mktemp` emptied or rebound in a
+    spelling the guard doesn't read (#517), each followed by `echo "$V" >
+    "$RUNNER_TEMP/dev/stderr"` (or `> "$f"`, `> "$tmp"`) and printing the
+    value to the log: `\\unset RUNNER_TEMP`, `un""set RUNNER_TEMP`, `unset
+    "RUNNER_TEMP[0]"`, `n=RUNNER_TEMP; unset $n`, `fn() { unset "$1"; }; fn
+    RUNNER_TEMP`; an attribute that changes the value (`declare -l
+    f=/DEV/STDERR`); an alias of `mktemp` in another spelling (`shopt -s
+    expand_aliases`, then `alias -- mktemp='echo /dev/stderr'` or `alias x=y
+    mktemp=...`), `hash -p /bin/echo mktemp` (then `tmp=$(mktemp
+    /dev/stderr)`) and a definition through `eval` (`eval 'mktemp() { ...
+    }'`);
   * a stream written by a command rather than a redirect (#517): `tee
     /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
     /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
@@ -708,18 +723,21 @@ Not covered (each would need a parser this script doesn't have):
     redirect, though bash reads `# x) > f` as the comment and the
     substitution goes on (#517);
   * a redirect on the continuation line of a quote, a `${`, a backtick or a
-    `$'...'` left open (`echo "$V" > f "`, then `" >&2`): each line is read
-    on its own, so the `>&2` is no redirect of the print (#517); likewise a
+    `$'...'` left open (`echo "$V" > f "`, then `" >&2`; `echo "$V" > f x"`,
+    then `"y >> "$GITHUB_OUTPUT"`, which writes the raw value into the env
+    file): each line is read on its own, so the `>&2` or `>>` is no redirect
+    of the print (#517); likewise a
     line ending in an escaped backslash (`echo "$V" \\\\`), read as joined
     to the next line (`# > f`);
   * in a one-line subshell redirected into the summary, a print that isn't
     its last statement (`( echo "x $(shown "$V")"; true ) >>
     "$GITHUB_STEP_SUMMARY"`, `( ... || true ) >> ...`): read as before, as
     the summary write of the last statement only (#517);
-  * a stdout redirect into the summary or an env file by `1>` inside a
-    group redirected into a file (`{ echo "$V" 1> "$GITHUB_STEP_SUMMARY";
-    } > f`): `1>` is read as the log, the group's `> f` takes the print off
-    it (#517);
+  * a stdout redirect into the summary by `1>` inside a group redirected
+    into a file (`{ echo "$V" 1> "$GITHUB_STEP_SUMMARY"; } > f`): `1>` is
+    read as the log, the group's `> f` takes the print off it (#517); into
+    an env file the line is read by the env-file rule (`{ echo "$V" 1>
+    "$GITHUB_OUTPUT"; } > f` is refused);
   * many `$(` left open on one line: the guard's reading of nested
     substitutions takes time exponential in their number (pathological
     input, #517);
