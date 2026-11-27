@@ -64,11 +64,14 @@ Predicate: EVERY line of a `run:` body that
     with `#` is data, not a comment, #513; one fed to a group, compound or
     subshell on its closer whose commands send their own stdout to stderr,
     another descriptor or a standard stream, `{ cat >&2; } <<EOF > f`, the
-    group opened on an earlier line too, #517 -- and so is a here-string or
-    a `< <(...)` fed to such a group, `{ cat >&2; } <<< "$V" > f`; one fed
-    to a group whose commands write an env file is read as an env-file
-    heredoc, and one fed to a group that writes the summary as a summary
-    heredoc as well, `{`, `cat >> "$GITHUB_OUTPUT"`, `} <<EOF > f`, #517) --,
+    group opened on an earlier line too, #517; one fed to a group whose
+    commands write an env file is read as an env-file heredoc, and one fed
+    to a group that writes the summary as a summary heredoc as well, `{`,
+    `cat >> "$GITHUB_OUTPUT"`, `} <<EOF > f`, #517 -- and a line with a
+    here-string or a `< <(...)` fed to a closer -- after `}`, `done`, `fi`,
+    `esac` or a subshell's `)` and its redirects, `( cat >&2 ) > f <<<
+    "$V"` -- of a group that does any of these is a log line, read whole by
+    the log rule, every input of the line counting, #517) --,
     a Python
     `print(...)`, `raise SystemExit(...)` or `sys.stdout/stderr.write(...)`, a
     Node `console.*(...)` or `process.stdout/stderr.write(...)` -- stdout
@@ -90,12 +93,18 @@ Predicate: EVERY line of a `run:` body that
     quotes and backslashes removed and `//` and `/./` collapsed
     (`/dev/std"err"`, `\\/dev/stderr`, `//dev/stderr`), below `/dev` but
     `/dev/null`, below `/proc` or climbing there by `..`; and one with an
-    expansion unless the whole word is one plain `$name` or `${name}` of an
-    env file, the summary or a name the body assigns only `$(mktemp ...)`
-    (options and literal arguments, no command list) or a literal plain
-    path, or the word starts with `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`,
+    expansion unless the whole word is an env file or the summary in the
+    spelling the env-file and summary rules read (`"$GITHUB_OUTPUT"`, one
+    quote at most on either side; `""$GITHUB_OUTPUT` is unreadable), or one
+    plain `$name` or `${name}` of a name the body assigns only `$(mktemp
+    ...)` (options and literal arguments, no command list, and no function
+    or alias `mktemp` in the body) or a literal plain path -- not an env
+    file's or the summary's variable (`f=$GITHUB_OUTPUT`) -- and never
+    empties or rebinds otherwise (`unset`, `local x`, `declare -n`, `printf
+    -v`), or the word starts with `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`,
     `$GITHUB_ACTION_PATH/` or `$RUNNER_TOOL_CACHE/` -- one neither the body
-    nor the step's `env:` sets -- followed by a literal rest without `..`:
+    (`unset` and `local` included) nor the step's `env:` sets -- followed by
+    a literal rest without `..`:
     `f=/dev/stderr` then `> "$f"`, `> "$OUT"` from `env:`, `> "/$p/x"`,
     `f=(/dev/stderr)`, `> "$1"`, `> "$(cmd)"`. What takes a line off the log
     -- a file redirect, a pipe -- is read only on the line without its
@@ -680,6 +689,40 @@ Not covered (each would need a parser this script doesn't have):
   * a `#` inside ANSI-C quoting with an escaped quote (`$'\\' #'`): the
     quotes are read as `'\\'`, so what follows reads as a comment and its
     redirects -- a `>&2` too -- as quoted text (#517);
+  * a here-string or `< <(...)` fed to a group on its closer that writes an
+    env file or the summary (`{`, `cat >> "$GITHUB_OUTPUT"`, `} <<<
+    "$(shown "$V")" > f`): read by the log rule only, so a masked value
+    passes, though neither the env-file line-start nor the summary's
+    encoding rule is applied to it; and one fed to a group without any
+    redirect, whose output goes to the log (`{ cat; } <<< "$V"`, `{ cat;
+    } < <(echo "$V")`, `( cat ) <<< "$V"`): read as before #517, unread,
+    since `while read ...; done <<< "$V"` reads the same way (#517);
+  * an env file or the summary named in a spelling ENV_FILE and
+    SUMMARY_FILE don't read (`>> ""$GITHUB_STEP_SUMMARY`, `2>>
+    ""$GITHUB_STEP_SUMMARY`, on a group's closer too): read as the log, not
+    as that file, so a masked but not encoded value passes into the summary
+    (#517);
+  * a comment inside a substitution whose text, on a later line, holds the
+    substitution's `)` (`echo "$V" $(true # x) > f`, then `)`): the guard
+    reads the `)` on the first line as the end and `> f` as the print's
+    redirect, though bash reads `# x) > f` as the comment and the
+    substitution goes on (#517);
+  * a redirect on the continuation line of a quote, a `${`, a backtick or a
+    `$'...'` left open (`echo "$V" > f "`, then `" >&2`): each line is read
+    on its own, so the `>&2` is no redirect of the print (#517); likewise a
+    line ending in an escaped backslash (`echo "$V" \\\\`), read as joined
+    to the next line (`# > f`);
+  * in a one-line subshell redirected into the summary, a print that isn't
+    its last statement (`( echo "x $(shown "$V")"; true ) >>
+    "$GITHUB_STEP_SUMMARY"`, `( ... || true ) >> ...`): read as before, as
+    the summary write of the last statement only (#517);
+  * a stdout redirect into the summary or an env file by `1>` inside a
+    group redirected into a file (`{ echo "$V" 1> "$GITHUB_STEP_SUMMARY";
+    } > f`): `1>` is read as the log, the group's `> f` takes the print off
+    it (#517);
+  * many `$(` left open on one line: the guard's reading of nested
+    substitutions takes time exponential in their number (pathological
+    input, #517);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -987,6 +1030,7 @@ import argparse
 import re
 import sys
 import unicodedata
+from bisect import bisect_right
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -1630,10 +1674,12 @@ LEADING_NAME = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0
 # The runner's own directories: a target that starts with one, then `/` and a
 # literal rest that doesn't climb out with `..`, is a path below it.
 RUNNER_DIRS = frozenset({"RUNNER_TEMP", "GITHUB_WORKSPACE", "GITHUB_ACTION_PATH", "RUNNER_TOOL_CACHE"})
-# The runner's env files and the summary: a whole target word that names one
-# is that file, read by the env-file and summary rules, as everywhere else
-# (a body that rebinds one is not covered, see the module docstring).
-RUNNER_FILES = frozenset({"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STATE", "GITHUB_PATH", "GITHUB_STEP_SUMMARY"})
+# The runner's env files and the summary, as a whole target word in the one
+# spelling ENV_FILE and SUMMARY_FILE read (at most one quote on either side,
+# `"$GITHUB_OUTPUT"`, `${GITHUB_ENV}`): that file, which the env-file and
+# summary rules read on the line. Any other spelling (`""$GITHUB_OUTPUT`) is
+# a target neither rule sees, read as unreadable (#517).
+RUNNER_FILE = re.compile(r"""["']?\$\{?GITHUB_(?:OUTPUT|ENV|STATE|PATH|STEP_SUMMARY)\b\}?["']?""")
 # What a stdout redirect target may expand and still be read as a file
 # (#517), set by `audit_body` for the body it reads (`file_target_names`):
 # the names the body assigns only a path that can't be a standard stream,
@@ -1661,7 +1707,8 @@ def stream_path(path: str) -> bool:
     return ".." in parts and any(p in ("dev", "proc") for p in parts)
 
 
-def unreadable_target(word: str, files: frozenset[str] | None = None, dirs: frozenset[str] | None = None) -> bool:
+def unreadable_target(word: str, files: frozenset[str] | None = None, dirs: frozenset[str] | None = None,
+                      runner_files: bool = True) -> bool:
     """A redirect's target word may be a standard stream, read as the log (#517).
 
     The guard believes a plain file only where it can read the word with
@@ -1672,8 +1719,12 @@ def unreadable_target(word: str, files: frozenset[str] | None = None, dirs: froz
       * a word without an expansion is read as a path, its quotes and
         backslashes removed (`/dev/std"err"`, `\\/dev/stderr`: `stream_path`);
       * a word that is one plain `$name` or `${name}`, double-quoted or not,
-        is a file where `files` (FILE_TARGETS by default) holds the name, or
-        the name is an env file or the summary (RUNNER_FILES);
+        is a file where `files` (FILE_TARGETS by default) holds the name;
+        and, with `runner_files`, a word that names an env file or the
+        summary exactly as ENV_FILE and SUMMARY_FILE read it (RUNNER_FILE),
+        so the env-file or summary rule reads the line -- not on an
+        assignment's right-hand side (`f=$GITHUB_OUTPUT`), whose name the
+        rules don't follow;
       * a word that starts with a plain expansion of a runner directory in
         `dirs` (TRUSTED_DIRS by default), then `/` and a literal rest without
         a `..` component, is a file below it (`"${RUNNER_TEMP}/x"`);
@@ -1683,6 +1734,8 @@ def unreadable_target(word: str, files: frozenset[str] | None = None, dirs: froz
     """
     files = FILE_TARGETS.get() if files is None else files
     dirs = TRUSTED_DIRS.get() if dirs is None else dirs
+    if runner_files and RUNNER_FILE.fullmatch(word):
+        return False
     if re.search(r"[*?\[]", word) or word.startswith("~"):
         return True
     if not re.search(r"[$`]", word):
@@ -1692,7 +1745,7 @@ def unreadable_target(word: str, files: frozenset[str] | None = None, dirs: froz
     plain = word.replace('"', "")
     whole = WHOLE_NAME.fullmatch(plain)
     if whole:
-        return (whole.group(1) or whole.group(2)) not in files | RUNNER_FILES
+        return (whole.group(1) or whole.group(2)) not in files
     lead = LEADING_NAME.match(plain)
     if lead and (lead.group(1) or lead.group(2)) in dirs:
         rest = plain[lead.end():]
@@ -1856,13 +1909,36 @@ def closer_inputs(text: str) -> list[int]:
 
 def fed_on_closer(text: str, at: int) -> bool:
     """What stands at offset `at` -- a heredoc, a here-string, `< <(...)` -- is the input of a closer (#517)."""
-    bare = unquoted(text[:at]).rstrip().removesuffix("<")
-    seps = [*PIPELINE_SPLIT.finditer(bare), *PIPE.finditer(bare)]
-    last = max(seps, key=lambda m: m.end(), default=None)
-    words = (bare[last.end():] if last else bare).split()
-    if words:
-        return words[0] in CLOSERS
-    return last is not None and last.group() == ")"
+    return at in closer_fed(text, [at])
+
+
+# The first word of a statement or pipeline stage, up to an operator.
+FIRST_WORD = re.compile(r"\s*([^\s<>;&|()]*)")
+
+
+def closer_fed(text: str, inputs: list[int] | None = None) -> list[int]:
+    """The offsets among `inputs` (`closer_inputs` by default) whose input feeds a closer (#517).
+
+    Its stage -- after the last `;`, `&&`, `||`, `&`, `(`, `)` or pipe before
+    it -- starts with `}`, `done`, `fi` or `esac`, or follows a subshell's `)`
+    (`( cat >&2 ) > f <<< "$V"`: what stands between the `)` and the input
+    can only be the subshell's redirects). One pass over the line for all
+    of them, so a line of many inputs stays linear.
+    """
+    inputs = closer_inputs(text) if inputs is None else inputs
+    if not inputs:
+        return []
+    bare = unquoted(text)
+    seps = sorted([(m.end(), m.group()) for m in PIPELINE_SPLIT.finditer(bare)]
+                  + [(m.end(), "|") for m in PIPE.finditer(bare)])
+    ends = [end for end, _ in seps]
+    out = []
+    for at in inputs:
+        i = bisect_right(ends, at) - 1
+        start, sep = seps[i] if i >= 0 else (0, "")
+        if sep == ")" or FIRST_WORD.match(bare, start, at).group(1) in CLOSERS:
+            out.append(at)
+    return out
 
 
 def closed_group(units: list[Logical], head: str) -> str:
@@ -2568,6 +2644,8 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             else:
                 logged.pop(i, None)
 
+    fed: set[int] | None = None  # the inputs that feed a closer, read once (#517)
+    fed_logs = False
     for n, (a, b, sep) in enumerate(pieces):
         opens, closes = segment_role(bare[a:b])
         for c in range(closes):
@@ -2616,7 +2694,13 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 # Fed to a group on its closer whose commands print to stderr
                 # or a standard stream, whatever the closer's redirect (`{
                 # cat >&2; } < <(echo "$V") > f`, #517).
-                read = read or (fed_on_closer(text, start - 2) and to_std_stream(code_of(text[:start - 2])))
+                if fed is None:
+                    # Read once per line: the inputs that feed a closer, and
+                    # whether a statement before the last of them prints to
+                    # stderr or a standard stream (failing closed).
+                    fed = set(closer_fed(text))
+                    fed_logs = bool(fed) and to_std_stream(code_of(text[:max(fed)]))
+                read = read or (start - 2 in fed and fed_logs)
             # Its own prints, read as on a line of their own and placed back;
             # in a `<(...)` nothing reads to the log, only those that send
             # their own stdout to stderr or a standard stream.
@@ -3001,11 +3085,14 @@ def sink_units(units: list[Logical]) -> set[int]:
             sinks.add(k)
         if unit.lang == "sh":
             dest = destination(text)
-            if any(fed_on_closer(text, at) and to_std_stream(closed_group(units[:k], text[:at]))
-                   for at in closer_inputs(text)):
-                # A here-string or `< <(...)` fed to a group on its closer
-                # whose commands print to stderr or a standard stream (`{ cat
-                # >&2; } <<< "$V" > f`, the group opened earlier too, #517).
+            fed = closer_fed(text)
+            group = closed_group(units[:k], text[:max(fed)]) if fed else ""
+            if fed and (to_std_stream(group) or ENV_FILE.search(group) or writes_summary(group)):
+                # A here-string or `< <(...)` fed to a group on its closer --
+                # opened on an earlier line too -- whose commands print to
+                # stderr or a standard stream, write an env file or the
+                # summary (`{ cat >&2; } <<< "$V" > f`, #517): read by the log
+                # rule, failing closed for every input of the line.
                 sinks.add(k)
             if dest == "envfile":
                 sinks.add(k)
@@ -5209,16 +5296,37 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     out, failing closed.
     """
     assigned: dict[str, list[str | None]] = {}
+    mktemp_defined = False
     for unit in logical_lines(body.lines):
         for name, rhs in assignments(unit):
             assigned.setdefault(name, []).append(rhs)
+        if unit.lang != "sh" or is_comment(unit.text):
+            continue
+        # `unset x`, `local`/`declare`/... `x` without a value, a nameref
+        # (`declare -n x=y`) and `printf -v x`: the name is set there too
+        # (#517). Read wherever such a word stands on a statement, failing
+        # closed (`f() { local x; ...`).
+        for statement, _, _ in statements_of(code_of(unit.text)):
+            words = [w.strip("\"'") for w in shell_words(statement)]
+            for i, word in enumerate(words):
+                if word in ("unset", "local", "declare", "typeset", "export", "readonly"):
+                    nameref = any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) for w in words[i + 1:])
+                    for target in words[i + 1:]:
+                        name, eq, _ = target.partition("=")
+                        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and (nameref or not eq):
+                            assigned.setdefault(name, []).append(None)
+                elif word == "printf" and words[i + 1:i + 2] == ["-v"] and len(words) > i + 2:
+                    assigned.setdefault(words[i + 2], []).append(None)
+        # A function or alias named `mktemp` in the body voids its trust (#517).
+        mktemp_defined = mktemp_defined or re.search(
+            r"(?:^|[\s;&|(){}])(?:function\s+mktemp\b|mktemp\s*\(\s*\)|alias\s+mktemp=)", unit.text) is not None
     dirs = frozenset(RUNNER_DIRS - assigned.keys() - body.env.keys())
     names = frozenset(
         name for name, values in assigned.items()
         if name not in body.env and name not in RUNNER_DIRS and all(
             rhs is not None and not rhs.startswith("+")
-            and (MKTEMP.match(rhs) is not None
-                 or ("(" not in rhs and not unreadable_target(rhs, frozenset(), dirs)))
+            and ((MKTEMP.match(rhs) is not None and not mktemp_defined)
+                 or ("(" not in rhs and not unreadable_target(rhs, frozenset(), dirs, runner_files=False)))
             for rhs in values))
     return names, dirs
 

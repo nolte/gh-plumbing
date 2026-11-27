@@ -4456,3 +4456,59 @@ def test_issue_517_review_a_target_or_stderr_the_guard_reads_with_certainty_stay
 def test_issue_517_review_a_print_whose_substitution_goes_on_over_lines_is_a_log_print(tmp_path, run):
     # The statement's redirects go on on the next line, which the guard reads as a line of its own.
     assert "VALUE" in check(tmp_path, run)
+
+
+# --- #517 final review: trust only what the guard reads with certainty ------------------
+
+
+@pytest.mark.parametrize("run", [
+    # F1: an env file or the summary in a spelling the env-file and summary rules don't read.
+    'echo "$VALUE" > ""$GITHUB_OUTPUT',
+    'echo "$VALUE" >> ""$GITHUB_STEP_SUMMARY',
+    'echo "$VALUE" >> """$GITHUB_OUTPUT"',
+    'echo "$VALUE" >> ""${GITHUB_ENV}',
+    'cat >> ""$GITHUB_OUTPUT <<EOF\n$VALUE\nEOF',
+    'echo "$VALUE" >| ""$GITHUB_OUTPUT',
+    'echo "$VALUE" 1>> ""$GITHUB_OUTPUT',
+    'echo "$VALUE" &>> ""$GITHUB_OUTPUT',
+    '{ echo "$VALUE" >> ""$GITHUB_OUTPUT; } > f',
+    'f=$GITHUB_OUTPUT\necho "$VALUE" > "$f"',
+    # F2: a name or runner directory the body empties or rebinds.
+    'unset RUNNER_TEMP\necho "$VALUE" > "$RUNNER_TEMP/dev/stderr"',
+    'fn() {\n  local RUNNER_TEMP\n  echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"\n}\nfn',
+    'fn() { local RUNNER_TEMP; echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"; }\nfn',
+    "printf -v RUNNER_TEMP ''\necho \"$VALUE\" > \"$RUNNER_TEMP/dev/stderr\"",
+    'tmp=$(mktemp)\nunset tmp\necho "$VALUE" > "$tmp"',
+    'tmp=$(mktemp)\nfn() {\n  local tmp\n  echo "$VALUE" > "$tmp"\n}\nfn',
+    'f=out\ndeclare -n f=g\ng=/dev/stderr\necho "$VALUE" > "$f"',
+    # F3: a function or alias named mktemp.
+    'mktemp() { echo /dev/stderr; }\ntmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    'function mktemp { echo /dev/stderr; }\ntmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    # F5: input fed to a closer past its redirects, and a group writing an env file.
+    '( cat >&2 ) 0<<< "$VALUE" > f',
+    '( cat >&2 ) > f <<< "$VALUE"',
+    '{ cat >&2; } > f <<< "$VALUE"',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} <<< "$VALUE" > f',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} < <(echo "$VALUE") > f',
+    '{\n  tee -a "$GITHUB_OUTPUT"\n} <<< "$VALUE" > f',
+])
+def test_issue_517_final_a_target_or_input_the_guard_cannot_trust_is_refused(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x=$VALUE" > f',
+    'tmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    'out=release.md\necho "$VALUE" > "$out"',
+    'export OUT=x\nout="${RUNNER_TEMP}/x"\necho "$VALUE" > "$out"',
+])
+def test_issue_517_final_a_target_the_guard_trusts_stays_accepted(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+def test_issue_517_final_many_inputs_fed_to_a_closer_are_read_in_linear_time(tmp_path):
+    import time
+    run = '{ cat >&2; } ' + '< <(echo "$VALUE") ' * 400 + '> f'
+    start = time.monotonic()
+    assert "VALUE" in check(tmp_path, run)
+    assert time.monotonic() - start < 5
