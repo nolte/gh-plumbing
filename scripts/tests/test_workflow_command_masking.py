@@ -4280,3 +4280,53 @@ def test_issue_517_a_numeric_printf_error_that_does_not_reach_the_summary_stays_
 
 def test_issue_517_a_command_s_stderr_into_the_summary_through_a_group_is_command_output(tmp_path):
     assert guard.OUTPUT_NAME in check(tmp_path, '{ gh api x 2>&1 >/dev/null; } >> "$GITHUB_STEP_SUMMARY"')
+
+
+# --- #517: the setup-vale env-file line-start entry holds for its one line --------------
+
+SETUP_VALE = "actions/setup-vale/setup-vale.sh"
+SETUP_VALE_PATH_LINE = 'echo "$install_dir" >> "$GITHUB_PATH"\n'
+
+
+@pytest.mark.parametrize("second", [
+    'echo "$install_dir" >> "$GITHUB_ENV"\n',
+    'echo "$install_dir/bin" >> "$GITHUB_PATH"\n',
+])
+def test_issue_517_another_line_start_env_write_in_setup_vale_is_a_finding(tmp_path, second):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     SETUP_VALE_PATH_LINE + "if true; then\n" + second + "fi\n")
+    findings, stale = guard.audit(root)
+    assert [(f["path"], f["message"].split("`")[1]) for f in findings] == [(SETUP_VALE, guard.ENV_LEADING)]
+    assert stale == []
+
+
+def test_issue_517_a_repeated_setup_vale_line_is_covered_by_no_entry(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     SETUP_VALE_PATH_LINE + "if true; then\n  " + SETUP_VALE_PATH_LINE + "fi\n")
+    findings, stale = guard.audit(root)
+    assert [(f["path"], f["message"].split("`")[1]) for f in findings] == [(SETUP_VALE, guard.ENV_LEADING)] * 2
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_the_setup_vale_entry_is_stale_without_its_line(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, 'echo "dir=$install_dir" >> "$GITHUB_PATH"\n')
+    findings, stale = guard.audit(root)
+    assert findings == []
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_a_commented_copy_of_the_line_does_not_keep_the_entry(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     '# echo "$install_dir" >> "$GITHUB_PATH"\necho "dir=$install_dir" >> "$GITHUB_PATH"\n')
+    _, stale = guard.audit(root)
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_a_line_entry_covers_only_its_line(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", guard.ENV_LEADING, reason="test",
+                          line='echo "$RUNNER_TEMP" >> "$GITHUB_PATH"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('echo "$RUNNER_TEMP" >> "$GITHUB_PATH"\necho "$RUNNER_TEMP/x" >> "$GITHUB_PATH"'))
+    findings, stale = guard.audit(tmp_path, (entry, *(e for e in guard.ALLOWED if e.path == "*")))
+    assert [f["line"] for f in findings if guard.ENV_LEADING in f["message"]] == [2 + 11]
+    assert entry not in stale

@@ -854,7 +854,8 @@ err towards a finding, #515):
     add the line to ALLOWED with a delimiter no value can know;
   * a value at the start of an env-file line that a check constrains (`echo
     "$dir" >> "$GITHUB_PATH"`): refused, masked or not, as on a log line --
-    on ALLOWED under `<env line start>` with the reason;
+    on ALLOWED under `<env line start>` with the reason, bound to that one
+    line (`line=`, #517);
   * on every `echo`/`printf` word of a log or env-file line, a value in
     printf's format or an `echo -e` argument whatever reaches the sink
     (`printf "$fmt" > f; echo x`), a `%b` conversion when any argument of
@@ -1200,7 +1201,12 @@ class Allowed:
     (step, line) of the file that constrains the value at its origin, another
     step that writes the output this one reads. Both must match a non-comment
     line; either makes the entry stale when its line is gone, so the reason
-    can't outlive the check. `sink` is the channel the reason holds for:
+    can't outlive the check. `line` limits the entry to the one shell line
+    that is exactly that text, leading and trailing blanks aside, and not a
+    comment -- where the body holds two such lines, it covers neither (#517):
+    a reason read by hand for one line covers no other line of the file, and
+    the entry is stale when that line is gone, changed or repeated.
+    `sink` is the channel the reason holds for:
     "log" (log lines and env files) or "summary" (`$GITHUB_STEP_SUMMARY`) --
     a value safe on a command channel is not safe in Markdown, so an entry
     never covers both.
@@ -1213,6 +1219,7 @@ class Allowed:
     env: str | None = None
     after: str | None = None
     source: tuple[str, str] | None = None
+    line: str | None = None
     sink: str = "log"
 
 
@@ -1350,9 +1357,8 @@ ALLOWED: tuple[Allowed, ...] = (
             reason="the multi-line `uploaded` output's lines: asset names the build job refused unless they match "
                    "^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$, then the closing delimiter, a literal prefix plus a kernel UUID "
                    "drawn in this step, which no asset name can know"),
-    Allowed("actions/setup-vale/setup-vale.sh", ENV_LEADING,
-            reason="`echo \"$install_dir\" >> \"$GITHUB_PATH\"`: RUNNER_TEMP plus the version refused unless it "
-                   "matches VERSION_RE plus a mktemp basename"),
+    Allowed("actions/setup-vale/setup-vale.sh", ENV_LEADING, line='echo "$install_dir" >> "$GITHUB_PATH"',
+            reason="RUNNER_TEMP plus the version refused unless it matches VERSION_RE plus a mktemp basename"),
     # Set by the runner, the same for every caller.
     *(Allowed("*", name, reason="set by the runner") for name in (
         "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_SERVER_URL",
@@ -3844,6 +3850,9 @@ class Checker:
                 anchors = [j for j, u in enumerate(self.units) if entry.after in u.text and not is_comment(u.text)]
                 if not anchors or block_end(self.units, anchors[0]) >= k:
                     continue
+            if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
+                                           and not is_comment(u.text) and u.text.strip() == entry.line] != [k]:
+                continue
             if entry.source is not None:
                 step, text = entry.source
                 if not any(b.step == step and any(text in line and not is_comment(line) for line in b.lines)
