@@ -4581,3 +4581,79 @@ def test_issue_520_a_reading_is_keyed_on_the_trust_it_was_read_under():
         guard.PRINTS_MEMO.reset(token)
     assert trusted == []
     assert [m.group(1) for m, _ in untrusted] == ["echo"]
+
+
+def walked_closed_group(units: list, head: str) -> str:
+    """closed_group as 3db5245 read it: walking back, each unit's balance read again."""
+    texts, net = [guard.code_of(head)], guard.group_balance(head)
+    for unit in reversed(units):
+        if net >= 0:
+            break
+        if unit.lang == "sh" and not guard.is_comment(unit.text):
+            texts.append(guard.code_of(unit.text))
+            net += guard.group_balance(unit.text)
+    return "\n".join(reversed(texts))
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo hi", "{", "cat >&2", "} <<< x > f", "} <<< x > f", "( true", ") > f"],
+    ["{", "  for i in 1; do", "    # c", "    echo x >>", '"$GITHUB_OUTPUT"', "  done", "} > f"],
+    ["echo x >&", "-", "{ true; }", "}"],
+    ["echo x | tee", '"$GITHUB_STEP_SUMMARY"', "}"],
+    ["true > \"$(\"'x)\"", "y' >&2", ")"],
+    ["echo 'a", "b' >&2", "} }"],
+    ["echo x >", "/dev/stderr", "done"],
+    ["if x; then", "cat <<EOF", "y", "EOF", "fi <<< x > f", "f() {", "printf %s x 1>&2", "}"],
+])
+def test_issue_520_closer_groups_read_as_the_walk_back_did(lines):
+    # Prefix sums for the group's start; a line that doesn't join cleanly
+    # (an open quote, a trailing `>`/`&`/`|`, a `tee`, a redirect target a
+    # quote of the next line extends) reads the group's text whole.
+    units = guard.logical_lines(lines)
+    groups = guard.ClosedGroups(units)
+    for k in range(len(units) + 1):
+        for head in ["}", "} }", ")", "done", "fi", "} <<< x", "{", "", *([units[k].text] if k < len(units) else [])]:
+            text = walked_closed_group(units[:k], head)
+            assert guard.closed_group(units[:k], head) == text
+            assert groups.text(k, head) == text
+            assert groups.group_reads(k, head) == guard.group_reads(text)
+    assert guard.ClosedGroups(units).text(0, "}") == "}"
+    assert groups.text(2, "}") == walked_closed_group(units[:2], "}")  # read after later units were fed
+
+
+@pytest.mark.parametrize("line", [
+    "echo x >&", "echo x >>", "echo x >|", "echo x |", "echo x | tee", "echo 'a", 'echo "$(x', "echo x \\",
+    "true > \"$(\"'x)\"",
+])
+def test_issue_520_a_line_whose_reading_runs_into_the_next_does_not_join_cleanly(line):
+    assert not guard.joins_cleanly(line)
+
+
+@pytest.mark.parametrize("line", ['echo hi', '} <<< "x" > f', 'echo "$(x)" >&2', "cat >> \"$GITHUB_OUTPUT\""])
+def test_issue_520_a_self_contained_line_joins_cleanly(line):
+    assert guard.joins_cleanly(line)
+
+
+def test_issue_520_a_group_read_under_other_trust_is_read_whole():
+    units = guard.logical_lines(['echo x > "$RUNNER_TEMP/x"', "} <<< x > f"])
+    groups = guard.ClosedGroups(units)
+    token = guard.TRUSTED_DIRS.set(frozenset({"RUNNER_TEMP"}))
+    try:
+        assert groups.group_reads(1, "}") == (False, False, False)
+    finally:
+        guard.TRUSTED_DIRS.reset(token)
+    assert groups.group_reads(1, "}") == (False, True, False)
+
+
+@pytest.mark.parametrize(("lines", "n"), [
+    (lambda n: ["echo hi"] * n + ['} <<< "x" > f'] * n, 1200),
+    (lambda n: ["echo hi"] * n + ["} <<EOF > f", "x", "EOF"] * n, 800),
+    (lambda n: ["{"] * n + ["echo hi"] + ['} <<< "x" > f'] * n, 800),
+])
+def test_issue_520_many_closers_are_read_in_linear_time(lines, n):
+    # Each closer fed an input walked back over every earlier unit, reading
+    # each one's balance and then the group's text again: quadratic.
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines(n), env={}) == []
+    assert time.monotonic() - start < 10

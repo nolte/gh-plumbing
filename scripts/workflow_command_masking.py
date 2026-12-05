@@ -1049,6 +1049,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import accumulate
 from pathlib import Path
 
 import yaml
@@ -1963,23 +1964,135 @@ def closed_group(units: list[Logical], head: str) -> str:
     Read statement by statement from `head` back over the shell lines before
     it, counting openers and closers (`segment_role`) and a subshell's `(`
     and `)`; failing closed, every earlier shell line counts where the
-    opener isn't found.
+    opener isn't found. See `ClosedGroups` for reading many in a body.
     """
-    def balance(text: str) -> int:
-        net = 0
-        for _, bare, sep in statements_of(code_of(text)):
-            opens, closes = segment_role(bare)
-            net += opens - closes + {"(": 1, ")": -1}.get(sep, 0)
-        return net
+    groups = ClosedGroups(units)
+    return groups.text(len(units), head)
 
-    texts, net = [code_of(head)], balance(head)
-    for unit in reversed(units):
-        if net >= 0:
-            break
-        if unit.lang == "sh" and not is_comment(unit.text):
-            texts.append(code_of(unit.text))
-            net += balance(unit.text)
-    return "\n".join(reversed(texts))
+
+def group_balance(text: str) -> int:
+    """Groups and subshells a shell line opens, less those it closes (`closed_group`)."""
+    net = 0
+    for _, bare, sep in statements_of(code_of(text)):
+        opens, closes = segment_role(bare)
+        net += opens - closes + {"(": 1, ")": -1}.get(sep, 0)
+    return net
+
+
+def group_reads(text: str) -> tuple[bool, bool, bool]:
+    """What a closed group's text does: writes an env file, prints to stderr or a standard stream, writes the summary."""
+    return bool(ENV_FILE.search(text)), to_std_stream(text), writes_summary(text)
+
+
+def joins_cleanly(code: str) -> bool:
+    """`group_reads` of this shell line's code, a line end and more text reads the line as it reads it alone (#520).
+
+    So for a group of such lines the reading is the OR of each line's. The
+    line leaves no quote, `$(` or escape open (`unquoted`); ends in no `>`,
+    `&` or `|`, nor its unquoted text in a `&` (`STDOUT_DUP`), where the
+    blanks a pattern reads after one would run on into the next line; holds
+    no `tee` (`TEE_TO` reads words over line ends) and no redirect target
+    word a quote on the next line would extend. Failing closed, any other
+    line is read in the group's text as a whole.
+    """
+    if "\n" in code or "tee" in code:
+        return False
+    bare = unquoted(code)
+    if unquoted(code + "\nx") != bare + "\nx":
+        return False
+    if code.rstrip().endswith((">", "&", "|")) or bare.rstrip().endswith("&"):
+        return False
+    for m in STDOUT_TARGET.finditer(bare):
+        alone, joined = TARGET_WORD.match(code, m.end()), TARGET_WORD.match(code + "\n'\"", m.end())
+        if (alone.span() if alone else None) != (joined.span() if joined else None):
+            return False
+    return True
+
+
+class ClosedGroups:
+    """`closed_group` for many closers of one list of units, each unit read once (#520).
+
+    A closer fed an input (`} <<< "x" > f`) read its group by walking back
+    over every earlier unit and reading each one's balance again, and the
+    group's text -- every earlier shell line where no opener is found -- was
+    read whole once more: time quadratic in the number of such closers. Here
+    each unit's balance, code and `group_reads` are read once, as the units
+    are fed (they only grow, `logical_lines` appends to them); a group's
+    start is found on the prefix sums of the balances, and where every line
+    before its head `joins_cleanly` its reading is the OR of its lines'.
+    A line's reading depends on the body's trusted file targets and
+    directories (`FILE_TARGETS`, `TRUSTED_DIRS`): where its lines were fed
+    under other trust than it is read under, a group is read whole.
+    """
+
+    def __init__(self, units: list[Logical]) -> None:
+        self.units = units
+        self.trust: tuple[frozenset[str], frozenset[str]] | None = None  # the lines' trust
+        self.mixed = False  # lines read under different trust
+        self.fed = 0
+        self.net = [0]  # net[i]: the balance of the shell lines in units[:i]
+        self.counted = [0]  # shell lines (not comments) in units[:i]
+        self.codes: list[str] = []  # the code of each such line, in order
+        self.unclean = [0]  # such lines in units[:i] that don't join cleanly
+        self.reads: list[list[int]] = [[0], [0], [0]]  # such lines in units[:i] whose code reads true, per reading
+        # The strict suffix minima of net[1:fed + 1]: indices, their values increasing.
+        self.minima: list[int] = []
+        self.minima_net: list[int] = []
+
+    def feed(self, k: int) -> None:
+        while self.fed < k:
+            unit = self.units[self.fed]
+            shell = unit.lang == "sh" and not is_comment(unit.text)
+            balance = group_balance(unit.text) if shell else 0
+            clean, reads = True, (False, False, False)
+            if shell:
+                code = code_of(unit.text)
+                self.codes.append(code)
+                clean, reads = joins_cleanly(code), group_reads(code)
+                trust = (FILE_TARGETS.get(), TRUSTED_DIRS.get())
+                self.mixed = self.mixed or self.trust not in (None, trust)
+                self.trust = trust
+            self.fed += 1
+            net = self.net[-1] + balance
+            self.net.append(net)
+            self.counted.append(self.counted[-1] + shell)
+            self.unclean.append(self.unclean[-1] + (not clean))
+            for found, read in zip(self.reads, reads):
+                found.append(found[-1] + read)
+            while self.minima_net and self.minima_net[-1] >= net:
+                self.minima.pop()
+                self.minima_net.pop()
+            self.minima.append(self.fed)
+            self.minima_net.append(net)
+
+    def start(self, k: int, head: str) -> int:
+        """The first unit of the group `head` closes after units[:k]: the opener's, 0 where none is found."""
+        self.feed(k)
+        # The walk back stops before unit t-1 where the head and the shell
+        # lines in units[t:k] no longer close more than they open:
+        # balance(head) + net[k] - net[t] >= 0, the last such t in 1..k.
+        target = self.net[k] + group_balance(head)
+        if k < self.fed:
+            # Read after a later unit was fed: walk the prefix sums back.
+            return next((t for t in range(k, 0, -1) if self.net[t] <= target), 0)
+        # That t is a strict suffix minimum of net[1:k + 1].
+        at = bisect_right(self.minima_net, target) - 1
+        return self.minima[at] if at >= 0 else 0
+
+    def text(self, k: int, head: str) -> str:
+        """`closed_group(units[:k], head)`."""
+        t = self.start(k, head)
+        return "\n".join([*self.codes[self.counted[t]:self.counted[k]], code_of(head)])
+
+    def group_reads(self, k: int, head: str) -> tuple[bool, bool, bool]:
+        """`group_reads(closed_group(units[:k], head))`."""
+        t = self.start(k, head)
+        if self.unclean[k] != self.unclean[t] or self.mixed \
+                or self.trust not in (None, (FILE_TARGETS.get(), TRUSTED_DIRS.get())):
+            return group_reads(self.text(k, head))
+        env, std, summary = group_reads(code_of(head))
+        envs, stds, summaries = self.reads
+        return env or envs[k] != envs[t], std or stds[k] != stds[t], summary or summaries[k] != summaries[t]
 
 
 HEREDOC_OPENER_NAME = "<heredoc opener>"
@@ -2086,6 +2199,7 @@ def heredoc_pipe_logs(text: str) -> bool:
 
 def logical_lines(lines: list[str]) -> list[Logical]:
     out: list[Logical] = []
+    groups = ClosedGroups(out)  # reads `out` as it grows
     i = 0
     # The delimiter, the heredoc's lang and destination, its opener's unit,
     # whether the shell expands it, whether it strips leading tabs (`<<-`),
@@ -2123,12 +2237,12 @@ def logical_lines(lines: list[str]) -> list[Logical]:
                 # descriptor or a standard stream, as one printed to the log
                 # whatever the closer's redirect (`{ cat >&2; } <<EOF > f`);
                 # and whose commands write the summary, as a summary heredoc.
-                group = closed_group(out, text[:match.start()])
-                if dest != "envfile" and ENV_FILE.search(group):
+                env, std, writes = groups.group_reads(len(out), text[:match.start()])
+                if dest != "envfile" and env:
                     dest = "envfile"
-                elif dest in ("file", "pipe") and to_std_stream(group):
+                elif dest in ("file", "pipe") and std:
                     dest = "log"
-                summary = summary or writes_summary(group)
+                summary = summary or writes
             # Quoted delimiter: text the shell leaves alone. Unquoted: the
             # shell expands it -- in a Python or Node heredoc too, before the
             # interpreter reads it (see UNQUOTED_NAME).
@@ -2818,6 +2932,19 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     envfile: set[int] = set()
     summary: set[int] = set()
     piped: set[int] = set()
+    # The `{`-alone opener of a closer on line k: walking back from k, every
+    # line that starts with `}` deepens, every `{` alone line rises, and the
+    # first to reach depth 0 opens it. Read on prefix sums, so each closer
+    # finds it without walking back (#520): with net[j] the `}` lines less
+    # the `{` lines in units[:j], it is the last `{` line j <= k with
+    # net[j] == net[k + 1].
+    net, alone = [0], {}
+    inside, inside_sh, inside_env, inside_summary = ([0] * len(units) for _ in range(4))
+    for j, unit in enumerate(units):
+        stripped = unit.text.strip()
+        if stripped == "{":
+            alone.setdefault(net[-1], []).append(j)
+        net.append(net[-1] + stripped.startswith("}") - (stripped == "{"))
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
@@ -2832,21 +2959,26 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         # read as reaching the log all the same.
         piped_closer = PIPE.search(unquoted(unit.text)) is not None
         logged = pipes_to_log(unit.text) or reaches_log(unit.text)
-        depth = 0
-        for j in range(k, -1, -1):
-            stripped = units[j].text.strip()
-            if stripped.startswith("}"):
-                depth += 1
-            if stripped == "{":
-                depth -= 1
-                if depth == 0:
-                    redirected.update(m for m in range(j + 1, k)
-                                      if not piped_closer or (units[m].lang == "sh" and not logged))
-                    if destination(unit.text) == "envfile":
-                        envfile.update(range(j + 1, k))
-                    if destination(unit.text) == "summary":
-                        summary.update(range(j + 1, k))
-                    break
+        openers = alone.get(net[k + 1], [])
+        at = bisect_right(openers, k) - 1
+        if at >= 0 and openers[at] + 1 < k:
+            # The lines between, marked on difference arrays: nested groups
+            # cover each line once, not once per group (#520).
+            j = openers[at]
+            for cover, taken in ((inside, not piped_closer), (inside_sh, piped_closer and not logged),
+                                 (inside_env, destination(unit.text) == "envfile"),
+                                 (inside_summary, destination(unit.text) == "summary")):
+                if taken:
+                    cover[j + 1] += 1
+                    cover[k] -= 1
+    for m, (a, b, c, d) in enumerate(zip(accumulate(inside), accumulate(inside_sh), accumulate(inside_env),
+                                          accumulate(inside_summary))):
+        if a or (b and units[m].lang == "sh"):
+            redirected.add(m)
+        if c:
+            envfile.add(m)
+        if d:
+            summary.add(m)
     stack: list[tuple[int, bool]] = []
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
@@ -2862,8 +2994,11 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 if not stack:
                     break  # unattributed; a summary closer is reported by audit_body
                 opened, first = stack.pop()
+                pipes = c == closes - 1 and segments[i][2] == "|"
+                if not pipes and dest not in ("envfile", "summary"):
+                    continue  # not read: a closer into a file or the log stays linear (#520)
                 members = [m for m in range(opened, k + 1) if units[m].lang == "sh"]
-                if c == closes - 1 and segments[i][2] == "|":
+                if pipes:
                     piped.update(members)
                 if dest not in ("envfile", "summary"):
                     continue
@@ -3131,6 +3266,7 @@ def joined_text(units: list[Logical], k: int) -> str:
 def sink_units(units: list[Logical]) -> set[int]:
     """Indices of units that emit a command, write an env file or print to the log."""
     redirected, sinks, _, _ = redirected_groups(units)
+    groups = ClosedGroups(units)
     for k, unit in enumerate(units):
         if unit.lang == "data" or is_comment_unit(unit):
             continue
@@ -3140,8 +3276,7 @@ def sink_units(units: list[Logical]) -> set[int]:
         if unit.lang == "sh":
             dest = destination(text)
             fed = closer_fed(text)
-            group = closed_group(units[:k], text[:max(fed)]) if fed else ""
-            if fed and (to_std_stream(group) or ENV_FILE.search(group) or writes_summary(group)):
+            if fed and any(groups.group_reads(k, text[:max(fed)])):
                 # A here-string or `< <(...)` fed to a group on its closer --
                 # opened on an earlier line too -- whose commands print to
                 # stderr or a standard stream, write an env file or the
