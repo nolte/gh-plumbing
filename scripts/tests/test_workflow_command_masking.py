@@ -4696,3 +4696,38 @@ def test_issue_520_the_summary_reading_of_a_descriptor_keeps_the_log_reading():
     assert guard.destination('echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"') == "log"
     assert guard.writes_summary('echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"')
     assert not guard.writes_summary('echo "$VALUE" 2> "$GITHUB_STEP_SUMMARY"')
+
+
+@pytest.mark.parametrize("line", [
+    '( echo "x $(shown "$VALUE")"; true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")" || true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")" && true ) > "$GITHUB_STEP_SUMMARY"',
+    '(echo "x $(shown "$VALUE")"; true) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")"; true ) | tee -a "$GITHUB_STEP_SUMMARY"',
+    '( { echo "x $(shown "$VALUE")"; true; } ) >> "$GITHUB_STEP_SUMMARY"',
+    '( ( echo "x $(shown "$VALUE")" ); true ) >> "$GITHUB_STEP_SUMMARY"',
+    'true; ( echo "x $(shown "$VALUE")"; true ) >> "$GITHUB_STEP_SUMMARY"',
+])
+def test_issue_520_every_statement_of_a_one_line_subshell_into_the_summary_is_read(line):
+    # `summary_text` read a one-line group as a whole only from an opener
+    # word; a subshell's `(` isn't one, so only the statement holding `) >>`
+    # was read and the masked value went into the summary unencoded.
+    assert "VALUE" in audit_lines([HELPER, line])
+
+
+@pytest.mark.parametrize("line", [
+    '( echo "x $(md_code "$VALUE")"; true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(md_code "$VALUE")" || true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo a; echo "x $(md_code "$VALUE")" ) >> "$GITHUB_STEP_SUMMARY"',
+    # Statements bash sends elsewhere keep their reading.
+    '( echo "x $(shown "$VALUE")" > g; true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")" ); true >> "$GITHUB_STEP_SUMMARY"',
+])
+def test_issue_520_an_encoded_or_elsewhere_sent_statement_of_a_subshell_stays_accepted(line):
+    assert audit_lines([HELPER, *guard.SHELL_MD, line]) == []
+
+
+def test_issue_520_a_stderr_print_in_a_one_line_subshell_into_the_summary_is_refused_although_harmless():
+    # Read as a statement of a group redirected there: a summary line.
+    line = '( echo "x $(shown "$VALUE")" >&2; true ) >> "$GITHUB_STEP_SUMMARY"'
+    assert "VALUE" in audit_lines([HELPER, line])

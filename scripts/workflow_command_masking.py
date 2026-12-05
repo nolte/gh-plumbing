@@ -385,7 +385,8 @@ link, an image, a heading, a mention or a table cell. Every line whose output
 reaches it -- a statement redirected (`>`, `>>`, `>|`, `>&`, and `1>`, `1>>`
 or `>` after digits that aren't a word of their own, `a1>`, #520) or `tee`d there,
 also through `> >(tee ...)` and whatever else the line holds; a statement of
-a `{ ...; } >> "$GITHUB_STEP_SUMMARY"` group, a function body (`f() {`,
+a `{ ...; } >> "$GITHUB_STEP_SUMMARY"` group, of a subshell on one line (`(
+...; ... ) >> ...`, every statement back to its `(`, #520), a function body (`f() {`,
 `function f {`) or a `for`/`while`/`until`/`if` compound redirected or piped
 into `tee` there as a whole, its opening line included, unless it sends its
 own stdout into a file (to stderr or a standard stream it may still reach
@@ -730,10 +731,6 @@ Not covered (each would need a parser this script doesn't have):
     of the print (#517); likewise a
     line ending in an escaped backslash (`echo "$V" \\\\`), read as joined
     to the next line (`# > f`);
-  * in a one-line subshell redirected into the summary, a print that isn't
-    its last statement (`( echo "x $(shown "$V")"; true ) >>
-    "$GITHUB_STEP_SUMMARY"`, `( ... || true ) >> ...`): read as before, as
-    the summary write of the last statement only (#517);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -1029,7 +1026,19 @@ Refused although harmless (the summary rule errs towards a finding):
     by `>>` (`{ echo "x $(shown "$V")" >&2; } >> "$GITHUB_STEP_SUMMARY"`,
     #513): its text reaches the log, where the mask suffices, but it is
     read as a summary line, whatever the closer's redirect -- print it
-    outside the group.
+    outside the group;
+  * a statement of a one-line subshell redirected to the summary (#520) is
+    read as one of a group there, so a print to stderr in it (`( echo "x
+    $(shown "$V")" >&2; true ) >> "$GITHUB_STEP_SUMMARY"`) is a summary line
+    and a command (`( cat f; true ) >> ...`) `<command output>`, as in a
+    group (above); the statement that holds the `)` and the `(` both (`(
+    md_pre "$V" ) >> ...`) reads as `<command output>`, as before #520,
+    also through `1>`; and a `)` with a summary write after it in its
+    statement that no `(` before it on the line opened -- a `case`
+    pattern's (`echo "x $(shown "$V")"; case $x in a) echo b >> ...;;
+    esac`) -- reads every statement back to the line's start as a summary
+    write -- put the subshell on lines of its own (`(`, ..., `) >> ...`), or
+    print outside it.
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -4097,6 +4106,22 @@ def whole_call(expr: str, names: tuple[str, ...]) -> bool:
     return False
 
 
+def subshell_statement(statement: str, bare: str) -> str:
+    """A statement inside a one-line subshell, the subshell's `(` before it and `)` after it blanked (#520).
+
+    Only a `(` at its start (not `((`) and a `)` at its end, read on the
+    unquoted text (`bare`), so a substitution's parentheses stay.
+    """
+    start = 0
+    while start < len(statement) and (statement[start].isspace() or (
+            bare[start] == "(" and bare[start + 1:start + 2] != "(")):
+        start += 1
+    end = len(statement)
+    while end > start and (statement[end - 1].isspace() or bare[end - 1] == ")"):
+        end -= 1
+    return " " * start + statement[start:end] + " " * (len(statement) - end)
+
+
 class Checker:
     """Decides, for one run body, whether a name on a sink line is clean."""
 
@@ -4639,10 +4664,33 @@ class Checker:
                 opened = stack.pop()
                 if SUMMARY_FILE.search(statements[i][0]) or SUMMARY_TEE.search(statements[i][0]):
                     inline.update(range(opened, i + 1))
+        # Likewise a subshell (#520): a `)` with a summary write after it in
+        # its statement sends every statement back to its `(` there (`( echo
+        # "$v"; true ) >> ...`, `( ... || true )`); failing closed, back to
+        # the line's start where no `(` opened it. Read on the unquoted text,
+        # where a substitution is blank; any other `(` and `)` counts too.
+        subshell: set[int] = set()
+        parens: list[int] = []
+        for i, (statement, statement_bare) in enumerate(statements):
+            for m in re.finditer(r"[()]", statement_bare):
+                if m.group() == "(":
+                    parens.append(i)
+                    continue
+                opened = parens.pop() if parens else 0
+                rest = statement[m.end():]
+                if SUMMARY_FILE.search(rest) or SUMMARY_TEE.search(rest):
+                    subshell.update(range(opened, i + 1))
         for i, (statement, statement_bare) in enumerate(statements):
             if not statement.strip():
                 continue
             here = SUMMARY_FILE.search(statement) or SUMMARY_TEE.search(statement)
+            if not here and i not in inline and not in_group and i in subshell:
+                # A statement the reading before #520 left unread: read
+                # without the subshell's parentheses around it, so `( echo`
+                # reads as the `echo` it runs.
+                statement = subshell_statement(statement, statement_bare)
+                statement_bare = unquoted(statement)
+                inline.add(i)
             grouped_here = in_group or i in inline
             # Inside the group, stdout sent to stderr or a standard stream
             # may still reach the summary (`>&`/`&>` on the closer sends
