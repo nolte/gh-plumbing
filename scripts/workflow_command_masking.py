@@ -382,7 +382,8 @@ true`).
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
 link, an image, a heading, a mention or a table cell. Every line whose output
-reaches it -- a statement redirected (`>`, `>>`, `>|`, `>&`) or `tee`d there,
+reaches it -- a statement redirected (`>`, `>>`, `>|`, `>&`, and `1>`, `1>>`
+or `>` after digits that aren't a word of their own, `a1>`, #520) or `tee`d there,
 also through `> >(tee ...)` and whatever else the line holds; a statement of
 a `{ ...; } >> "$GITHUB_STEP_SUMMARY"` group, a function body (`f() {`,
 `function f {`) or a `for`/`while`/`until`/`if` compound redirected or piped
@@ -733,11 +734,6 @@ Not covered (each would need a parser this script doesn't have):
     its last statement (`( echo "x $(shown "$V")"; true ) >>
     "$GITHUB_STEP_SUMMARY"`, `( ... || true ) >> ...`): read as before, as
     the summary write of the last statement only (#517);
-  * a stdout redirect into the summary by `1>` inside a group redirected
-    into a file (`{ echo "$V" 1> "$GITHUB_STEP_SUMMARY"; } > f`): `1>` is
-    read as the log, the group's `> f` takes the print off it (#517); into
-    an env file the line is read by the env-file rule (`{ echo "$V" 1>
-    "$GITHUB_OUTPUT"; } > f` is refused);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -1796,7 +1792,7 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
     bare = unquoted(text, backticks=backticks)
     if ENV_FILE.search(text):
         return "envfile"
-    if writes_summary(text, backticks):
+    if writes_summary(text, backticks, numbered=False):
         return "summary"
     redirects = list(STDOUT_REDIRECT.finditer(bare))
     if not extended:
@@ -1831,18 +1827,41 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
     return "file"
 
 
-def writes_summary(text: str, backticks: bool = False) -> bool:
+# A `>` with the digits right before it: a descriptor's redirect where the
+# digits are a word of their own (`2>`, ` 01>`), else stdout's (`a2>`).
+DIGITS_BEFORE = re.compile(r"(?<![0-9<])([0-9]*)>")
+# What may stand right before a descriptor's digits: they start a word there.
+WORD_START = frozenset(" \t;&|()")
+
+
+def writes_summary(text: str, backticks: bool = False, numbered: bool = True) -> bool:
     """A shell line writes the step summary somewhere: a redirect there or a `tee`/`dd` into it.
 
     `destination` names one sink per line and an env file comes first, so a
     line that writes both reads as an env-file line there; the summary rule
     asks this instead, so such a line is read by both (#513). A pipeline into
     the summary still ends there.
+
+    A stdout redirect spelled with its descriptor (`1> "$GITHUB_STEP_SUMMARY"`,
+    `01>`, #520) writes there too, as does one after digits that aren't a
+    word of their own (`a1>`, `"x"2>`: bash reads the word and a plain `>`);
+    only another descriptor's (`2> "$GITHUB_STEP_SUMMARY"`) doesn't, as
+    before. `numbered=False` is the reading before #520, which `destination`
+    keeps: a line it read as the log stays read so, and the summary rule
+    reads it as well.
     """
     if SUMMARY_TEE.search(text):
         return True
-    return any(SUMMARY_FILE.match(text, m.start())
-               for m in re.finditer(r"(?<![0-9<])>", unquoted(text, backticks=backticks)))
+    bare = unquoted(text, backticks=backticks)
+    if not numbered:
+        return any(SUMMARY_FILE.match(text, m.start()) for m in re.finditer(r"(?<![0-9<])>", bare))
+    for m in DIGITS_BEFORE.finditer(bare):
+        digits = m.group(1)
+        if digits and (m.start() == 0 or text[m.start() - 1] in WORD_START) and int(digits) != 1:
+            continue  # another descriptor's redirect: stdout stays where it was
+        if SUMMARY_FILE.match(text, m.end() - 1):
+            return True
+    return False
 
 
 def pipes_to_log(text: str, backticks: bool = False) -> bool:

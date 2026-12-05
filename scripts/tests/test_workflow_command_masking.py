@@ -4657,3 +4657,42 @@ def test_issue_520_many_closers_are_read_in_linear_time(lines, n):
     start = time.monotonic()
     assert audit_lines(lines(n), env={}) == []
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("lines", [
+    ['{ echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"; } > f'],
+    ['{ echo "$VALUE" 1>> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 1> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 01> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 1>| "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, 'echo "x $(shown "$VALUE")" 1> "$GITHUB_STEP_SUMMARY"'],
+    [HELPER, '( echo "x $(shown "$VALUE")" 1> ${GITHUB_STEP_SUMMARY} ) > f'],
+    # Digits that aren't a word of their own: bash reads the word and `>`.
+    [HELPER, '{ echo "x $(shown "$VALUE")" a1> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" "x"2> "$GITHUB_STEP_SUMMARY"; } > f'],
+])
+def test_issue_520_a_stdout_redirect_into_the_summary_by_its_descriptor_is_a_summary_write(lines):
+    # `writes_summary` read only a `>` without a digit before it, so `1>`
+    # into the summary was no summary write, and the group's `> f` took the
+    # print off the log: the raw or masked value went into the summary
+    # unencoded. (A statement after a subshell's `(` on its line reads as
+    # `<command output>`.)
+    assert set(audit_lines(lines)) & {"VALUE", "<command output>"}
+
+
+@pytest.mark.parametrize("lines", [
+    # Another descriptor's redirect: stdout stays with the group's `> f`.
+    ['{ echo "$VALUE" 2> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 2> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 12> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, *guard.SHELL_MD, '{ echo "x $(md_code "$VALUE")" 1> "$GITHUB_STEP_SUMMARY"; } > f'],
+])
+def test_issue_520_another_descriptor_s_or_an_encoded_write_into_the_summary_stays_accepted(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_the_summary_reading_of_a_descriptor_keeps_the_log_reading():
+    # `destination` keeps its reading: `1>` is still read as the log there.
+    assert guard.destination('echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"') == "log"
+    assert guard.writes_summary('echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"')
+    assert not guard.writes_summary('echo "$VALUE" 2> "$GITHUB_STEP_SUMMARY"')
