@@ -4512,3 +4512,72 @@ def test_issue_517_final_many_inputs_fed_to_a_closer_are_read_in_linear_time(tmp
     start = time.monotonic()
     assert "VALUE" in check(tmp_path, run)
     assert time.monotonic() - start < 5
+
+
+# --- #520 -------------------------------------------------------------------
+
+
+def audit_lines(lines: list[str], env: dict[str, str] | None = None) -> list[str]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step",
+                      env if env is not None else {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return [f["message"].split("`")[1] for f in guard.audit_body(body, entries=())]
+
+
+def readings(text: str, heredoc: bool = False) -> tuple[list, list]:
+    """`logged_prints` and `substituted_log_prints` of a line, as comparable tuples."""
+    def norm(found):
+        return [(type(m).__name__, m.group(1), m.start(1), m.end(), end) for m, end in found]
+    return norm(guard.logged_prints(text)), norm(guard.substituted_log_prints(text, heredoc))
+
+
+@pytest.mark.parametrize("opener", ["$(", "<(", ">(", "$(<(", '"$('])
+def test_issue_520_many_open_substitutions_are_read_in_polynomial_time(opener):
+    # Each nesting level read every substitution body twice -- directly and
+    # through logged_prints --, so the reading doubled per `$(` left open.
+    import time
+    start = time.monotonic()
+    assert "VALUE" in audit_lines(['echo "$VALUE" ' + opener * 32])
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("text", [
+    'echo "$VALUE" ' + "$(" * 6,
+    'echo "$VALUE" ' + "<(" * 6,
+    'x=$(echo "$VALUE" $(echo "$VALUE" >&2) $(true $(printf %s "$VALUE" > /dev/stderr)))',
+    'x=$(cat <(echo "$VALUE" >&2) `echo "$VALUE" 1>&2`) > f',
+    'mapfile -t a < <(printf "%s" "$(echo "$VALUE" >&2)")',
+    '{ echo "$VALUE" $(echo x; true >&2); } > f',
+    'echo "$VALUE" | tee >(cat >&2) >(echo "$(echo "$VALUE" >&2)") > f',
+    'x="$(echo "$(echo "$(echo "$VALUE" >&2)")")"',
+])
+@pytest.mark.parametrize("heredoc", [False, True])
+def test_issue_520_reading_once_per_text_reads_what_the_uncached_reading_does(monkeypatch, text, heredoc):
+    cached = readings(text, heredoc)
+    monkeypatch.setattr(guard, "_memoised", lambda kind, text, heredoc, read: read(text, heredoc))
+    assert readings(text, heredoc) == cached
+
+
+def test_issue_520_a_body_s_trust_is_not_reused_for_another_body():
+    # Same lines, the second step's env sets RUNNER_TEMP: its redirect target
+    # isn't a trusted directory there, so the print reads as the log.
+    lines = ['x=$(true $(echo "x $VALUE" > "$RUNNER_TEMP/x"))']
+    untrusted = {"VALUE": "${{ inputs.value }}", "RUNNER_TEMP": "${{ inputs.dir }}"}
+    assert audit_lines(lines) == []
+    assert "VALUE" in audit_lines(lines, untrusted)
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_a_reading_is_keyed_on_the_trust_it_was_read_under():
+    text = 'x=$(true $(echo "x $VALUE" > "$RUNNER_TEMP/x"))'
+    token = guard.PRINTS_MEMO.set({})
+    try:
+        dirs = guard.TRUSTED_DIRS.set(frozenset({"RUNNER_TEMP"}))
+        try:
+            trusted = guard.substituted_log_prints(text)
+        finally:
+            guard.TRUSTED_DIRS.reset(dirs)
+        untrusted = guard.substituted_log_prints(text)
+    finally:
+        guard.PRINTS_MEMO.reset(token)
+    assert trusted == []
+    assert [m.group(1) for m, _ in untrusted] == ["echo"]

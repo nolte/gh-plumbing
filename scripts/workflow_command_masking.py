@@ -738,9 +738,6 @@ Not covered (each would need a parser this script doesn't have):
     read as the log, the group's `> f` takes the print off it (#517); into
     an env file the line is read by the env-file rule (`{ echo "$V" 1>
     "$GITHUB_OUTPUT"; } > f` is refused);
-  * many `$(` left open on one line: the guard's reading of nested
-    substitutions takes time exponential in their number (pathological
-    input, #517);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -1049,6 +1046,7 @@ import re
 import sys
 import unicodedata
 from bisect import bisect_right
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -2499,6 +2497,34 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+# The prints `logged_prints` and `substituted_log_prints` read, per text,
+# for one outermost call of either (#520). Each reads the body of every
+# substitution of a line through both -- `substituted_log_prints` directly
+# and through `logged_prints`, `_logged_prints` a process substitution's
+# once per backtick reading --, so without it every nesting level doubled
+# the reading: `echo "$V" $($($(...` took time exponential in the number of
+# `$(` or `<(` left open. Scoped to the outermost call, and keyed on the
+# trusted file targets and directories `audit_body` sets for the body
+# (`FILE_TARGETS`, `TRUSTED_DIRS`), which the reading depends on: nothing
+# read for one body is reused for another.
+PRINTS_MEMO: ContextVar[dict | None] = ContextVar("PRINTS_MEMO", default=None)
+
+
+def _memoised(kind: str, text: str, heredoc: bool, read: Callable[[str, bool], list]) -> list:
+    """`read(text, heredoc)`, read once per outermost call (see `PRINTS_MEMO`); a fresh list each time."""
+    memo = PRINTS_MEMO.get()
+    if memo is None:
+        token = PRINTS_MEMO.set({})
+        try:
+            return _memoised(kind, text, heredoc, read)
+        finally:
+            PRINTS_MEMO.reset(token)
+    key = (kind, text, heredoc, FILE_TARGETS.get(), TRUSTED_DIRS.get())
+    if key not in memo:
+        memo[key] = read(text, heredoc)
+    return list(memo[key])
+
+
 def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     """(match, end) of every `echo`/`printf` statement of a shell line whose output reaches the log (#513).
 
@@ -2528,6 +2554,11 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     stdout to stderr or a standard stream counts as well
     (`substituted_log_prints`, #515).
     """
+    return _memoised("log", text, False, _read_logged_prints)
+
+
+def _read_logged_prints(text: str, heredoc: bool) -> list[tuple[re.Match | PrintWord, int]]:
+    """`logged_prints` itself, read through `_memoised` (`heredoc` is unused)."""
     merged: dict[int, tuple[re.Match | PrintWord, int]] = {}
     for backticks in (False, True):
         for m, end in _logged_prints(text, backticks):
@@ -2618,6 +2649,11 @@ def substituted_log_prints(text: str, heredoc: bool = False) -> list[tuple[Print
     anywhere in it: `x=$(echo "$V"; true >&2)`), and so does one found that
     way in a substitution nested in it. Offsets are the line's.
     """
+    return _memoised("substituted", text, heredoc, _read_substituted_log_prints)
+
+
+def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWord, int]]:
+    """`substituted_log_prints` itself, read through `_memoised`."""
     out: dict[int, tuple[PrintWord, int]] = {}
     for kind, start, stop in substitutions(text, heredoc):
         if kind not in "$`":
