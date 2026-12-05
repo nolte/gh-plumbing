@@ -4128,3 +4128,387 @@ def test_issue_515_a_stderr_print_on_a_heredoc_line_that_begins_with_a_value_lea
 
 def test_issue_515_a_masked_stderr_print_after_a_literal_on_a_heredoc_line_is_clean(tmp_path):
     assert check(tmp_path, f'{HELPER}\ncat > f <<EOF\n$(echo "x $(shown "$VALUE")" >&2)\nEOF') == []
+
+
+# --- #517: comment redirects, a stream redirect before a pipe, unreadable targets ------
+
+
+@pytest.mark.parametrize("run", [
+    # A redirect in the line's trailing comment is no redirect.
+    'echo "x $VALUE" # > f.txt',
+    'echo "x $VALUE" #> f.txt',
+    'echo "x $VALUE"; # > f.txt',
+    'cat <<EOF #> f.txt\nx $VALUE\nEOF',
+    '{ echo "x $VALUE"; } # > f.txt',
+    '{\necho "x $VALUE"\n} # > f.txt',
+])
+def test_issue_517_a_redirect_in_a_comment_leaves_the_print_on_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" > f.txt',
+    'echo "x # $VALUE" > f.txt',
+    'echo "x $VALUE" a#b > f.txt',
+    'echo "x $VALUE" $# > f.txt',
+    'echo "x $VALUE" ${#x} > f.txt',
+    'echo "x $VALUE" > f.txt # a comment',
+    # A heredoc line that starts with `#` is data, not a comment.
+    'cat <<EOF > f.txt\n# > /dev/stderr\nx $VALUE\nEOF',
+])
+def test_issue_517_a_hash_that_starts_no_comment_keeps_the_redirect(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("pipe", ["|", "|&"])
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" >&2 {pipe} grep q > f.txt',
+    'echo "x $VALUE" >&2 {pipe} sort > f.txt',
+    'echo "x $VALUE" 1>&2 {pipe} wc -l > f.txt',
+    'echo "x $VALUE" > /dev/stderr {pipe} echo a > f.txt',
+    'echo "x $VALUE" >&2 {pipe} : > f.txt',
+    'echo "x $VALUE" >&3 {pipe} sort > f.txt',
+    'echo a {pipe} echo "x $VALUE" >&2 {pipe} sort > f.txt',
+    'x=$(echo "x $VALUE" >&2 {pipe} sort > f.txt)',
+    # Controls refused before #517 as well.
+    'echo "x $VALUE" >&2 {pipe} cat > f.txt',
+    'echo "x $VALUE" >&2 {pipe} tee > f.txt',
+])
+def test_issue_517_a_stream_redirect_before_a_pipe_into_a_file_is_a_log_print(tmp_path, run, pipe):
+    # bash: `|&` adds 2>&1 after the stage's own redirects, so `>&2 |&`
+    # still prints to the log.
+    assert "VALUE" in check(tmp_path, run.format(pipe=pipe))
+
+
+@pytest.mark.parametrize("run", [
+    '{ cat >&2; } <<EOF > f.txt\nx $VALUE\nEOF',
+    '( cat >&2 ) <<EOF > f.txt\nx $VALUE\nEOF',
+    'if true; then cat >&2; fi <<EOF > f.txt\nx $VALUE\nEOF',
+    '{\ncat >&2\n} <<EOF > f.txt\nx $VALUE\nEOF',
+    '{ cat >&2; } <<EOF | grep q > f.txt\nx $VALUE\nEOF',
+])
+def test_issue_517_a_heredoc_fed_to_a_group_that_prints_to_stderr_is_a_log_line(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" | grep q > f.txt',
+    'echo "x $VALUE" 2>&1 | grep q > f.txt',
+    'echo "x $VALUE" 2>/dev/null | sort > f.txt',
+    '{ cat; } <<EOF > f.txt\nx $VALUE\nEOF',
+])
+def test_issue_517_a_pipeline_into_a_file_without_a_stream_redirect_stays_unread(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" >/dev/std"err"',
+    "echo \"x $VALUE\" > '/dev/'stderr",
+    'echo "x $VALUE" > \\/dev/stderr',
+    'echo "x $VALUE" > //dev/stderr',
+    'echo "x $VALUE" > /dev/./stderr',
+    'echo "x $VALUE" > /proc/1/fd/2',
+    'echo "x $VALUE" > ../../../../../dev/stderr',
+    'cat <<EOF >/dev/std"err"\nx $VALUE\nEOF',
+    '{ echo "x $VALUE"; } >/dev/std"err"',
+    'f=/dev/stderr; echo "x $VALUE" > "$f"',
+    'f=/dev/stderr\necho "x $VALUE" > "$f"',
+    'f="/dev/"stderr\necho "x $VALUE" >> "${f}"',
+    'f=out.txt\nf=/dev/stderr\necho "x $VALUE" > "$f"',
+    'read -r f\necho "x $VALUE" > "$f"',
+    'echo "x $VALUE" > "$1"',
+    'echo "x $VALUE" > "$(echo /dev/stderr)"',
+    'echo "x $VALUE" > "${f:-/dev/stderr}"',
+    'tmp=$(mktemp)\necho "x $VALUE" > "$tmp/../../dev/stderr"',
+    'f=/dev/stderr\ncat <<EOF > "$f"\nx $VALUE\nEOF',
+    'f=/dev/stderr\n{ echo "x $VALUE"; } > "$f"',
+    'f=/dev/stderr\necho "x $VALUE" | sort > "$f"',
+])
+def test_issue_517_a_redirect_target_the_guard_cannot_read_as_a_file_is_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_a_target_from_the_step_s_env_is_the_log(tmp_path):
+    env = "          VALUE: ${{ inputs.value }}\n          OUT: ${{ inputs.out }}\n"
+    assert "VALUE" in check(tmp_path, 'echo "x $VALUE" > "$OUT"', env=env)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" > /dev/null',
+    'echo "x $VALUE" > "$RUNNER_TEMP/x"',
+    'echo "x $VALUE" >> "${RUNNER_TEMP}/x.txt"',
+    'tmp=$(mktemp)\necho "x $VALUE" > "$tmp"',
+    'tmp="$(mktemp -d)"\necho "x $VALUE" > "$tmp"',
+    'notes=release-notes.md\necho "x $VALUE" > "$notes"',
+    'out="${RUNNER_TEMP}/out.txt"\necho "x $VALUE" > "$out"',
+    'out=$RUNNER_TEMP/a\necho "x $VALUE" | sort > "$out"',
+])
+def test_issue_517_a_target_the_guard_reads_as_a_plain_file_stays_unread(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    "{{ printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; }} >> \"$GITHUB_STEP_SUMMARY\"",
+    "if true; then printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; fi >> \"$GITHUB_STEP_SUMMARY\"",
+    "for i in 1; do printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; done >> \"$GITHUB_STEP_SUMMARY\"",
+    "{{\nprintf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}\n}} >> \"$GITHUB_STEP_SUMMARY\"",
+    "{{ printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; }} | tee -a \"$GITHUB_STEP_SUMMARY\"",
+])
+@pytest.mark.parametrize("redirect", ["2>&1 >/dev/null", "2>&01 > f", "2>/dev/stdout >/dev/null"])
+def test_issue_517_a_numeric_printf_error_into_the_summary_through_a_group_is_refused(tmp_path, run, redirect):
+    # printf names the masked argument in its error, on stderr, which the
+    # statement sends where the group's stdout goes: into the summary,
+    # masked but not encoded.
+    assert "VALUE" in check(tmp_path, f"{HELPER}\n{run.format(redirect=redirect)}")
+
+
+def test_issue_517_a_numeric_printf_error_straight_into_the_summary_stays_refused(tmp_path):
+    assert "VALUE" in check(tmp_path, f'{HELPER}\nprintf \'%d\\n\' "$(shown "$VALUE")" 2>> "$GITHUB_STEP_SUMMARY"')
+
+
+@pytest.mark.parametrize("run", [
+    # stderr to the log: the mask suffices there.
+    "printf '%d\\n' \"$(shown \"$VALUE\")\" 2>&1 >/dev/null",
+    "printf 'x %d\\n' \"$(shown \"$VALUE\")\" > f",
+    # stderr redirected after stdout: both go to /dev/null.
+    "{ printf '%d\\n' \"$(shown \"$VALUE\")\" >/dev/null 2>&1; } >> \"$GITHUB_STEP_SUMMARY\"",
+    "{ command -v jq >/dev/null 2>&1; } >> \"$GITHUB_STEP_SUMMARY\"",
+])
+def test_issue_517_a_numeric_printf_error_that_does_not_reach_the_summary_stays_accepted(tmp_path, run):
+    assert check(tmp_path, f"{HELPER}\n{run}") == []
+
+
+def test_issue_517_a_command_s_stderr_into_the_summary_through_a_group_is_command_output(tmp_path):
+    assert guard.OUTPUT_NAME in check(tmp_path, '{ gh api x 2>&1 >/dev/null; } >> "$GITHUB_STEP_SUMMARY"')
+
+
+# --- #517: the setup-vale env-file line-start entry holds for its one line --------------
+
+SETUP_VALE = "actions/setup-vale/setup-vale.sh"
+SETUP_VALE_PATH_LINE = 'echo "$install_dir" >> "$GITHUB_PATH"\n'
+
+
+@pytest.mark.parametrize("second", [
+    'echo "$install_dir" >> "$GITHUB_ENV"\n',
+    'echo "$install_dir/bin" >> "$GITHUB_PATH"\n',
+])
+def test_issue_517_another_line_start_env_write_in_setup_vale_is_a_finding(tmp_path, second):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     SETUP_VALE_PATH_LINE + "if true; then\n" + second + "fi\n")
+    findings, stale = guard.audit(root)
+    assert [(f["path"], f["message"].split("`")[1]) for f in findings] == [(SETUP_VALE, guard.ENV_LEADING)]
+    assert stale == []
+
+
+def test_issue_517_a_repeated_setup_vale_line_is_covered_by_no_entry(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     SETUP_VALE_PATH_LINE + "if true; then\n  " + SETUP_VALE_PATH_LINE + "fi\n")
+    findings, stale = guard.audit(root)
+    assert [(f["path"], f["message"].split("`")[1]) for f in findings] == [(SETUP_VALE, guard.ENV_LEADING)] * 2
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_the_setup_vale_entry_is_stale_without_its_line(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, 'echo "dir=$install_dir" >> "$GITHUB_PATH"\n')
+    findings, stale = guard.audit(root)
+    assert findings == []
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_a_commented_copy_of_the_line_does_not_keep_the_entry(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     '# echo "$install_dir" >> "$GITHUB_PATH"\necho "dir=$install_dir" >> "$GITHUB_PATH"\n')
+    _, stale = guard.audit(root)
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_a_line_entry_covers_only_its_line(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", guard.ENV_LEADING, reason="test",
+                          line='echo "$RUNNER_TEMP" >> "$GITHUB_PATH"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('echo "$RUNNER_TEMP" >> "$GITHUB_PATH"\necho "$RUNNER_TEMP/x" >> "$GITHUB_PATH"'))
+    findings, stale = guard.audit(tmp_path, (entry, *(e for e in guard.ALLOWED if e.path == "*")))
+    assert [f["line"] for f in findings if guard.ENV_LEADING in f["message"]] == [2 + 11]
+    assert entry not in stale
+
+
+# --- #517 review: what takes a print off the log is read only where it is certain ------
+
+
+@pytest.mark.parametrize("run", [
+    # R1: a `#` bash doesn't read as a comment's start cuts nothing that keeps the print on the log.
+    'echo "$VALUE" > f ${x:- #} >&2',
+    'echo "$VALUE" > f ${x:+ #} >&2',
+    'echo "$VALUE" > f ${x- #} > /dev/stderr',
+    'echo "$VALUE" > f ${x/ #/y} >&2',
+    'echo "$VALUE" > f `echo #` >&2',
+    'echo "$VALUE" > f `true #` > /dev/stderr',
+    # R2: a stream redirect in the comment is still read, as before #517.
+    'echo "$VALUE" >> f # >&2',
+    'echo "$VALUE" >| /dev/stderr # >&2',
+    'echo "$VALUE" > /de?/stderr # >&2',
+    # R5: a pipe in the comment takes nothing off the log.
+    'echo "$VALUE" # | grep q > f',
+    'echo "$VALUE" #| grep q > f',
+    'echo "$VALUE" # |& grep q > f',
+    'echo "$VALUE" | sort # | grep q > f',
+    'cat <<EOF # | grep q > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_a_comment_takes_no_print_off_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    # R3: one target reading inside a group, a compound, a subshell and a pipeline stage.
+    '{ echo "$VALUE" >/dev/std"err"; } > f',
+    '( echo "$VALUE" > /dev/std\\err ) > /dev/null',
+    'if true; then echo "$VALUE" > "/dev/"stderr; fi > f',
+    'f=/dev/stderr\n{ echo "$VALUE" > "$f"; } > g',
+    'f=/dev/stderr\necho "$VALUE" > "$f" | grep q > g',
+    'echo "$VALUE" >/dev/std"err" | grep q > g',
+    'f=/dev/stdout\n{ echo "$VALUE" >> "$f"; } >> "$GITHUB_STEP_SUMMARY"',
+    'if true; then cat <<< "$VALUE" > /dev/std\\err; fi &>> "$GITHUB_STEP_SUMMARY"',
+    '{\n  cat >/dev/std"err"\n} <<EOF > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_a_quoted_or_variable_stream_target_is_read_inside_groups(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    # R4: targets the guard can't read as a plain file.
+    'echo "$VALUE" >| /dev/stderr',
+    'f=/dev/stderr\necho "$VALUE" >| "$f"',
+    'echo "$VALUE" > /de?/stderr',
+    'echo "$VALUE" > /d*/stderr',
+    'echo "$VALUE" > /de[v]/fd/2',
+    'd=/\necho "$VALUE" > "${d}dev/stderr"',
+    'p=dev\necho "$VALUE" > "/$p/stderr"',
+    'a=/de\necho "$VALUE" > "${a}v/stderr"',
+    'f=/\necho "$VALUE" > "$f/dev/stderr"',
+    'x=..\necho "$VALUE" > "$RUNNER_TEMP/$x/$x/$x/dev/stderr"',
+    'echo "$VALUE" > "$RUNNER_TEMP/../../dev/stderr"',
+    'f=(/dev/stderr)\necho "$VALUE" > "$f"',
+    'RUNNER_TEMP=/dev\necho "$VALUE" > "$RUNNER_TEMP/stderr"',
+    'export RUNNER_TEMP=/dev\necho "$VALUE" > "$RUNNER_TEMP/stderr"',
+    'GITHUB_WORKSPACE=/dev\necho "$VALUE" > "$GITHUB_WORKSPACE/stderr"',
+    "tmp=$(mktemp >/dev/null; echo /dev/stderr)\necho \"$VALUE\" > \"$tmp\"",
+    "tmp=$(mktemp -u | sed 's|.*|/dev/stderr|')\necho \"$VALUE\" > \"$tmp\"",
+])
+def test_issue_517_review_a_target_built_in_a_way_the_guard_cannot_read_is_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_review_a_runner_directory_set_in_the_step_s_env_is_not_trusted(tmp_path):
+    env = "          VALUE: ${{ inputs.value }}\n          RUNNER_TEMP: ${{ inputs.dir }}\n"
+    assert "VALUE" in check(tmp_path, 'echo "$VALUE" > "$RUNNER_TEMP/x"', env=env)
+
+
+@pytest.mark.parametrize("run", [
+    # R6: input fed to a group on its closer.
+    '{ cat >&2; } <<< "$VALUE" > f',
+    '{ cat >&2; } < <(echo "$VALUE") > f',
+    '{\n  cat >&2\n} <<< "$VALUE" > f',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} <<EOF > f\n$VALUE\nEOF',
+    '{\n  cat >> "$GITHUB_ENV"\n} <<EOF > f\n$VALUE\nEOF',
+    'if true; then\n  cat >> "$GITHUB_STATE"\nfi <<EOF > f\n$VALUE\nEOF',
+    'for i in 1; do\n  cat >> "$GITHUB_PATH"\ndone <<EOF > f\n$VALUE\nEOF',
+    '(\n  cat >> "$GITHUB_OUTPUT"\n) <<EOF > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_input_fed_to_a_group_on_its_closer_is_read_where_the_group_writes(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_review_a_masked_heredoc_fed_to_an_env_file_group_keeps_the_line_start_rule(tmp_path):
+    run = f'{HELPER}\n{{\n  cat >> "$GITHUB_OUTPUT"\n}} <<EOF > f\n$(shown "$VALUE")\nEOF'
+    assert guard.ENV_LEADING in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("redirect", ['2>&"1" >/dev/null', '2>/dev/std"out" >/dev/null', '2>&$one >/dev/null',
+                                      "2>&3 >/dev/null", '2> "$err" >/dev/null'])
+def test_issue_517_review_stderr_sent_where_stdout_went_is_read_as_bash_passes_it(tmp_path, redirect):
+    # R7: printf (or any command, `<command output>`) names the masked but not
+    # encoded value in its error, which reaches the summary.
+    run = f'{HELPER}\none=1\n{{ printf "%d" "$(shown "$VALUE")" {redirect}; }} >> "$GITHUB_STEP_SUMMARY"'
+    assert "VALUE" in check(tmp_path, run)
+    run = f'{HELPER}\none=1\n{{ ls "x $(shown "$VALUE")" {redirect}; }} >> "$GITHUB_STEP_SUMMARY"'
+    assert guard.OUTPUT_NAME in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "$VALUE" > f # a note',
+    '{ ls x >/dev/null 2>&1; } >> "$GITHUB_STEP_SUMMARY"',
+    '{ ls x 2>/dev/null >/dev/null; } >> "$GITHUB_STEP_SUMMARY"',
+    '{ ls x 2>&- >/dev/null; } >> "$GITHUB_STEP_SUMMARY"',
+    'echo "$VALUE" > "${RUNNER_TEMP}/a/b.txt"',
+    'out="${RUNNER_TEMP}/x"\n{ echo "$VALUE"; } > "$out"',
+    'tmp=$(mktemp)\necho "$VALUE" | sort > "$tmp"',
+    '{ cat; } <<< "x $VALUE" > f',
+])
+def test_issue_517_review_a_target_or_stderr_the_guard_reads_with_certainty_stays_accepted(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    'echo "$VALUE" > f $(true #\n) >&2',
+    'echo "$VALUE" > f <( #\n) >/dev/fd/2',
+    'printf \'%s\\n\' "$VALUE" >| f $(true #\n) >> "$GITHUB_OUTPUT"',
+])
+def test_issue_517_review_a_print_whose_substitution_goes_on_over_lines_is_a_log_print(tmp_path, run):
+    # The statement's redirects go on on the next line, which the guard reads as a line of its own.
+    assert "VALUE" in check(tmp_path, run)
+
+
+# --- #517 final review: trust only what the guard reads with certainty ------------------
+
+
+@pytest.mark.parametrize("run", [
+    # F1: an env file or the summary in a spelling the env-file and summary rules don't read.
+    'echo "$VALUE" > ""$GITHUB_OUTPUT',
+    'echo "$VALUE" >> ""$GITHUB_STEP_SUMMARY',
+    'echo "$VALUE" >> """$GITHUB_OUTPUT"',
+    'echo "$VALUE" >> ""${GITHUB_ENV}',
+    'cat >> ""$GITHUB_OUTPUT <<EOF\n$VALUE\nEOF',
+    'echo "$VALUE" >| ""$GITHUB_OUTPUT',
+    'echo "$VALUE" 1>> ""$GITHUB_OUTPUT',
+    'echo "$VALUE" &>> ""$GITHUB_OUTPUT',
+    '{ echo "$VALUE" >> ""$GITHUB_OUTPUT; } > f',
+    'f=$GITHUB_OUTPUT\necho "$VALUE" > "$f"',
+    # F2: a name or runner directory the body empties or rebinds.
+    'unset RUNNER_TEMP\necho "$VALUE" > "$RUNNER_TEMP/dev/stderr"',
+    'fn() {\n  local RUNNER_TEMP\n  echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"\n}\nfn',
+    'fn() { local RUNNER_TEMP; echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"; }\nfn',
+    "printf -v RUNNER_TEMP ''\necho \"$VALUE\" > \"$RUNNER_TEMP/dev/stderr\"",
+    'tmp=$(mktemp)\nunset tmp\necho "$VALUE" > "$tmp"',
+    'tmp=$(mktemp)\nfn() {\n  local tmp\n  echo "$VALUE" > "$tmp"\n}\nfn',
+    'f=out\ndeclare -n f=g\ng=/dev/stderr\necho "$VALUE" > "$f"',
+    # F3: a function or alias named mktemp.
+    'mktemp() { echo /dev/stderr; }\ntmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    'function mktemp { echo /dev/stderr; }\ntmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    # F5: input fed to a closer past its redirects, and a group writing an env file.
+    '( cat >&2 ) 0<<< "$VALUE" > f',
+    '( cat >&2 ) > f <<< "$VALUE"',
+    '{ cat >&2; } > f <<< "$VALUE"',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} <<< "$VALUE" > f',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} < <(echo "$VALUE") > f',
+    '{\n  tee -a "$GITHUB_OUTPUT"\n} <<< "$VALUE" > f',
+])
+def test_issue_517_final_a_target_or_input_the_guard_cannot_trust_is_refused(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x=$VALUE" > f',
+    'tmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    'out=release.md\necho "$VALUE" > "$out"',
+    'export OUT=x\nout="${RUNNER_TEMP}/x"\necho "$VALUE" > "$out"',
+])
+def test_issue_517_final_a_target_the_guard_trusts_stays_accepted(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+def test_issue_517_final_many_inputs_fed_to_a_closer_are_read_in_linear_time(tmp_path):
+    import time
+    run = '{ cat >&2; } ' + '< <(echo "$VALUE") ' * 400 + '> f'
+    start = time.monotonic()
+    assert "VALUE" in check(tmp_path, run)
+    assert time.monotonic() - start < 5
