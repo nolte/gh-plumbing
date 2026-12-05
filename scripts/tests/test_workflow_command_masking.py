@@ -4731,3 +4731,53 @@ def test_issue_520_a_stderr_print_in_a_one_line_subshell_into_the_summary_is_ref
     # Read as a statement of a group redirected there: a summary line.
     line = '( echo "x $(shown "$VALUE")" >&2; true ) >> "$GITHUB_STEP_SUMMARY"'
     assert "VALUE" in audit_lines([HELPER, line])
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" \\\\', "# > f"],
+    ['echo "$VALUE" \\\\', "> f"],
+    ['echo "$VALUE" \\\\\\\\', "> f"],
+    # A backslash before a trailing blank escapes the blank.
+    ['echo "$VALUE" \\ ', "> f"],
+    # On a line joined to the one before too: its own end counts.
+    ["echo a \\", '"$VALUE" \\ ', "> f"],
+    ["echo a \\", '"$VALUE" \\\\', "> f"],
+])
+def test_issue_520_a_line_ending_in_escaped_backslashes_is_not_joined(lines):
+    # `logical_lines` joined at any trailing backslash: an even run is
+    # escaped backslashes, so bash ends the command there and prints the
+    # value to the log; the next line's `> f` is no redirect of it.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" \\', "> f"],
+    ['echo "$VALUE" \\\\\\', "> f"],
+    # Inside a quote or a substitution the command goes on over the line
+    # end, whatever its backslashes: bash writes the file.
+    ["echo \"$VALUE\" '\\", "' > f"],
+    ["echo \"$VALUE\" '\\\\", "' > f"],
+    ['echo "$VALUE" "\\\\', '" > f'],
+    ['echo "$VALUE" $(true \\\\', ") > f"],
+])
+def test_issue_520_an_odd_run_or_an_open_quote_still_joins(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize(("text", "joins"), [
+    ("echo x \\", True), ("echo x \\\\", False), ("echo x \\\\\\", True), ("echo x \\ ", False),
+    ("echo 'a\\", True), ("echo 'a\\\\", True), ('echo "a\\\\', True), ("echo $(a \\\\", True),
+    ("echo `a \\\\", True), ("echo 'a' \\\\", False), ("echo x", False),
+])
+def test_issue_520_continues_line_reads_backslash_parity_as_bash_does(text, joins):
+    assert guard.continues_line(text) is joins
+
+
+def test_issue_520_a_body_read_apart_keeps_the_refusals_of_the_joined_reading():
+    # Read both ways: bash prints the masked line to the log and `>> ...`
+    # alone writes nothing, but the joined reading's summary refusal stands.
+    lines = [HELPER, 'echo "x $(shown "$VALUE")" \\\\', '>> "$GITHUB_STEP_SUMMARY"']
+    assert guard.read_apart(lines)
+    assert audit_lines(lines) == ["VALUE"]
+    assert not guard.read_apart([HELPER, 'echo "x $(shown "$VALUE")" \\', '>> "$GITHUB_STEP_SUMMARY"'])
+    assert not guard.read_apart(["echo 'a\\\\", "' > f"])

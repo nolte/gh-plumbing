@@ -728,9 +728,7 @@ Not covered (each would need a parser this script doesn't have):
     `$'...'` left open (`echo "$V" > f "`, then `" >&2`; `echo "$V" > f x"`,
     then `"y >> "$GITHUB_OUTPUT"`, which writes the raw value into the env
     file): each line is read on its own, so the `>&2` or `>>` is no redirect
-    of the print (#517); likewise a
-    line ending in an escaped backslash (`echo "$V" \\\\`), read as joined
-    to the next line (`# > f`);
+    of the print (#517);
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -993,6 +991,17 @@ rebinding rules err towards a finding, #515):
     brace or a glob (`alias ll="ls $dir"`, `unset 'arr[1]'`), and quoted
     text that, its quotes removed, reads as a definition or rebinding of a
     helper: each voids the helper for the whole body, as a rebinding does.
+
+Refused although harmless (the line-joining reading errs towards a finding,
+#520):
+
+  * a line ending in an even run of backslashes, or in a backslash before
+    trailing blanks, outside a quote or a substitution (`echo "x $(shown
+    "$V")" \\\\`, then `>> "$GITHUB_STEP_SUMMARY"`): its body is read apart,
+    as bash runs it, and joined at the backslash, as before #520, and what
+    either reading refuses is refused -- here the joined reading's summary
+    write -- end the line without the backslashes, or join it with an odd
+    run.
 
 Refused although harmless (the summary rule errs towards a finding):
 
@@ -2225,6 +2234,77 @@ def heredoc_pipe_logs(text: str) -> bool:
     return PIPE.search(bare, match.end(), stop) is not None and reaches_log(blank[start:stop])
 
 
+def open_at_end(text: str) -> bool:
+    """A shell line leaves a quote, a backtick or a `$(`, `<(` or `>(` open: the command goes on (#520).
+
+    Read as `_unquoted` reads (a backslash escapes the next character outside
+    single quotes), backticks counted.
+    """
+    i, quote, depth = 0, None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote in ("`", "'"):
+            quote = None if c == quote else quote
+        elif depth:
+            depth += {"(": 1, ")": -1}.get(c, 0)
+        elif text.startswith(("$(", "<(", ">("), i):
+            depth = 1
+            i += 1
+        elif quote == '"':
+            quote = None if c == '"' else quote
+        elif c in "'\"`":
+            quote = c
+        i += 1
+    return quote is not None or depth > 0
+
+
+def continues_line(text: str, line: str | None = None) -> bool:
+    """bash reads the next physical line as part of this one's command, joined at its trailing backslash (#520).
+
+    A line ending in an odd run of backslashes outside quotes ends in a
+    line continuation (`echo x \\`); an even run (`echo "$V" \\\\`) is
+    escaped backslashes, and a backslash before trailing blanks escapes a
+    blank: bash ends the command at the line end there. A line that leaves
+    a quote, a backtick or a substitution open (`echo 'a\\`) goes on over
+    the line end whatever its backslashes: it is joined, as before #520.
+    `line`: the last physical line of `text` as it stands, where `text` is
+    lines joined already (whose last line `logical_lines` strips): its own
+    end tells the backslashes and blanks, `text` what is left open.
+    """
+    line = text if line is None else line
+    if not line.rstrip().endswith("\\"):
+        return False
+    if (len(line) - len(line.rstrip("\\"))) % 2 == 1:
+        return True
+    return open_at_end(text)
+
+
+# Whether `logical_lines` joins lines where bash does (`continues_line`), or
+# at every trailing backslash, the reading before #520. `audit_body` reads a
+# body both ways where they differ and refuses what either refuses.
+BASH_JOINS: ContextVar[bool] = ContextVar("BASH_JOINS", default=False)
+
+
+def joins_next(text: str, line: str) -> bool:
+    """`logical_lines` joins the next physical line to `text`, which ends in `line`: as bash does under BASH_JOINS, else at any trailing backslash."""
+    return continues_line(text, line) if BASH_JOINS.get() else text.rstrip().endswith("\\")
+
+
+def read_apart(lines: list[str]) -> bool:
+    """bash ends a command at a line end the reading before #520 joined across (`echo "$V" \\\\`, then `> f`)."""
+    if not any(line.rstrip().endswith("\\") and (len(line) - len(line.rstrip("\\"))) % 2 == 0 for line in lines):
+        return False  # every trailing backslash ends an odd run at the line's very end: joined both ways
+    joined = [(u.index, u.text) for u in logical_lines(lines)]
+    token = BASH_JOINS.set(True)
+    try:
+        return joined != [(u.index, u.text) for u in logical_lines(lines)]
+    finally:
+        BASH_JOINS.reset(token)
+
+
 def logical_lines(lines: list[str]) -> list[Logical]:
     out: list[Logical] = []
     groups = ClosedGroups(out)  # reads `out` as it grows
@@ -2248,7 +2328,7 @@ def logical_lines(lines: list[str]) -> list[Logical]:
             i += 1
             continue
         start, text = i, lines[i]
-        while text.rstrip().endswith("\\") and i + 1 < len(lines) and not text.lstrip().startswith("#"):
+        while joins_next(text, lines[i]) and i + 1 < len(lines) and not text.lstrip().startswith("#"):
             i += 1
             text = text.rstrip()[:-1] + " " + lines[i].strip()
         out.append(Logical(start, text, "sh"))
@@ -5589,6 +5669,29 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
 
 def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Allowed, ...] = ALLOWED,
                used: set[Allowed] | None = None) -> list[dict]:
+    """The findings of one run body.
+
+    Where bash ends a command at a line end the reading before #520 joined
+    across (`read_apart`: an even run of trailing backslashes, `echo "$V"
+    \\\\`, then `# > f`), the body is read both ways -- joined, as before,
+    and apart, as bash runs it -- and what either refuses is refused, so the
+    print is read as the log line it is without a refusal of the joined
+    reading lost.
+    """
+    findings = _audit_trusted(body, siblings, entries, used)
+    if read_apart(body.lines):
+        token = BASH_JOINS.set(True)
+        try:
+            apart = _audit_trusted(body, siblings, entries, used)
+        finally:
+            BASH_JOINS.reset(token)
+        seen = {tuple(f.items()) for f in findings}
+        findings += [f for f in apart if tuple(f.items()) not in seen]
+    return findings
+
+
+def _audit_trusted(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
+                   used: set[Allowed] | None) -> list[dict]:
     names, dirs = file_target_names(body)
     tokens = FILE_TARGETS.set(names), TRUSTED_DIRS.set(dirs)
     try:
