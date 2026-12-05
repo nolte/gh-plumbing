@@ -183,6 +183,12 @@ Operator decisions 2026-12-05: Q1 → Option A, only the two form-7 setup-vale `
 
 <!-- filled during dispatch -->
 
+| Finding | Source | Outcome | Reproduction | Issue |
+|---|---|---|---|---|
+| P1 cause wider than M4: process-substitution bodies read once per backtick reading; heredoc lines too | specialist result | fixed directly (85d4cc8) | `<(`×14: 3.8 s on 3db5245 | none |
+| P2 cause wider than M6: per-closer group predicates and `redirected_groups` walk-back also quadratic | specialist result | fixed directly (d6a3a3a) | without them t(2N)/t(N) ≈ 2.8 | none |
+
 ## Dispatch log
 
 <!-- appended during operation 5 -->
+2026-12-05 P1+P2 dispatched to nolte-engineering:fullstack-developer — 85d4cc8 (P1: per-call memo keyed on trust; also `<(`/`>(` and heredocs were exponential) and d6a3a3a (P2: `ClosedGroups`; also `redirected_groups` and per-closer predicates were quadratic). Orchestrator check: 3247 passed, self-audit rc=0, INTERPRETER diff 0, `$(`×24 0.02 s, form 8 N=1200 1.85 s.
