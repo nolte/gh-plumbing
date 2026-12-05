@@ -5,7 +5,7 @@ issue: "520"
 classification: "bug"
 secondary-classes: ["security"]
 route: "direct"
-status: draft
+status: approved
 created: "2026-12-05"
 ---
 
@@ -59,7 +59,7 @@ All on the worktree head 3db5245 unless stated. "Findings" = `len(audit_body(Bod
 
 ## Route
 
-- **Decision**: direct — **pending operator confirmation**.
+- **Decision**: direct — operator-confirmed 2026-12-05.
 - **Rationale**: one outcome (close the #520 gaps), one file pair, one PR strand, no roadmap item; operator chose one PR for all eight forms.
 
 ## Hard constraints (every code package P1–P9)
@@ -171,6 +171,8 @@ P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8 → P9 → P10 — strictly 
 - **Security-sensitive path** (CI security control): before the PR, a security-briefed read-only diff review scoped to the guard's sink/trust readings, from a session rooted in the worktree (`security-review`); `code-security-reviewer` has no shell, so oracle work stays with P10.
 
 ## Open questions
+
+Operator decisions 2026-12-05: Q1 → Option A, only the two form-7 setup-vale `install_dir` entries; Q2 → bound and remove the "Not covered" entry; Q3 → option (b), additive fail-closed; Q4 → direct route, plan approved.
 
 - **Q1 (form 7 / P9)**: Option A (origin pin in `Allowed`, both setup-vale entries pinned to `setup-vale.sh:155`, fail closed on any other assignment) vs Option B (docstring rationale for sink binding). Recommendation A (checkable, small; M12 shows B rests on review alone). Apply A also to `result`/`version`/`sha256` (`:1444-1449`) or only the two form-7 entries?
 - **Q2 (form 5 / P1)**: a bound is feasible (M4). Confirm the "Not covered" entry is removed rather than kept as pathological.
