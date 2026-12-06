@@ -4996,3 +4996,45 @@ def test_issue_520_an_origin_entry_does_not_hold_for_a_name_the_step_env_sets(tm
           workflow('d="$RUNNER_TEMP/x"\necho "x $d" >&2', env="          d: ${{ inputs.value }}\n"))
     findings, stale = guard.audit(tmp_path, (entry,))
     assert len(findings) == 1 and stale == [entry]
+
+
+@pytest.mark.parametrize("lines", [
+    ['x="', "$VALUE", '"'],
+    ['x="a', '$VALUE"'],
+    ["x=$'a", "'\"$VALUE\""],
+    ["x=${y:-", "$VALUE}"],
+    ['x="a', '`printf %s "$VALUE"`"'],
+    ['x="a'],
+])
+def test_issue_520_an_assignment_whose_quote_goes_on_over_a_value_is_no_constant(lines):
+    # bash reads the right-hand side on to the close, so x holds the value;
+    # the guard read the line alone and took the literal `"` for a constant.
+    assert "x" in audit_lines([*lines, 'echo "a $x"'])
+
+
+def test_issue_520_a_redirect_target_whose_quote_goes_on_over_a_value_is_untrusted():
+    assert "f" in audit_lines(['f="out', '$VALUE"', 'echo "$VALUE" > "$f"'])
+
+
+@pytest.mark.parametrize("lines", [
+    # A substitution over lines was refused before (its text is no literal).
+    ["x=$(printf %s", '"$VALUE")'],
+    ["x=`printf %s", '"$VALUE"`'],
+])
+def test_issue_520_an_assignment_whose_substitution_goes_on_over_a_value_stays_refused(lines):
+    assert "x" in audit_lines([*lines, 'echo "a $x"'])
+
+
+@pytest.mark.parametrize("lines", [
+    ['x="a', 'b"'],
+    ["x='$a", "b'"],
+    ["x=$'a\\'", "b'"],
+])
+def test_issue_520_an_assignment_whose_quote_goes_on_without_a_value_keeps_its_reading(lines):
+    assert audit_lines([HELPER, *lines, 'echo "a $x"']) == []
+    assert audit_lines([HELPER, 'f="out', 'x"', 'echo "x $(shown "$VALUE")" > "$f"']) == []
+
+
+def test_issue_520_open_assignments_reads_the_continuation_in_its_context():
+    units = guard.logical_lines(['x="a', 'b"', "y='$a", "b' $z", 'w="', "'$v'\""])
+    assert guard.open_assignments(units) == {2, 4}

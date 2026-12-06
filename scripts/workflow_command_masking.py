@@ -1008,7 +1008,16 @@ Refused although harmless (the line-joining reading errs towards a finding,
     as bash runs it, and joined at the backslash, as before #520, and what
     either reading refuses is refused -- here the joined reading's summary
     write -- end the line without the backslashes, or join it with an odd
-    run.
+    run;
+  * an assignment whose right-hand side leaves a quote, a `${`, a `$(`, a
+    backtick or a `$'...'` open over a continuation line that holds an
+    expansion, or whose close isn't found (`open_assignments`): bash reads
+    the value on to the close (`x="`, then `$V`, then `"` holds the value),
+    so every assignment of that line is read as unknown -- neither a
+    constant, a mask nor a file target -- also where the expansion is
+    harmless (`msg="a`, then `$(shown "$V")"`) -- build the text on one
+    line, or join the lines with `$'\\n'`. One without an expansion
+    (`msg="a`, then `b"`; `x='$a`, then `b'`) is read as before.
 
 Refused although harmless (the redirect target trust errs towards a
 finding, #520):
@@ -2536,7 +2545,9 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
     plain assignment and an appended raw value keeps the name unclean. So is
     an indexed one (`x[1]=...`, `declare x[1]=...`, `x[${a[0]}]=...`): it
     sets one element, and `$x` is `x[0]`, so `x[1]=$(shown "$x")` masks
-    nothing; it still counts for the constant rule.
+    nothing; it still counts for the constant rule. A line read alone: one
+    whose right-hand side goes on over an expansion on the next lines is
+    read as unknown by the callers (`open_assignments`, #520).
     """
     if unit.lang != "sh" or unit.text.lstrip().startswith("#"):
         return []
@@ -3560,6 +3571,62 @@ def quote_continuations(units: list[Logical]) -> dict[int, Continued]:
     return out
 
 
+# An expansion on text outside single quotes: a `$` before a name, a brace,
+# a parenthesis, a digit or a special parameter, or a backtick.
+EXPANSION = re.compile(r"\$[A-Za-z_{(0-9@*#?!$-]|`")
+
+
+def open_assignments(units: list[Logical]) -> set[int]:
+    """Shell lines whose assignment leaves a quote, `${`, `$(`, backtick or `$'` open over an expansion (#520).
+
+    bash reads the right-hand side on to the line that closes it, but
+    `assignments` reads the line alone, so `x="`, then `$V`, then `"` read
+    as the literal `"` -- a constant -- though `x` holds the value. Such a
+    line's assignments are read as unknown where a continuation line up to
+    the close holds an expansion, read in the context it starts in, or
+    where the close isn't found (within JOINED_LINES of the shell's own
+    lines), failing closed. A string over lines without one (`msg="a`, then
+    `b"`; `x='$a`, then `b'`) keeps its reading.
+    """
+    out: set[int] = set()
+    for k, unit in enumerate(units):
+        if unit.lang != "sh" or is_comment(unit.text) or not assignments(unit):
+            continue
+        contexts = open_contexts(unit.text)
+        if not contexts:
+            continue
+        j, expands = k + 1, False
+        while contexts and j < len(units) and j - k <= JOINED_LINES and units[j].lang == "sh":
+            opened = "".join(CONTEXT_OPENER[c] for c in contexts)
+            visible = Checker._outside_single_quotes(opened + units[j].text)
+            if any(c in ("'", "$'") for c in contexts[-1:]):
+                # Inside single quotes up to their close: text, not an expansion.
+                close = units[j].text.find("'") if contexts[-1] == "'" else _ansi_close(units[j].text)
+                visible = " " * len(opened) + (units[j].text[close + 1:] if close >= 0 else "")
+                visible = Checker._outside_single_quotes(visible)
+            if EXPANSION.search(visible):
+                expands = True
+                break
+            contexts = open_contexts(units[j].text, contexts)
+            j += 1
+        if expands or contexts:
+            out.add(k)
+    return out
+
+
+def _ansi_close(text: str) -> int:
+    """Where a `$'...'` string open at the start of `text` closes: its first unescaped `'`, or -1."""
+    i = 0
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == "'":
+            return i
+        i += 1
+    return -1
+
+
 def sink_units(units: list[Logical]) -> set[int]:
     """Indices of units that emit a command, write an env file or print to the log."""
     redirected, sinks, _, _ = redirected_groups(units)
@@ -4424,9 +4491,11 @@ class Checker:
         # `bindings` of the body, read once for an entry's `assigned` (#520).
         self._bindings: tuple[bool, list] | None = None
         self.assigned: dict[str, list[tuple[int, str | None]]] = {}
+        # An assignment whose quote goes on over an expansion is unknown (#520).
+        unknown = open_assignments(self.units)
         for j, unit in enumerate(self.units):
             for name, rhs in assignments(unit):
-                self.assigned.setdefault(name, []).append((j, rhs))
+                self.assigned.setdefault(name, []).append((j, None if j in unknown else rhs))
         self.shell_shown = any(u.lang == "sh" and u.text.strip() == SHELL_SHOWN for u in self.units) \
             and not any(u.lang == "sh" and u.text.strip() != SHELL_SHOWN and not is_comment(u.text)
                         and rebinds(u.text, SHELL_SHOWN_REBIND) for u in self.units)
@@ -5994,9 +6063,10 @@ class Bindings:
 def bindings(units: list[Logical]) -> Bindings:
     """What the body's shell lines set, empty or rebind (`Bindings`)."""
     found = Bindings()
-    for unit in units:
+    unknown = open_assignments(units)  # an assignment whose quote goes on over an expansion (#520)
+    for j, unit in enumerate(units):
         for name, rhs in assignments(unit):
-            found.bind(name, rhs)
+            found.bind(name, None if j in unknown else rhs)
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         for statement, _, _ in statements_of(code_of(unit.text)):
