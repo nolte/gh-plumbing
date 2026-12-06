@@ -5258,3 +5258,29 @@ def test_issue_520_r2_quote_joined_reads_a_statement_as_one_unit():
     finally:
         guard.QUOTE_JOINS.reset(token)
     assert [(u.index, u.text) for u in units] == [(0, ': ";"; eval f=/dev/stderr'), (2, "echo ok")]
+
+
+# --- #520 R2: `eval --` and an eval nested beyond EVAL_DEPTH --------------------
+
+
+def nested_eval(depth: int, code: str) -> str:
+    """`code` run through `depth` evals, each quoting the next one's text."""
+    for _ in range(depth):
+        code = 'eval "' + code.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return code
+
+
+@pytest.mark.parametrize("binding", [
+    "eval -- f=/dev/stderr",
+    "builtin eval -- 'f=/dev/stderr'",
+    "command eval -- \"f=/dev/stderr\"",
+    "eval 'eval \"eval \\\"eval f=/dev/stderr\\\"\"'",
+    nested_eval(guard.EVAL_DEPTH + 1, "f=/dev/stderr"),
+    nested_eval(guard.EVAL_DEPTH + 3, "true"),
+])
+def test_issue_520_r2_eval_dashes_and_nesting_beyond_the_depth_void_the_target_trust(binding):
+    assert "VALUE" in audit_lines(["f=out.txt", binding, STDERR_BY_NAME])
+
+
+def test_issue_520_r2_an_eval_within_the_depth_keeps_the_target_trust():
+    assert audit_lines(["f=out.txt", nested_eval(guard.EVAL_DEPTH - 1, "g=1"), STDERR_BY_NAME]) == []

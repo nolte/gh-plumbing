@@ -6383,19 +6383,29 @@ class Bindings:
                     self.unknown = self.mktemp = True
                 if "mktemp" in text:
                     self.mktemp = True
-                if depth < EVAL_DEPTH:
-                    for statement, _, _ in statements_of(text):
-                        self.read_statement(statement, depth + 1)
+                self.read_code(text, depth)
             elif word == "eval":
-                text = " ".join(args)
-                if runtime_code(raw[i + 1:] if raw is not None else args):
+                # `eval -- f=...` (#520): `--` ends eval's options, it is no code.
+                skip = 1 if args[:1] == ["--"] else 0
+                text = " ".join(args[skip:])
+                if runtime_code(raw[i + 1 + skip:] if raw is not None else args[skip:]):
                     self.unknown = self.mktemp = True
                 if "mktemp" in text:
                     self.mktemp = True
-                if depth < EVAL_DEPTH:
-                    for statement, _, _ in statements_of(text):
-                        self.read_statement(statement, depth + 1)
+                self.read_code(text, depth)
                 break  # the rest of the statement is eval's text, read above
+
+    def read_code(self, text: str, depth: int) -> None:
+        """The code of an `eval` or a trap, read again as statements, up to EVAL_DEPTH deep.
+
+        Beyond that depth the code isn't read: any name may be set there, so
+        none is trusted (`unknown`), failing closed (#520).
+        """
+        if depth >= EVAL_DEPTH:
+            self.unknown = self.mktemp = True
+            return
+        for statement, _, _ in statements_of(text):
+            self.read_statement(statement, depth + 1)
 
     def read_statement(self, statement: str, depth: int = 0, seen: frozenset[str] = frozenset()) -> None:
         """A statement's bindings; `seen`: the names `assignments` reads on its line (#520).
