@@ -2406,6 +2406,61 @@ def open_contexts(text: str, stack: tuple[str, ...] = ()) -> tuple[str, ...]:
     return tuple(open_)
 
 
+def ansi_escapes_blanked(text: str) -> str:
+    """The text with each escaped quote inside a `$'...'` string replaced by `_` (#520).
+
+    `unquoted` reads `$'a\\'` as `'a\\'`, a single-quoted string closed by
+    the escaped quote, though bash goes on to the next unescaped one: on
+    this text the two agree, so a redirect after the real close is no longer
+    read as quoted. Contexts are told as `open_contexts` tells them.
+    """
+    out = list(text)
+    open_: list[str] = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        top = open_[-1] if open_ else None
+        if top == "'":
+            if c == "'":
+                open_.pop()
+        elif c == "\\":
+            if top == "$'" and text[i + 1:i + 2] == "'":
+                out[i + 1] = "_"
+            i += 2
+            continue
+        elif top == "$'":
+            if c == "'":
+                open_.pop()
+        elif top == "`":
+            if c == "`":
+                open_.pop()
+        elif top == '"':
+            if c == '"':
+                open_.pop()
+            elif c == "`":
+                open_.append("`")
+            elif text.startswith(("$(", "${"), i):
+                open_.append(text[i + 1])
+                i += 1
+        elif text.startswith("$'", i):
+            open_.append("$'")
+            i += 1
+        elif text.startswith(("$(", "<(", ">(", "${"), i):
+            open_.append(text[i + 1])
+            i += 1
+        elif c in "'\"`":
+            open_.append(c)
+        elif top == "(" and c in "()":
+            if c == "(":
+                open_.append("(")
+            else:
+                open_.pop()
+        elif top == "{" and c == "}":
+            open_.pop()
+        i += 1
+    return "".join(out)
+
+
 def continues_line(text: str, line: str | None = None) -> bool:
     """bash reads the next physical line as part of this one's command, joined at its trailing backslash (#520).
 
@@ -3537,6 +3592,12 @@ class Continued:
     lines: tuple[tuple[int, tuple[str, ...]], ...]
     closed: bool = True
 
+    @property
+    def readings(self) -> tuple[str, ...]:
+        """The joined text, and -- where it differs -- that text with a `$'...'` string's escaped quotes blanked (`ansi_escapes_blanked`)."""
+        blanked = ansi_escapes_blanked(self.text)
+        return (self.text,) if blanked == self.text else (self.text, blanked)
+
     def prints(self, first: str) -> list[re.Match | PrintWord]:
         """Every print of the joined statement, and of its first line `first` as read alone (`shell_prints`)."""
         found = {m.start(1): m for m in shell_prints(self.text)}
@@ -3714,7 +3775,7 @@ def sink_units(units: list[Logical]) -> set[int]:
         # that writes an env file there is read as an env-file line, wherever
         # the line stands; the lines it goes on over are read whole as its
         # printed text -- those of a quote, not of a substitution's command.
-        if ENV_FILE.search(continued.text) or (k not in redirected and shell_prints(continued.text)):
+        if any(ENV_FILE.search(t) for t in continued.readings) or (k not in redirected and shell_prints(continued.text)):
             sinks.add(k)
         if k in sinks:
             sinks.update(j for j, _ in continued.lines if continued.printed(j, units[j].text) is not None)
@@ -5002,7 +5063,8 @@ class Checker:
             if is_comment_unit(unit) or not unit.text.strip() or self.helper_line(k):
                 continue
             if unit.lang == "sh" and (k in grouped or writes_summary(unit.text) or summary_substitutions(unit.text)
-                                      or (k in self.continued and writes_summary(self.continued[k].text))):
+                                      or (k in self.continued
+                                          and any(writes_summary(t) for t in self.continued[k].readings))):
                 out.append(k)
             elif unit.lang in ("sh-heredoc", "py", "js") and (unit.dest == "summary" or unit.summary):
                 out.append(k)
@@ -5033,10 +5095,12 @@ class Checker:
         _, _, grouped, _ = redirected_groups(self.units)
         names += self.summary_text(unit.text, k, k in grouped)
         continued = self.continued.get(k)
-        if continued is not None and writes_summary(continued.text):
+        for text in continued.readings if continued is not None else ():
             # A print whose statement writes the summary on a line its open
-            # quote goes on over (#520): the joined statement is read.
-            names += self.summary_text(continued.text, k, k in grouped)
+            # quote goes on over (#520): the joined statement is read, also
+            # with a `$'...'` string's escaped quotes blanked.
+            if writes_summary(text):
+                names += self.summary_text(text, k, k in grouped)
         return names
 
     def summary_text(self, text: str, k: int, in_group: bool) -> list[str]:
@@ -5937,7 +6001,8 @@ def env_line_leads(checker: "Checker", k: int, envfile: set[int]) -> bool:
         # of any line it prints.
         continued = checker.continued.get(k)
         text = continued.text if continued is not None else unit.text
-        if not (ENV_FILE.search(text) or k in envfile):
+        if not (any(ENV_FILE.search(t) for t in (continued.readings if continued is not None else (text,)))
+                or k in envfile):
             return False
         prints = continued.prints(unit.text) if continued is not None else shell_prints(unit.text)
         return any(_shell_leads(text, m) for m in prints)

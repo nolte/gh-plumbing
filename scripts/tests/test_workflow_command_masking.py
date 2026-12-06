@@ -5077,3 +5077,19 @@ def test_issue_520_a_heredoc_line_inside_an_open_quote_refuses(inner):
 def test_issue_520_a_quote_never_closed_refuses():
     assert guard.OPEN_QUOTE_NAME in audit_lines([HELPER, 'echo "x $(shown "$VALUE")" > f "', "a"])
     assert audit_lines(['msg="a', "b"]) == []
+
+
+@pytest.mark.parametrize("sink, name", [
+    ('>> "$GITHUB_STEP_SUMMARY"', "VALUE"),
+    ('>> "$GITHUB_OUTPUT"', "<env line start>"),
+])
+def test_issue_520_an_escaped_quote_in_an_ansi_c_string_over_lines_keeps_the_joined_reading(sink, name):
+    # `$'a\'` stays open in bash; the joined text read `'a\'` as closed and
+    # took the next line's redirect for quoted text.
+    lines = [HELPER, *guard.SHELL_MD, "echo \"$(shown \"$VALUE\")\" > f $'a\\'", "' " + sink]
+    assert name in audit_lines(lines)
+
+
+def test_issue_520_ansi_escapes_blanked_keeps_the_length_and_other_quotes():
+    assert guard.ansi_escapes_blanked("x $'a\\'\n' >> f") == "x $'a\\_\n' >> f"
+    assert guard.ansi_escapes_blanked("x 'a\\' \"b\\'\"") == "x 'a\\' \"b\\'\""
