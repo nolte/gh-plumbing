@@ -5486,3 +5486,27 @@ def test_issue_520_r3_a_literal_summary_write_in_eval_or_trap_code_passes(line):
 def test_issue_520_r3_word_value_removes_quotes_as_bash_does(word, code):
     assert guard.word_value(word) == code
 
+
+# --- #520 R3: `BASH_ALIASES` is an alias definition -------------------------------
+
+
+@pytest.mark.parametrize("lines, use", [
+    (["shopt -s expand_aliases; BASH_ALIASES[u]=unset", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["shopt -s expand_aliases; BASH_ALIASES+=([u]=unset)", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["shopt -s expand_aliases; declare -A BASH_ALIASES=([u]=unset)", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["shopt -s expand_aliases; read -r 'BASH_ALIASES[u]' <<< unset", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["f=out.txt", "shopt -s expand_aliases; BASH_ALIASES[e]=eval", "e f=/dev/stderr"], STDERR_BY_NAME),
+])
+def test_issue_520_r3_a_bash_aliases_element_voids_the_target_trust(lines, use):
+    assert "VALUE" in audit_lines([*lines, use])
+
+
+@pytest.mark.parametrize("definition", ["BASH_ALIASES[d]=declare", "BASH_ALIASES+=([d]=declare)"])
+def test_issue_520_r3_a_bash_aliases_element_voids_the_constant_rule(definition):
+    lines = ["x=lit", f"shopt -s expand_aliases; {definition}", 'd -g x="$VALUE"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']
+    assert "x" in audit_lines(lines)
+
+
+def test_issue_520_r3_a_bash_aliases_element_named_shown_voids_the_mask():
+    lines = [HELPER, "shopt -s expand_aliases; BASH_ALIASES[shown]=echo", MASKED_LOG_PRINT]
+    assert "VALUE" in audit_lines(lines)

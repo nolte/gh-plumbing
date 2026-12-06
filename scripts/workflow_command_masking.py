@@ -172,7 +172,9 @@ value is a line end, and the mask turns every one into `?`:
     (`alias sh''own=...`, `alias "sh"own=...`, `alias \\shown=...`, `eval
     "sh""own() ..."`), and any `alias`, `unalias`, `unset` or `-f` whose
     words hold an expansion, a brace or a glob (`alias s{h,}own=...`,
-    `unset -f "$n"`), which can build the name at run time (#515); in a Python or Node heredoc no mention of `shown` other than a
+    `unset -f "$n"`), which can build the name at run time (#515), and no
+    mention of `BASH_ALIASES`, whose elements are the aliases
+    (`BASH_ALIASES[shown]=echo`, #520); in a Python or Node heredoc no mention of `shown` other than a
     call of it (`shown = str`, `shown: T = ...`, `shown := ...`, `import ...
     as shown`, `from ... import shown`, `for shown in`, `with ... as shown`,
     a second `def shown`, `let`/`var shown`, `function shown`, a parameter).
@@ -247,8 +249,9 @@ value is a line end, and the mask turns every one into `?`:
     constant in a body where any name may be set at run time
     (a binder's target or a command word built at run
     time, `declare -g "$n=..."`, `printf -v "$n"`, `$e -g x=...`, an
-    `alias` definition, a trap of code built at run time, an `eval` or a
-    trap nested deeper than EVAL_DEPTH; `Bindings.rebound`);
+    `alias` definition or any mention of `BASH_ALIASES`, a trap of code
+    built at run time, an `eval` or a trap nested deeper than EVAL_DEPTH;
+    `Bindings.rebound`);
   * numeric by construction: `${#name}`, `${#name[@]}`, `len(...)`;
   * on ALLOWED below, whose every entry states why the value is constrained.
 
@@ -1081,7 +1084,8 @@ finding, #520):
   * a binding whose target the guard can't name (`unset "$n"`, `local -n
     ref=$1`, `declare -n ref` without a target, `read "$name"`, `unset
     x{1,2}`), any `eval` or trap whose code expands outside single quotes
-    (`eval "$cmd"`, `trap "$cmd" EXIT`), any `alias` definition, and a
+    (`eval "$cmd"`, `trap "$cmd" EXIT`), any `alias` definition or mention
+    of `BASH_ALIASES` (`BASH_ALIASES[u]=unset`, an alias too, #520), and a
     command word with an expansion or a backtick (`"$tool" --version`,
     `$SUDO apt-get ...`; `[[ ... ]]`, `(( ... ))` operands and a case
     pattern are no command words): every
@@ -1383,14 +1387,18 @@ NAMED_SUBSTITUTION = re.compile(r"""\$\((?:shown|md_enc|md_code) "\$\{?""" + NAM
 # lines: the body's canonical definition then proves nothing.
 SHELL_MD_REBIND = re.compile(
     r"""(?:^|[;&|{(]\s*)(?:function\s+md_(?:enc|code|pre)\b|md_(?:enc|code|pre)\s*\(\s*\))"""
-    r"""|\b(?:unset|alias|unalias|declare\s+-f|readonly\s+-f|export\s+-f)\b[^;&|]*\bmd_(?:enc|code|pre)\b""")
+    r"""|\b(?:unset|alias|unalias|declare\s+-f|readonly\s+-f|export\s+-f)\b[^;&|]*\bmd_(?:enc|code|pre)\b"""
+    r"""|\bBASH_ALIASES\b""")
 # The log mask the same way: `shown` defined, aliased, unset or rebound
 # anywhere but on its canonical line (#513) -- a definition wherever the word
 # stands after a blank or an operator, not only at a statement's start (`a)
 # shown() {`, `then shown() {`, `! shown() {`, `time shown() {`), failing closed.
+# Both read any mention of `BASH_ALIASES` as an alias definition (#520): its
+# elements are the aliases (`BASH_ALIASES[shown]=echo`), keyed at run time too.
 SHELL_SHOWN_REBIND = re.compile(
     r"""\bfunction\s+shown\b|(?<![^\s;&|{}()!`])shown\s*\(\s*\)"""
-    r"""|\b(?:unset|alias|unalias|declare\s+-f|readonly\s+-f|export\s+-f)\b[^;&|]*\bshown\b""")
+    r"""|\b(?:unset|alias|unalias|declare\s+-f|readonly\s+-f|export\s+-f)\b[^;&|]*\bshown\b"""
+    r"""|\bBASH_ALIASES\b""")
 # An alias, `unalias`, `unset` or a function attribute (`declare -f`, ...)
 # whose arguments name what they bind at run time -- an expansion, a backtick,
 # a brace or a glob (`alias s{h,}own=...`, `unset "$n"`) -- read on the text
@@ -6758,6 +6766,10 @@ def bindings(units: list[Logical]) -> Bindings:
         for statement, _, _ in statements_of(code_of(unit.text)):
             found.read_statement(statement, seen=seen)
         found.read_command_words(code_of(unit.text))
+        if re.search(r"\bBASH_ALIASES\b", dequoted(unit.text)):
+            # Its elements are the aliases (#520): `BASH_ALIASES[u]=unset`,
+            # `BASH_ALIASES+=([d]=declare)`, read as any alias definition.
+            found.unknown = found.rebound = found.mktemp = True
         # A function or alias named `mktemp` in the body voids its trust (#517),
         # its quotes and backslashes removed too (#520).
         found.mktemp = found.mktemp or any(re.search(
