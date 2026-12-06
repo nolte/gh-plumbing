@@ -3880,32 +3880,39 @@ def open_assignments(units: list[Logical]) -> set[int]:
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text) or not assignments(unit):
             continue
-        contexts = open_contexts(unit.text)
-        # An array literal left open (`x=(`, #520): read on to its `)`.
-        bare = unquoted(unit.text)
-        depth = bare.count("(") - bare.count(")") if re.search(r"[A-Za-z_][A-Za-z0-9_]*\+?=\(", bare) else 0
-        if not contexts and depth <= 0:
-            continue
-        j, expands = k + 1, False
-        while (contexts or depth > 0) and j < len(units) and j - k <= JOINED_LINES and units[j].lang == "sh":
-            opened = "".join(CONTEXT_OPENER[c] for c in contexts)
-            visible = Checker._outside_single_quotes(opened + units[j].text)
-            if any(c in ("'", "$'") for c in contexts[-1:]):
-                # Inside single quotes up to their close: text, not an expansion.
-                close = units[j].text.find("'") if contexts[-1] == "'" else _ansi_close(units[j].text)
-                visible = " " * len(opened) + (units[j].text[close + 1:] if close >= 0 else "")
-                visible = Checker._outside_single_quotes(visible)
-            if EXPANSION.search(visible):
-                expands = True
-                break
-            if not contexts:
-                line = unquoted(units[j].text)
-                depth += line.count("(") - line.count(")")
-            contexts = open_contexts(units[j].text, contexts)
-            j += 1
-        if expands or contexts or depth > 0:
+        # An array literal left open (`x=(`, #520): read on to its `)`. A
+        # `(` or `)` in a comment counts for nothing (`x=(`, then `# c )`,
+        # then `"$V"`); the reading before, which counts it, is kept as
+        # well, failing closed.
+        if any(_reads_on_open(units, k, code) for code in (code_of, lambda text: text)):
             out.add(k)
     return out
+
+
+def _reads_on_open(units: list[Logical], k: int, code: Callable[[str], str]) -> bool:
+    """`open_assignments` for unit k, an array literal's parentheses counted on `code` of each line."""
+    contexts = open_contexts(units[k].text)
+    bare = unquoted(code(units[k].text))
+    depth = bare.count("(") - bare.count(")") if re.search(r"[A-Za-z_][A-Za-z0-9_]*\+?=\(", bare) else 0
+    if not contexts and depth <= 0:
+        return False
+    j = k + 1
+    while (contexts or depth > 0) and j < len(units) and j - k <= JOINED_LINES and units[j].lang == "sh":
+        opened = "".join(CONTEXT_OPENER[c] for c in contexts)
+        visible = Checker._outside_single_quotes(opened + units[j].text)
+        if any(c in ("'", "$'") for c in contexts[-1:]):
+            # Inside single quotes up to their close: text, not an expansion.
+            close = units[j].text.find("'") if contexts[-1] == "'" else _ansi_close(units[j].text)
+            visible = " " * len(opened) + (units[j].text[close + 1:] if close >= 0 else "")
+            visible = Checker._outside_single_quotes(visible)
+        if EXPANSION.search(visible):
+            return True
+        if not contexts:
+            line = unquoted(code(units[j].text))
+            depth += line.count("(") - line.count(")")
+        contexts = open_contexts(units[j].text, contexts)
+        j += 1
+    return bool(contexts) or depth > 0
 
 
 def _ansi_close(text: str) -> int:

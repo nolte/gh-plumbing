@@ -5331,3 +5331,13 @@ def test_issue_520_r2_a_command_word_after_an_option_or_a_redirect_voids_the_tar
 @pytest.mark.parametrize("line", ["time -p true", "command -p true", "exec 3</dev/null", "{fd}</dev/null true", "alias"])
 def test_issue_520_r2_a_literal_command_after_an_option_or_a_redirect_keeps_the_target_trust(line):
     assert audit_lines([line, STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")]) == []
+
+
+# --- #520 R2: a comment's `)` in an array literal over lines --------------------
+
+
+@pytest.mark.parametrize("element", ['"$VALUE"', '[0]="$VALUE"'])
+def test_issue_520_r2_a_parenthesis_in_a_comment_does_not_close_an_array_literal(element):
+    units = guard.logical_lines(["x=(", "# c )", element, ")"])
+    assert guard.open_assignments(units) == {0}
+    assert "x" in audit_lines(["x=(", "# c )", element, ")", 'echo "a $x" >> "$GITHUB_OUTPUT"'])
