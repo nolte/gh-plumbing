@@ -243,7 +243,12 @@ value is a line end, and the mask turns every one into `?`:
     assignments (after `declare` or `typeset` too), and
     so does a second assignment word (`a=1 x="$v"`), one after `typeset`,
     `time`, `elif`, `while`, `until` or a case pattern's `)` (`a) x="$v"
-    ;;`); `(( x==1 ))` is arithmetic, not one;
+    ;;`); `(( x==1 ))` is arithmetic, not one. Since #520 no name is
+    constant in a body where any name may be set at run time
+    (a binder's target or a command word built at run
+    time, `declare -g "$n=..."`, `printf -v "$n"`, `$e -g x=...`, an
+    `alias` definition, a trap of code built at run time, an `eval` or a
+    trap nested deeper than EVAL_DEPTH; `Bindings.rebound`);
   * numeric by construction: `${#name}`, `${#name[@]}`, `len(...)`;
   * on ALLOWED below, whose every entry states why the value is constrained.
 
@@ -719,6 +724,11 @@ Not covered (each would need a parser this script doesn't have):
     ""$GITHUB_STEP_SUMMARY`, on a group's closer too): read as the log, not
     as that file, so a masked but not encoded value passes into the summary
     (#517);
+  * a masked or refused name rebound at run time (#520): a binder whose
+    target or command word is built at run time (`declare -g "$n=$V"`,
+    `$e -g x="$V"`) voids every constant and the redirect target trust
+    (`Bindings.unknown`, `Bindings.rebound`), but not a mask or a refusal
+    before the print;
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -4774,6 +4784,14 @@ class Checker:
                 self._heredoc_ids[j] = self._heredoc_ids[j - 1]
         # `bindings` of the body, read once for an entry's `assigned` (#520).
         self._bindings: tuple[bool, list] | None = None
+        # A binder names its target at run time, a command word is built at
+        # run time, an alias is defined, or a trap runs code built at run
+        # time or an `eval` or trap code nested beyond EVAL_DEPTH
+        # (`Bindings.rebound`, #520): any name may be set anywhere, so no
+        # assignment the guard reads makes a name constant. (An `eval` of
+        # text with an expansion is refused unless every name it expands is
+        # constant, `eval_names`: its code is then constant too.)
+        self.rebound = bindings(self.units).rebound
         self.assigned: dict[str, list[tuple[int, str | None]]] = {}
         # An assignment whose quote goes on over an expansion is unknown (#520).
         unknown = open_assignments(self.units)
@@ -5182,6 +5200,8 @@ class Checker:
             return True
         if self.allowed(name, k, shell=True):
             return True
+        if self.rebound:
+            return False  # any name may be set at run time (#520)
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
@@ -5208,6 +5228,8 @@ class Checker:
         """
         if self.allowed(name, k, shell=True):
             return True
+        if self.rebound:
+            return False  # any name may be set at run time (#520)
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
@@ -5255,6 +5277,8 @@ class Checker:
         """
         if self.allowed(name, k, shell=True, sink="summary"):
             return True
+        if self.rebound:
+            return False  # any name may be set at run time (#520)
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
@@ -6296,11 +6320,15 @@ class Bindings:
     read: `unset`, `read`, `declare -l`, ...). `unknown`: a binder names its
     target at run time (`unset $n`, `fn() { unset "$1"; }`) or `eval` runs
     text with an expansion, so any name may be set -- no name or runner
-    directory is trusted. `mktemp`: the body may rebind `mktemp`.
+    directory is trusted. `rebound`: `unknown` but for an `eval` of text
+    with an expansion, which the `<eval>` rule refuses unless every name it
+    expands is constant: no name is constant (#520). `mktemp`: the body may
+    rebind `mktemp`.
     """
 
     assigned: dict[str, list[str | None]] = field(default_factory=dict)
     unknown: bool = False
+    rebound: bool = False
     mktemp: bool = False
 
     def bind(self, name: str, rhs: str | None = None) -> None:
@@ -6329,7 +6357,8 @@ class Bindings:
                     name = name.removesuffix("+")
                     bound = BOUND_NAME.fullmatch(name)
                     if bound is None:
-                        self.unknown = self.unknown or RUNTIME_NAME.search(name) is not None
+                        if RUNTIME_NAME.search(name) is not None:
+                            self.unknown = self.rebound = True
                         continue
                     if not eq or attributed or bound.group(1) != name:
                         self.bind(bound.group(1))
@@ -6342,7 +6371,7 @@ class Bindings:
                         if named is not None:
                             self.bind(named.group(1))
                         elif not eq or RUNTIME_NAME.search(value):
-                            self.unknown = True
+                            self.unknown = self.rebound = True
             elif word in READERS and word != "let":
                 # `read "f"`, `mapfile 'f'` (#520): every name-shaped word
                 # after it, an option's argument too, as `assignments` reads
@@ -6352,7 +6381,7 @@ class Bindings:
                     if bound is not None:
                         self.bind(bound.group(1))
                     elif RUNTIME_NAME.search(target):
-                        self.unknown = True
+                        self.unknown = self.rebound = True
             elif word == "printf" and args and args[0].startswith("-v") and (len(args[0]) > 2 or len(args) > 1):
                 # `printf -v f`, and `-v` glued to the name (`printf -vf`, #520).
                 target = args[0][2:] or args[1]
@@ -6361,11 +6390,11 @@ class Bindings:
                 if bound is not None:
                     self.bind(bound.group(1))
                 elif RUNTIME_NAME.search(target):
-                    self.unknown = True
+                    self.unknown = self.rebound = True
             elif word == "alias" and any("=" in w for w in args):
                 # Any alias definition (#520): `alias u=unset`, then `u
                 # RUNNER_TEMP`, runs a binder the guard can't see by name.
-                self.unknown = self.mktemp = True
+                self.unknown = self.rebound = self.mktemp = True
             elif word == "alias" and any("mktemp" in w or RUNTIME_NAME.search(w.partition("=")[0]) for w in args):
                 self.mktemp = True  # `alias -- mktemp=...`, `alias x=y mktemp=...`
             elif word == "hash" and any(w.startswith("-") and "p" in w for w in args):
@@ -6380,7 +6409,7 @@ class Bindings:
                 text = code[0]
                 at = i + 1 + args.index(code[0])
                 if runtime_code(raw[at:at + 1] if raw is not None else [text]):
-                    self.unknown = self.mktemp = True
+                    self.unknown = self.rebound = self.mktemp = True
                 if "mktemp" in text:
                     self.mktemp = True
                 self.read_code(text, depth)
@@ -6389,7 +6418,7 @@ class Bindings:
                 skip = 1 if args[:1] == ["--"] else 0
                 text = " ".join(args[skip:])
                 if runtime_code(raw[i + 1 + skip:] if raw is not None else args[skip:]):
-                    self.unknown = self.mktemp = True
+                    self.unknown = self.mktemp = True  # not `rebound`: see `Bindings`
                 if "mktemp" in text:
                     self.mktemp = True
                 self.read_code(text, depth)
@@ -6402,7 +6431,7 @@ class Bindings:
         none is trusted (`unknown`), failing closed (#520).
         """
         if depth >= EVAL_DEPTH:
-            self.unknown = self.mktemp = True
+            self.unknown = self.rebound = self.mktemp = True
             return
         for statement, _, _ in statements_of(text):
             self.read_statement(statement, depth + 1)
@@ -6460,7 +6489,7 @@ class Bindings:
                             if w not in KEYWORDS and w not in ("!", "time", "command", "builtin", "exec", "{", "}")
                             and not re.match(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=", w)), None)
             if command is not None and re.search(r"[$`]", command):
-                self.unknown = self.mktemp = True
+                self.unknown = self.rebound = self.mktemp = True
 
 
 def bindings(units: list[Logical]) -> Bindings:

@@ -5284,3 +5284,28 @@ def test_issue_520_r2_eval_dashes_and_nesting_beyond_the_depth_void_the_target_t
 
 def test_issue_520_r2_an_eval_within_the_depth_keeps_the_target_trust():
     assert audit_lines(["f=out.txt", nested_eval(guard.EVAL_DEPTH - 1, "g=1"), STDERR_BY_NAME]) == []
+
+
+# --- #520 R2: a binder the guard can't name voids the constant rule ------------
+
+
+@pytest.mark.parametrize("binding", [
+    ['n=x; declare -g "$n=$VALUE"'],
+    ['n=x; printf -v "$n" %s "$VALUE"'],
+    ['e=declare; $e -g x="$VALUE"'],
+    ["shopt -s expand_aliases; alias d=declare", 'd -g x="$VALUE"'],
+    ['set -- x="$VALUE"; export "$1"'],
+    ["trap \"$cmd\" DEBUG"],
+])
+@pytest.mark.parametrize("use", ['echo "k=$x" >> "$GITHUB_OUTPUT"', 'echo "a $x"', 'eval "echo $x"'])
+def test_issue_520_r2_a_binding_named_at_run_time_voids_the_constant_rule(binding, use):
+    assert audit_lines(["x=lit", *binding, use]) != []
+
+
+def test_issue_520_r2_a_binding_named_at_run_time_voids_a_constant_into_the_summary():
+    lines = ["x=lit", 'n=x; declare -g "$n=$VALUE"', 'echo "a $x" >> "$GITHUB_STEP_SUMMARY"']
+    assert "x" in audit_lines(lines)
+
+
+def test_issue_520_r2_an_eval_of_constants_keeps_the_constant_rule():
+    assert audit_lines(["x=lit", 'LIT=abc; eval "echo $LIT"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']) == []
