@@ -5193,3 +5193,68 @@ def test_issue_520_r1_a_name_the_install_dir_origin_reads_rebound_voids_both_ent
     findings, _ = guard.audit(root)
     named = [(f["path"], f["message"].split("`")[1]) for f in findings]
     assert (SETUP_VALE, "install_dir") in named and (SETUP_VALE, guard.ENV_LEADING) in named
+
+
+# --- #520 R2: one reading of a statement over the lines it leaves open ------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["f=out.txt", ': "', '"; eval f=/dev/stderr', STDERR_BY_NAME],
+    [': "', '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    ["f=out.txt", ': "', "\"; trap 'f=/dev/stderr' DEBUG", STDERR_BY_NAME],
+    ["f=out.txt", ': "', '"; declare -g "f=/dev/stderr"', STDERR_BY_NAME],
+    ["f=out.txt", ': "', '"; export -- f=/dev/stderr', STDERR_BY_NAME],
+    ["f=out.txt", ': "', '"; printf -v f /dev/stderr', STDERR_BY_NAME],
+    [': "', '"; shopt -s expand_aliases; alias u=unset', "u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["trap 'x=1", "unset RUNNER_TEMP' DEBUG", ":", STDERR_BELOW_RUNNER_TEMP],
+    ["f=out.txt", "trap 'true", "f=/dev/stderr' DEBUG", ":", STDERR_BY_NAME],
+    ['x1="a', '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    [": $'a\\'", "'; unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    [': "$(true', ')"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    [': "$(cat <<EOF', "EOF", ')"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    [': "', "cat <<EOF", "EOF", '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+])
+def test_issue_520_r2_a_binding_on_a_line_that_starts_inside_a_quote_voids_the_target_trust(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("opener, closer", [(": '", "'"), (': "', '"'), (': "$(true', ')"'), (": $'a\\'", "'")])
+def test_issue_520_r2_a_binding_on_a_line_that_starts_inside_a_quote_voids_the_constant_rule(opener, closer):
+    lines = ["x=lit", opener, closer + '; declare -g "x=$VALUE"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']
+    assert "x" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("opener, closer", [(': "', '"'), (": $'a\\'", "'")])
+def test_issue_520_r2_an_exec_redirect_on_a_line_that_starts_inside_a_quote_writes_the_summary(opener, closer):
+    lines = [HELPER, *guard.SHELL_MD, opener, closer + '; exec 1>> "$GITHUB_STEP_SUMMARY"', 'echo "x $(shown "$VALUE")"']
+    assert audit_lines(lines) != []
+
+
+@pytest.mark.parametrize("opener, closer", [('msg="', '"'), ("msg='", "'"), ("msg=`", "`")])
+def test_issue_520_r2_a_mask_on_a_line_inside_a_quote_covers_nothing(opener, closer):
+    assert "x" in audit_lines([HELPER, 'x="$VALUE"', opener, 'x=$(shown "$x")', closer, 'echo "x $x"'])
+
+
+def test_issue_520_r2_a_statement_left_open_over_too_many_lines_refuses():
+    lines = [': "', *["a"] * (guard.JOINED_LINES + 5), '"', "echo ok"]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['msg="a', 'b"', 'echo "x $msg"'],
+    ["x=$(", "  date", ")", 'echo "x" > "$RUNNER_TEMP/out"'],
+    ["y=$(cat <<'EOF'", "hello", "EOF", ")", 'echo "$y" > "$RUNNER_TEMP/out"'],
+    ["trap 'rm -f \"$f\"", "true' EXIT", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+])
+def test_issue_520_r2_a_statement_over_lines_without_a_binding_keeps_its_reading(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_r2_quote_joined_reads_a_statement_as_one_unit():
+    lines = [': "', '"; eval f=/dev/stderr', "echo ok"]
+    token = guard.QUOTE_JOINS.set(True)
+    try:
+        units = guard.logical_lines(lines)
+    finally:
+        guard.QUOTE_JOINS.reset(token)
+    assert [(u.index, u.text) for u in units] == [(0, ': ";"; eval f=/dev/stderr'), (2, "echo ok")]

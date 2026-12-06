@@ -549,8 +549,11 @@ Not covered (each would need a parser this script doesn't have):
     line inside a quoted string over lines can open or close one (a body
     left unbalanced by it refuses, see above; one that happens to balance is
     read with the wrong blocks), and so can one inside a backtick
-    substitution over lines; a `$(...)` over lines refuses (see above). The summary rule reads every
-    assignment instead;
+    substitution over lines -- since #520 the body is read once more with
+    each statement on over the lines it leaves open as one unit
+    (`quote_joined`), where such a line is text, and what that reading
+    refuses is refused; a `$(...)` over lines refuses (see above). The
+    summary rule reads every assignment instead;
   * `shell: python` steps and other non-bash `shell:` values;
   * in the step summary: a heredoc that opens the summary file by a path
     it doesn't get by naming `GITHUB_STEP_SUMMARY` (see the env-file entry
@@ -666,14 +669,6 @@ Not covered (each would need a parser this script doesn't have):
     refused where the heredoc's stdout reaches a sink, see above), and a
     write to a file the heredoc opens that isn't a named print
     (`f = open(...)` then `f.write(p)`), which isn't read at all;
-  * a mask line that isn't a statement: `x=$(shown "$x")` on a line inside a
-    quoted string over several lines or inside a backtick command
-    substitution is read as a statement of its own, as a keyword there is
-    (see block dominance above), so it can cover a print it never reaches
-    -- `x="$V"`, `msg="`, `x=$(shown "$x")`, `"`, `echo "x $x"` (or the
-    same with `msg='` ... `'`) prints the raw value and passes (#513):
-    `assignments()` reads line by line, and telling a string line from a
-    statement needs quote tracking across lines;
   * for the constant rule, whether an assignment runs where it stands: a
     literal assignment in a pipeline (`true | N=1`), in the background
     (`N=1 &`), in a function that is never called or under `if false` still
@@ -942,7 +937,13 @@ err towards a finding, #517):
     before; and one whose close the guard doesn't find -- the body ends
     first, or a line inside the quote reads as a heredoc's opener (`cat
     <<EOF`), whose lines the guard takes from the quote -- is refused as
-    `<open quote>` -- end the string on the print's line (a `$'\\n'` or
+    `<open quote>`; and every rule reads the body once more as bash reads
+    it, each statement on over the lines it leaves open as one unit
+    (`quote_joined`, #520), so a line that starts inside a quote is never
+    read as a statement of its own there -- `: "`, then `"; eval
+    f=/dev/stderr` binds `f`, `: "`, then `"; exec 1>>
+    "$GITHUB_STEP_SUMMARY"` writes the summary -- end the string on the
+    print's line (a `$'\\n'` or
     `printf '%s\\n'` for a line end), or move the print off the string;
   * a print in a pipeline stage before the last, or a group a heredoc is
     fed to on its closer, that sends its own stdout to stderr, another
@@ -1027,7 +1028,12 @@ Refused although harmless (the line-joining reading errs towards a finding,
     constant, a mask nor a file target -- also where the expansion is
     harmless (`msg="a`, then `$(shown "$V")"`) -- build the text on one
     line, or join the lines with `$'\\n'`. One without an expansion
-    (`msg="a`, then `b"`; `x='$a`, then `b'`) is read as before.
+    (`msg="a`, then `b"`; `x='$a`, then `b'`) is read as before;
+  * a statement that leaves a quote, a `${`, a `$(`, a backtick or a
+    `$'...'` open over more than JOINED_LINES lines (`quote_joined`, #520):
+    refused as `<open quote>`, whatever it holds, since reading it as one
+    unit grows with its length -- build the text on lines of its own (a
+    heredoc's lines don't count: a heredoc opener ends the joining).
 
 Refused although harmless (the redirect target trust errs towards a
 finding, #520):
@@ -1691,6 +1697,9 @@ class Logical:
     # destination above (`>> "$GITHUB_STEP_SUMMARY" 2>> "$GITHUB_OUTPUT"`):
     # the summary rule reads it too (#513).
     summary: bool = False
+    # A statement `quote_joined` stopped joining after JOINED_LINES lines
+    # with a quote, `${`, `$(`, backtick or `$'` still open (#520).
+    long: bool = False
 
     def stdout_logged(self) -> bool:
         """A Python or Node heredoc line's stdout prints are read as log lines (#511).
@@ -2392,6 +2401,11 @@ def open_contexts(text: str, stack: tuple[str, ...] = ()) -> tuple[str, ...]:
     `stack` is what the lines before left open, so a quote opened there is
     closed by the first `"` here.
     """
+    return context_scan(text, stack)[0]
+
+
+def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None]:
+    """`open_contexts`, and where the comment that ends the line's code starts (None without one)."""
     open_ = list(stack)
     i = 0
     while i < len(text):
@@ -2420,7 +2434,7 @@ def open_contexts(text: str, stack: tuple[str, ...] = ()) -> tuple[str, ...]:
                 open_.append(text[i + 1])
                 i += 1
         elif c == "#" and top != "{" and (i == 0 or text[i - 1] in " \t;&|()"):
-            break  # a comment to the line end: what is open stays open
+            return tuple(open_), i  # a comment to the line end: what is open stays open
         elif text.startswith("$'", i):
             open_.append("$'")
             i += 1
@@ -2437,7 +2451,7 @@ def open_contexts(text: str, stack: tuple[str, ...] = ()) -> tuple[str, ...]:
         elif top == "{" and c == "}":
             open_.pop()
         i += 1
-    return tuple(open_)
+    return tuple(open_), None
 
 
 def ansi_escapes_blanked(text: str) -> str:
@@ -2539,6 +2553,93 @@ def read_apart(lines: list[str]) -> bool:
         BASH_JOINS.reset(token)
 
 
+# Whether `logical_lines` reads a statement on over the line end of an open
+# quote, `${`, `$(`, backtick or `$'` as one unit (`quote_joined`), as bash
+# reads it. `audit_body` reads a body so as well where that differs, and
+# refuses what either reading refuses (#520).
+QUOTE_JOINS: ContextVar[bool] = ContextVar("QUOTE_JOINS", default=False)
+QUOTED_CONTEXTS = frozenset({'"', "'", "$'"})
+
+
+def real_heredoc(piece: str, stack: tuple[str, ...]) -> re.Match | None:
+    """The first heredoc opener of a line read on from the contexts `stack`: one that stands outside a quote (#520).
+
+    Inside a `$(` or a backtick a `<<` opens a heredoc (`x=$(cat <<EOF`);
+    inside a quote it is text (`: "`, then `cat <<EOF`).
+    """
+    for m in HEREDOC.finditer(piece):
+        contexts = open_contexts(piece[:m.start()], stack)
+        if not contexts or contexts[-1] not in QUOTED_CONTEXTS:
+            return m
+    return None
+
+
+@dataclass
+class Joined:
+    """A statement `quote_joined` read: its last physical line, its text and heredoc opener, what it leaves open, and whether it ran past JOINED_LINES."""
+
+    end: int
+    text: str
+    match: re.Match | None
+    stack: tuple[str, ...]
+    long: bool = False
+
+
+def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) -> Joined:
+    """A shell statement read on over the line ends of what its lines leave open, as one unit (#520).
+
+    `text` is the unit that ends on physical line i, `match` its heredoc
+    opener as `logical_lines` reads it. While the text leaves a quote, a
+    `${`, a `$(`, a backtick or a `$'` open (`open_contexts`), the next
+    physical line is joined to it after a `;` -- a statement's end inside a
+    substitution's or an `eval`'s or trap's code, text inside a quote; a
+    `\\n` escape inside a `$'...'` string -- its comment cut off where the
+    line's code ends in one, and its own trailing backslashes joined as
+    `logical_lines` joins them. So no rule reads a line that starts inside a
+    quote as a statement of its own: `: "`, then `"; eval f=/dev/stderr` is
+    the statement `: "; "; eval f=/dev/stderr`, and `trap 'x=1`, then
+    `unset RUNNER_TEMP' DEBUG` the trap of `x=1;unset RUNNER_TEMP`. Joining
+    stops at a heredoc opener outside a quote (the lines after it are the
+    heredoc's, read as before; `stack` is what is left open there, which
+    `logical_lines` reads the line after the heredoc on in); one inside a
+    quote is text, and the unit's heredoc opener is the first one outside a
+    quote. A joined unit's `$'...'` strings are read with their escaped
+    quotes blanked (`ansi_escapes_blanked`), so `: $'a\\'`, then `'; unset
+    X` reads as bash reads it too. Each physical line is read once, carried
+    on from the contexts before it. Joining stops after JOINED_LINES lines
+    too, which keeps the rules' reading of a unit bounded (a chain of `$(`
+    over lines nests deeper on each): such a statement is `long`, refused
+    as `<open quote>`, failing closed.
+    """
+    if match is not None:
+        # A heredoc opener the unit's own reading takes: read as before.
+        return Joined(i, text, match, open_contexts(text))
+    stack, cut = context_scan(text)
+    joined = 0
+    piece = text
+    while stack and i + 1 < len(lines):
+        if joined >= JOINED_LINES:
+            return Joined(i, ansi_escapes_blanked(text), None, stack, long=True)
+        if cut is not None:
+            text = text[:len(text) - len(piece) + cut]
+        i += 1
+        piece = lines[i]
+        while joins_next(piece, lines[i]) and i + 1 < len(lines):
+            i += 1
+            piece = piece.rstrip()[:-1] + " " + lines[i].strip()
+        # Inside a `$'...'` string a line end is its `\n` escape, so the
+        # string stays one word (`x=$'a`, then `b'`).
+        text += ("\\n" if stack[-1] == "$'" else ";") + piece
+        joined += 1
+        found = real_heredoc(piece, stack)
+        stack, cut = context_scan(piece, stack)
+        if found is not None:
+            at = len(text) - len(piece) + found.start()
+            text = ansi_escapes_blanked(text)
+            return Joined(i, text, HEREDOC.search(text, at), stack)
+    return Joined(i, ansi_escapes_blanked(text) if joined else text, None, stack)
+
+
 def logical_lines(lines: list[str]) -> list[Logical]:
     out: list[Logical] = []
     groups = ClosedGroups(out)  # reads `out` as it grows
@@ -2549,6 +2650,9 @@ def logical_lines(lines: list[str]) -> list[Logical]:
     # another file descriptor than stdout goes to an env file and whether its
     # opener's line writes the step summary.
     heredoc: tuple[str, str, str, int, bool, bool, bool, bool, bool] | None = None
+    # Under QUOTE_JOINS, what a statement left open where a heredoc stopped
+    # its joining: the next shell line after the heredoc reads on in it.
+    carry: tuple[str, ...] = ()
     while i < len(lines):
         if heredoc is not None:
             delimiter, lang, dest, origin, expands, tabs, piped, fd_logged, summary = heredoc
@@ -2565,8 +2669,21 @@ def logical_lines(lines: list[str]) -> list[Logical]:
         while joins_next(text, lines[i]) and i + 1 < len(lines) and not text.lstrip().startswith("#"):
             i += 1
             text = text.rstrip()[:-1] + " " + lines[i].strip()
-        out.append(Logical(start, text, "sh"))
         match = HEREDOC.search(text)
+        if QUOTE_JOINS.get() and (carry or not text.lstrip().startswith("#")):
+            if carry:
+                # Read on in what a line before a heredoc left open (`: "$(cat
+                # <<EOF`, the heredoc, then `)"; unset X`): its openers first,
+                # after a `:` command word -- the statement's own is before
+                # the heredoc (`x=$(cat <<EOF`, then `)` reads `: $()`).
+                text = ": " + "".join(CONTEXT_OPENER[c] for c in carry) + text
+                match = real_heredoc(text, ())
+            read = quote_joined(lines, i, text, match)
+            # A `long` statement is refused: the lines after it start afresh.
+            i, text, match, carry = read.end, read.text, read.match, () if read.long else read.stack
+            out.append(Logical(start, text, "sh", long=read.long))
+        else:
+            out.append(Logical(start, text, "sh"))
         if match and not text.lstrip().startswith("#"):
             command = text[:match.start()]
             dest, piped, fd_logged, summary = heredoc_reading(text, match)
@@ -3694,9 +3811,12 @@ def quote_continuations(units: list[Logical]) -> dict[int, Continued]:
     `"y >> "$GITHUB_OUTPUT"`, writes the env file). What is open is carried
     over every shell line from the body's start, so a statement starts only
     on a line nothing before left open, and a line that starts inside a
-    quote is read in it, never as a statement of its own: of `: "`, then
-    `" ; echo "$V" "`, then `"`, the echo is on the joined statement, whose
-    first line holds no print. A statement with an `echo`/`printf` word
+    quote is read in it by the print rules: of `: "`, then `" ; echo "$V"
+    "`, then `"`, the echo is on the joined statement, whose first line
+    holds no print. (Every other rule reads such a line in its quote in the
+    body's `quote_joined` reading, which `audit_body` adds where a line
+    leaves anything open; the line-by-line reading, which reads it as a
+    statement of its own as well, only adds findings to it.) A statement with an `echo`/`printf` word
     anywhere in its joined text counts (`shell_prints`), failing closed;
     one without -- a value-free string over lines, `msg="a`, then `b"` --
     is read as before. One whose close isn't found -- the body ends, or a
@@ -4939,7 +5059,19 @@ class Checker:
                 carried = "|"  # `cmd |&`, which `statements_of` splits into `|` and `&`: a pipe
             break
         found: tuple[int, ...] | None = None
+        # Where a backtick substitution stands on the line (`quote_joined`
+        # reads one over lines as one unit, #520): a statement in it runs in
+        # a subshell, so an assignment there masks nothing outside.
+        code = code_of(self.units[j].text)
+        inside = [a != b for a, b in zip(unquoted(code, "\x00", backticks=True), unquoted(code, "\x00"))] \
+            if "`" in code else []
+        at = 0
         for i, (text, _, separator) in enumerate(segments):
+            start, at = at + len(text) - len(text.lstrip()), at + len(text) + len(separator)
+            if start < len(inside) and inside[start]:
+                if any(n == name for n, _ in assignments(Logical(j, text.strip(), "sh"))):
+                    found = None
+                continue
             statement = text.strip()
             while True:
                 words = statement.split(None, 1)
@@ -6394,17 +6526,44 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     and apart, as bash runs it -- and what either refuses is refused, so the
     print is read as the log line it is without a refusal of the joined
     reading lost.
+
+    Where a shell line leaves a quote, a `${`, a `$(`, a backtick or a
+    `$'` open over its line end (`reads_on`), the body is read once more as
+    bash reads it -- joined at the backslashes bash joins at, and each
+    statement on over the lines it leaves open as one unit (`quote_joined`)
+    -- and what that reading refuses is refused too (#520). So every rule
+    -- the bindings and the redirect target trust, the constant rule, a
+    trap's or an `eval`'s code, an `exec` redirect, the summary -- reads a
+    line that starts inside a quote in it, not as a statement of its own: a
+    mask there covers nothing (`x="$V"`, `msg="`, `x=$(shown "$x")`, `"`,
+    `echo "x $x"`, a gap since #513).
     """
     findings = _audit_trusted(body, siblings, entries, used)
+    readings = []
     if read_apart(body.lines):
-        token = BASH_JOINS.set(True)
+        readings.append((BASH_JOINS,))
+    if reads_on(body.lines):
+        readings.append((BASH_JOINS, QUOTE_JOINS))
+    for flags in readings:
+        tokens = [flag.set(True) for flag in flags]
         try:
-            apart = _audit_trusted(body, siblings, entries, used)
+            other = _audit_trusted(body, siblings, entries, used)
         finally:
-            BASH_JOINS.reset(token)
+            for flag, token in reversed(list(zip(flags, tokens))):
+                flag.reset(token)
         seen = {tuple(f.items()) for f in findings}
-        findings += [f for f in apart if tuple(f.items()) not in seen]
+        findings += [f for f in other if tuple(f.items()) not in seen]
     return findings
+
+
+def reads_on(lines: list[str]) -> bool:
+    """A shell line leaves a quote, `${`, `$(`, backtick or `$'` open over its line end: `quote_joined` reads the body otherwise (#520)."""
+    token = BASH_JOINS.set(True)
+    try:
+        units = logical_lines(lines)
+    finally:
+        BASH_JOINS.reset(token)
+    return any(unit.lang == "sh" and not is_comment(unit.text) and open_contexts(unit.text) for unit in units)
 
 
 def _audit_trusted(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
@@ -6524,6 +6683,13 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 f"`{OPEN_QUOTE_NAME}`: this print's statement leaves a quote, '${{', '$(', a backtick or a $'...' open, "
                 "and the guard finds no line that closes it before the body ends or a line it reads as a "
                 "heredoc's, so it can't tell where the print's output goes. Close the quote on the print's line."))
+    for k, unit in enumerate(checker.units):
+        if unit.long and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + unit.index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this statement leaves a quote, '${{', '$(', a backtick or a $'...' open over "
+                f"more than {JOINED_LINES} lines, so the guard can't read it as bash does. Close it within fewer "
+                "lines, or build the text on lines of its own."))
     for k in unattributed_summary_closers(checker.units):
         findings.append(finding(
             body.path, body.first_line + checker.units[k].index, body.step,
