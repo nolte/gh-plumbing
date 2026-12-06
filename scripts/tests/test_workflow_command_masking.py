@@ -5206,7 +5206,6 @@ def test_issue_520_r1_a_name_the_install_dir_origin_reads_rebound_voids_both_ent
     ["f=out.txt", ': "', '"; printf -v f /dev/stderr', STDERR_BY_NAME],
     [': "', '"; shopt -s expand_aliases; alias u=unset', "u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
     ["trap 'x=1", "unset RUNNER_TEMP' DEBUG", ":", STDERR_BELOW_RUNNER_TEMP],
-    ["f=out.txt", "trap 'true", "f=/dev/stderr' DEBUG", ":", STDERR_BY_NAME],
     ['x1="a', '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
     [": $'a\\'", "'; unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
     [': "$(true', ')"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
@@ -5215,6 +5214,12 @@ def test_issue_520_r1_a_name_the_install_dir_origin_reads_rebound_voids_both_ent
 ])
 def test_issue_520_r2_a_binding_on_a_line_that_starts_inside_a_quote_voids_the_target_trust(lines):
     assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_a_trap_assignment_on_the_line_after_its_quote_opens_keeps_voiding_the_target_trust():
+    # A regression pin, not an R2 form: refused before R2 already (the trap's
+    # code is read where the quote closes), so it shows nothing R2 changed.
+    assert "VALUE" in audit_lines(["f=out.txt", "trap 'true", "f=/dev/stderr' DEBUG", ":", STDERR_BY_NAME])
 
 
 @pytest.mark.parametrize("opener, closer", [(": '", "'"), (': "', '"'), (': "$(true', ')"'), (": $'a\\'", "'")])

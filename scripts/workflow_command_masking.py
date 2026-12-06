@@ -748,6 +748,16 @@ Not covered (each would need a parser this script doesn't have):
     the `(` for the summary group reading, so the lines after it are no
     members (#520); and a `case` inside a `$(...)` over lines, whose
     pattern's `)` reads as the substitution's close;
+  * a quoted `(`, `)` or `$(` inside a `$(...)`, or a `"` inside a
+    backtick inside `"..."` (#520): the line's own reading takes the quote
+    for the substitution's text, and the statement after it is read as
+    part of it (`: $(: ")"); unset RUNNER_TEMP`, `: "`: "`"; unset
+    RUNNER_TEMP`), so a binding there is not read;
+  * the callback code of `mapfile` or `readarray` (`-C "f=/dev/stderr; :"`,
+    #520): run per line read, like an `eval`'s, but not read as code --
+    neither its bindings nor its prints;
+  * the menu `select` prints to stderr (#520): its words (`select x in
+    "$V"`) reach the log whatever the loop's stdout redirect;
   * the `basename` of setup-vale's pinned `install_dir` assignment
     (SETUP_VALE_INSTALL_DIR): the pin holds the assignment's text, not
     what `basename` runs -- a function, `hash -p`, `BASH_CMDS` or a `PATH`
