@@ -3673,13 +3673,13 @@ class Continued:
     def printed(self, j: int, text: str) -> str | None:
         """Continuation line j, whose text is `text`, as the print's text reads it: its open contexts' openers first.
 
-        None where a substitution or a backtick is open at its start: there
-        the line is a command's text, read as before, not the print's.
+        A line that starts inside a substitution or a backtick is read so
+        too: what follows the close is the statement's (`: "$(true`, then
+        `)"; echo "$V"`), and a value inside it is charged, failing closed.
+        None for a line the statement doesn't go on over.
         """
         for at, contexts in self.lines:
             if at == j:
-                if any(c in ("(", "`") for c in contexts):
-                    return None
                 return "".join(CONTEXT_OPENER[c] for c in contexts) + text
         return None
 

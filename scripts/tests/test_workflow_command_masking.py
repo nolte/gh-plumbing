@@ -5104,6 +5104,18 @@ def test_issue_520_a_print_after_an_escaped_quote_in_an_ansi_c_string_is_read(li
     assert name in audit_lines(lines)
 
 
+@pytest.mark.parametrize("lines, name", [
+    ([': "$(true', ')"; echo x"$V" > f "$(true', ')" >> "$GITHUB_OUTPUT"'], "V"),
+    ([': "`true', '`"; echo x"$V" > f "`true', '`" >> "$GITHUB_OUTPUT"'], "V"),
+    ([': "$(true', ')"; echo "x $VALUE" > f "$(true', ')" >> "$GITHUB_PATH"'], "VALUE"),
+    ([': "$(true', ')"; echo "x $VALUE" >&2'], "VALUE"),
+])
+def test_issue_520_a_print_after_a_substitution_closing_on_its_line_is_read(lines, name):
+    # The line starts inside `$(` or a backtick; bash runs the print after
+    # its close, though the line read alone opens a quote at the `"`.
+    assert name in audit_lines(lines)
+
+
 def test_issue_520_a_print_free_ansi_c_string_over_lines_reads_its_prints_only():
     assert audit_lines([": $'a\\'", "'; echo x >&2"]) == []
 
