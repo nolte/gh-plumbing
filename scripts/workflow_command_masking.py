@@ -1064,6 +1064,13 @@ Refused although harmless (the summary rule errs towards a finding):
     "$GITHUB_STEP_SUMMARY"`, or an inner `>> "$GITHUB_OUTPUT"`): its lines
     are read as summary lines, because the heredoc takes its destination
     from its own start line and the outer group, not from the inner group;
+  * a subshell over lines redirected to the summary or an env file (`(
+    echo "x $(md_code "$V")"`, then `true ) >> "$GITHUB_STEP_SUMMARY"`,
+    #520): every line from its `(` to its `)` is read as a line of a group
+    written there, the `(` line's statement as a command (`<command
+    output>`) -- open the subshell on a line of its own, or keep it on one
+    line; and a `)` the guard can't pair (a case pattern's) closes the
+    latest `(` left open;
   * an array assignment inside a group or compound redirected to the summary
     (`for n in a; do kw=(if for); echo "- $(md_code "$n")"; done >> ...`):
     the statement reads as a command and is refused as `<command output>`;
@@ -3334,6 +3341,30 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 summary.update(members)
                 last = not any(seg[1].strip() for seg in segments[i + 1:])
                 redirected.update(m for m in members if (m != opened or first) and (m != k or last))
+    # A subshell over lines (#520): its `(` on an earlier line, its `)` with
+    # a summary or env-file write after it in the statement (`( echo "$v"`,
+    # then `true ) >> "$GITHUB_STEP_SUMMARY"`) -- every shell line between
+    # writes there; failing closed, a `)` the line doesn't open (a case
+    # pattern's) closes the latest `(` left open. A one-line subshell is
+    # read by `summary_text`.
+    parens: list[int] = []
+    for k, unit in enumerate(units):
+        if unit.lang != "sh" or is_comment(unit.text):
+            continue
+        segments = statements_of(unit.text)
+        for i, (_, _, separator) in enumerate(segments):
+            if separator == "(":
+                parens.append(k)
+            elif separator == ")" and parens:
+                opened = parens.pop()
+                if opened == k:
+                    continue
+                rest = segments[i + 1][0] if i + 1 < len(segments) else ""
+                members = [m for m in range(opened, k + 1) if units[m].lang == "sh"]
+                if SUMMARY_FILE.search(rest) or SUMMARY_TEE.search(rest):
+                    summary.update(members)
+                if ENV_FILE.search(rest):
+                    envfile.update(members)
     # A line inside such a group that sends its own stdout to stderr prints to
     # the log after all: the log rule keeps reading it -- also one with such
     # a print inside a command substitution (`x=$(echo "$V" >&2)`, #515).

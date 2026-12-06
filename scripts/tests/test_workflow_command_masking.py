@@ -5142,3 +5142,16 @@ def test_issue_520_r1_a_hidden_install_dir_binding_voids_the_setup_vale_pin(tmp_
 def test_issue_520_r1_an_array_literal_over_lines_holding_a_value_is_no_constant(use):
     assert "x" in audit_lines(["x=(", '"$VALUE"', ")", use])
     assert "x" not in audit_lines(["x=(", "a b", ")", use])
+
+
+@pytest.mark.parametrize("lines", [
+    ['( echo "x $(shown "$VALUE")"', 'true ) >> "$GITHUB_STEP_SUMMARY"'],
+    ['(', 'echo "x $(shown "$VALUE")"; true ) 1>> "$GITHUB_STEP_SUMMARY"'],
+])
+def test_issue_520_r1_a_subshell_over_lines_into_the_summary_is_a_summary_group(lines):
+    assert audit_lines([HELPER, *guard.SHELL_MD, *lines]) != []
+
+
+def test_issue_520_r1_a_subshell_over_lines_into_an_env_file_is_read_by_the_line_start_rule():
+    lines = [HELPER, '( echo "$(shown "$VALUE")"', 'true ) >> "$GITHUB_OUTPUT"']
+    assert "<env line start>" in audit_lines(lines)
