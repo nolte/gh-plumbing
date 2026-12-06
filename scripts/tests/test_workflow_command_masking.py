@@ -5038,3 +5038,42 @@ def test_issue_520_an_assignment_whose_quote_goes_on_without_a_value_keeps_its_r
 def test_issue_520_open_assignments_reads_the_continuation_in_its_context():
     units = guard.logical_lines(['x="a', 'b"', "y='$a", "b' $z", 'w="', "'$v'\""])
     assert guard.open_assignments(units) == {2, 4}
+
+
+# --- #520 R1: a statement over an open quote starts where nothing is left open ----------
+
+@pytest.mark.parametrize("lines", [
+    [': "', '" ; echo "$VALUE" "', '"'],
+    [': "', '"; echo "$VALUE" > f "', '" >> "$GITHUB_OUTPUT"'],
+    [": '", "' ; echo \"$VALUE\" >> \"$GITHUB_OUTPUT\" '", "'"],
+    ['x="a', '"; echo "$VALUE" >&2'],
+])
+def test_issue_520_a_line_inside_a_quote_opened_by_a_print_free_line_is_read_in_it(lines):
+    # The guard read the second line alone, its quoting inverted, and found
+    # no print there; bash reads it inside the first line's quote.
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_a_print_inside_a_quote_opened_by_a_print_free_line_is_read_by_the_sink_rules():
+    assert "<env line start>" in audit_lines(
+        [HELPER, ': "', '"; echo "$(shown "$VALUE")" > f "', '" >> "$GITHUB_OUTPUT"'])
+    assert "VALUE" in audit_lines(
+        [HELPER, *guard.SHELL_MD, ': "', '"; echo "x $(shown "$VALUE")" > f "', '" >> "$GITHUB_STEP_SUMMARY"'])
+
+
+def test_issue_520_a_long_quote_is_read_to_its_close():
+    assert "VALUE" in audit_lines(
+        [HELPER, *guard.SHELL_MD, 'echo "x $(shown "$VALUE")" > f "', *[""] * 55, '" >> "$GITHUB_STEP_SUMMARY"'])
+
+
+@pytest.mark.parametrize("inner", [["python3 - <<EOF", "EOF"], ["cat <<EOF", "EOF"]])
+def test_issue_520_a_heredoc_line_inside_an_open_quote_refuses(inner):
+    # bash reads `<<EOF` inside the quote as text; the guard took it for a
+    # heredoc and lost the quote's close, so the print is refused.
+    lines = [HELPER, *guard.SHELL_MD, 'echo "x $(shown "$VALUE")" > f "', *inner, '" >> "$GITHUB_STEP_SUMMARY"']
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+def test_issue_520_a_quote_never_closed_refuses():
+    assert guard.OPEN_QUOTE_NAME in audit_lines([HELPER, 'echo "x $(shown "$VALUE")" > f "', "a"])
+    assert audit_lines(['msg="a', "b"]) == []

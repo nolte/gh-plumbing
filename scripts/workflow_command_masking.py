@@ -924,17 +924,22 @@ err towards a finding, #517):
     take it for one (`echo "$V" $(echo ${x:- #}) > f`) -- quote the `#`;
     and, since #520, a print on a line that leaves a quote, a `${`, a
     backtick or a `$'...'` open (`echo "$(md_code "$V")" > f "`, then `" >>
-    "$GITHUB_STEP_SUMMARY"`), as a line with an `echo` or `printf` word
-    anywhere, whose statement bash reads on over the line end
-    (`open_contexts`, `quote_continuations`): read as a log print whatever
-    its redirects, and read joined with the lines up to the close as well,
-    by the env-file, summary and line-start rules -- also where the joined
+    "$GITHUB_STEP_SUMMARY"`), whose statement bash reads on over the line
+    end (`open_contexts`, `quote_continuations`; what is open is carried
+    over every shell line from the body's start, so a line inside a quote
+    a print-free line opened, `: "`, then `" ; echo "$V" > f "`, is read in
+    that quote, and the statement counts where its joined text holds an
+    `echo` or `printf` word anywhere): read as a log print whatever its
+    redirects, and read joined with the lines up to the close as well, by
+    the env-file, summary and line-start rules -- also where the joined
     text holds a statement after the close (`"; echo a >> "$GITHUB_OUTPUT"`);
-    the lines it goes on
-    over are read whole as the print's text, a `$name` in a single-quoted
-    string over lines too, and by their own reading as before -- end the
-    string on the print's line (a `$'\\n'` or `printf '%s\\n'` for a line
-    end), or move the print off the string;
+    the lines it goes on over are read whole as the print's text, a `$name`
+    in a single-quoted string over lines too, and by their own reading as
+    before; and one whose close the guard doesn't find -- the body ends
+    first, or a line inside the quote reads as a heredoc's opener (`cat
+    <<EOF`), whose lines the guard takes from the quote -- is refused as
+    `<open quote>` -- end the string on the print's line (a `$'\\n'` or
+    `printf '%s\\n'` for a line end), or move the print off the string;
   * a print in a pipeline stage before the last, or a group a heredoc is
     fed to on its closer, that sends its own stdout to stderr, another
     descriptor or a standard stream and then into a file after all (`echo
@@ -1098,6 +1103,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
 
@@ -1216,6 +1222,8 @@ JOINED_LINES = 50
 WALK_DEPTH = 1 << 20
 CAP = 200
 LEADING = "<leading value>"
+# A print whose statement goes on over an open quote that isn't closed (#520).
+OPEN_QUOTE_NAME = "<open quote>"
 # A line written to an env file that begins with a value, masked or not (#515).
 ENV_LEADING = "<env line start>"
 # A value whose backslash escapes printf or `echo -e` reads (#515).
@@ -1685,6 +1693,7 @@ def opens_substitution(text: str) -> bool:
     return _unquoted(text, " ")[1] > 0
 
 
+@lru_cache(maxsize=1 << 16)
 def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
     """`unquoted`, and the depth of `$(...)` left open at the end of the text.
 
@@ -3519,13 +3528,21 @@ class Continued:
     """A print's statement that bash reads on over the line end of an open quote, `${`, backtick or `$'` (#520).
 
     `text`: the print's line and its continuation lines joined by line ends,
-    up to the line that closes what it left open (at most JOINED_LINES of
-    them, of the shell's own lines). `lines`: each continuation line's unit
-    with the contexts open at its start, innermost last.
+    up to the line that closes what it left open, of the shell's own lines.
+    `lines`: each continuation line's unit with the contexts open at its
+    start, innermost last. `closed`: the close was found.
     """
 
     text: str
     lines: tuple[tuple[int, tuple[str, ...]], ...]
+    closed: bool = True
+
+    def prints(self, first: str) -> list[re.Match | PrintWord]:
+        """Every print of the joined statement, and of its first line `first` as read alone (`shell_prints`)."""
+        found = {m.start(1): m for m in shell_prints(self.text)}
+        for m in shell_prints(first):
+            found.setdefault(m.start(1), m)
+        return [found[i] for i in sorted(found)]
 
     def printed(self, j: int, text: str) -> str | None:
         """Continuation line j, whose text is `text`, as the print's text reads it: its open contexts' openers first.
@@ -3542,32 +3559,46 @@ class Continued:
 
 
 def quote_continuations(units: list[Logical]) -> dict[int, Continued]:
-    """The print-bearing shell lines that leave a quote, `${`, backtick or `$'` open, by unit (#520).
+    """The shell statements that go on over the line end of an open quote, `${`, backtick or `$'`, by their first unit (#520).
 
     bash goes on reading the command on the next line, its redirects too
     (`echo "$V" > f "`, then `" >&2`): `destination` reads such a line as
     the log, whatever redirect it holds, and the env-file, summary and
     line-start rules read the joined statement (`echo "$V" > f x"`, then
-    `"y >> "$GITHUB_OUTPUT"`, writes the env file). A line with an
-    `echo`/`printf` word anywhere counts (`shell_prints`), failing closed;
-    a line without one -- a value-free string over lines, `msg="a`, then
-    `b"` -- is read as before.
+    `"y >> "$GITHUB_OUTPUT"`, writes the env file). What is open is carried
+    over every shell line from the body's start, so a statement starts only
+    on a line nothing before left open, and a line that starts inside a
+    quote is read in it, never as a statement of its own: of `: "`, then
+    `" ; echo "$V" "`, then `"`, the echo is on the joined statement, whose
+    first line holds no print. A statement with an `echo`/`printf` word
+    anywhere in its joined text counts (`shell_prints`), failing closed;
+    one without -- a value-free string over lines, `msg="a`, then `b"` --
+    is read as before. One whose close isn't found -- the body ends, or a
+    line the guard reads as a heredoc's stands before it (`cat <<EOF` inside
+    the quote) -- is `closed=False`, refused as `<open quote>`.
     """
     out: dict[int, Continued] = {}
-    for k, unit in enumerate(units):
-        if unit.lang != "sh" or is_comment(unit.text):
+    k = 0
+    while k < len(units):
+        unit = units[k]
+        contexts = open_contexts(unit.text) if unit.lang == "sh" and not is_comment(unit.text) else ()
+        if not contexts:
+            k += 1
             continue
-        contexts = open_contexts(unit.text)
-        if not contexts or not shell_prints(unit.text):
-            continue
-        texts, lines = [unit.text], []
+        texts, lines, heredoc = [unit.text], [], False
         j = k + 1
-        while contexts and j < len(units) and j - k <= JOINED_LINES and units[j].lang == "sh":
+        while contexts and j < len(units) and units[j].lang == "sh":
             lines.append((j, contexts))
             texts.append(units[j].text)
+            # A line inside the quote that the guard read as a heredoc's
+            # opener: its lines were taken as the heredoc's, not the quote's.
+            heredoc = heredoc or HEREDOC.search(units[j].text) is not None
             contexts = open_contexts(units[j].text, contexts)
             j += 1
-        out[k] = Continued("\n".join(texts), tuple(lines))
+        text = "\n".join(texts)
+        if shell_prints(unit.text) or shell_prints(text):
+            out[k] = Continued(text, tuple(lines), not contexts and not heredoc)
+        k = max(j, k + 1)
     return out
 
 
@@ -3683,7 +3714,7 @@ def sink_units(units: list[Logical]) -> set[int]:
         # that writes an env file there is read as an env-file line, wherever
         # the line stands; the lines it goes on over are read whole as its
         # printed text -- those of a quote, not of a substitution's command.
-        if ENV_FILE.search(continued.text):
+        if ENV_FILE.search(continued.text) or (k not in redirected and shell_prints(continued.text)):
             sinks.add(k)
         if k in sinks:
             sinks.update(j for j, _ in continued.lines if continued.printed(j, units[j].text) is not None)
@@ -5908,7 +5939,8 @@ def env_line_leads(checker: "Checker", k: int, envfile: set[int]) -> bool:
         text = continued.text if continued is not None else unit.text
         if not (ENV_FILE.search(text) or k in envfile):
             return False
-        return any(_shell_leads(text, m) for m in shell_prints(unit.text))
+        prints = continued.prints(unit.text) if continued is not None else shell_prints(unit.text)
+        return any(_shell_leads(text, m) for m in prints)
     if unit.lang == "sh-heredoc":
         opener = checker.units[unit.origin].text if unit.origin >= 0 else ""
         if not unit.expands or not (unit.dest == "envfile" or (unit.dest == "pipe" and ENV_FILE.search(opener))):
@@ -6179,7 +6211,8 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
         if not leads and k in checker.continued:
             # A print whose statement goes on over an open quote's line end
             # (#520): read joined, every line it prints from its start.
-            leads = any(_shell_leads(checker.continued[k].text, m) for m in shell_prints(checker.units[k].text))
+            continued = checker.continued[k]
+            leads = any(_shell_leads(continued.text, m) for m in continued.prints(checker.units[k].text))
         if k not in redirected and leads and not checker.allowed(LEADING, k, shell=lang in ("sh", "sh-heredoc")):
             findings.append(finding(
                 body.path, line, body.step,
@@ -6253,6 +6286,13 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 f"`{ENV_FILE_OPENED}`: this line of a Python or Node heredoc names an env file or the step "
                 "summary, so it can write there itself, which the guard doesn't read. Print to stdout and redirect "
                 "the heredoc there instead, or add it to ALLOWED with the reason it is constrained."))
+    for k, continued in checker.continued.items():
+        if not continued.closed and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this print's statement leaves a quote, '${{', '$(', a backtick or a $'...' open, "
+                "and the guard finds no line that closes it before the body ends or a line it reads as a "
+                "heredoc's, so it can't tell where the print's output goes. Close the quote on the print's line."))
     for k in unattributed_summary_closers(checker.units):
         findings.append(finding(
             body.path, body.first_line + checker.units[k].index, body.step,
