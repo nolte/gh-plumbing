@@ -729,6 +729,20 @@ Not covered (each would need a parser this script doesn't have):
     `$e -g x="$V"`) voids every constant and the redirect target trust
     (`Bindings.unknown`, `Bindings.rebound`), but not a mask or a refusal
     before the print;
+  * a `)` of a `case` pattern on the line of a subshell's `(` (`( case a
+    in a) echo "$V";; esac`, then `) >> "$GITHUB_STEP_SUMMARY"`): it closes
+    the `(` for the summary group reading, so the lines after it are no
+    members (#520); and a `case` inside a `$(...)` over lines, whose
+    pattern's `)` reads as the substitution's close;
+  * the `basename` of setup-vale's pinned `install_dir` assignment
+    (SETUP_VALE_INSTALL_DIR): the pin holds the assignment's text, not
+    what `basename` runs -- a function, `hash -p`, `BASH_CMDS` or a `PATH`
+    set before the line could print any name (#520);
+  * `source /dev/stdin <<< "$V"`, `. /dev/fd/0 <<< "$V"`: code read from
+    the input, like a sourced file;
+  * a time bound for subshells over lines nested in one another: their
+    summary group reading (#520) grows faster than linearly with the
+    nesting depth;
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -1064,7 +1078,8 @@ finding, #520):
     `typeset -l f`), whatever it does to a path: the name is no file target;
   * on a log or env-file line, a name a binder, `read`, `printf -v`, or an
     `eval`'s or a trap's assignment sets besides its plain assignments
-    (`local x` with no value, `trap 'x=1' EXIT`, `export -- x=lit`): read as
+    (`local x` with no value, `trap 'x=1' EXIT`, `f() { export -- x=lit;
+    }`; `export -- x=lit` at a line's start reads as a plain one): read as
     an unknown assignment there, so it is no constant and stops the walk
     back to a mask -- assign it on a line of its own;
   * an `alias` whose words name `mktemp` anywhere (`alias t='mktemp -d'`),
@@ -1084,9 +1099,10 @@ Refused although harmless (the summary rule errs towards a finding):
     echo "x $(md_code "$V")"`, then `true ) >> "$GITHUB_STEP_SUMMARY"`,
     #520): every line from its `(` to its `)` is read as a line of a group
     written there, the `(` line's statement as a command (`<command
-    output>`) -- open the subshell on a line of its own, or keep it on one
-    line; and a `)` the guard can't pair (a case pattern's) closes the
-    latest `(` left open;
+    output>`, a `(` alone too, and the `)` line's) -- write a `{ ... }`
+    group over lines instead (`{`, then `echo "x $(md_code "$V")"`, then `}
+    >> "$GITHUB_STEP_SUMMARY"`); and a `)` the guard can't pair (a case
+    pattern's) closes the latest `(` left open;
   * an array assignment inside a group or compound redirected to the summary
     (`for n in a; do kw=(if for); echo "- $(md_code "$n")"; done >> ...`):
     the statement reads as a command and is refused as `<command output>`;
