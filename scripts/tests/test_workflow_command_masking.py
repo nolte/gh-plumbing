@@ -4781,3 +4781,48 @@ def test_issue_520_a_body_read_apart_keeps_the_refusals_of_the_joined_reading():
     assert audit_lines(lines) == ["VALUE"]
     assert not guard.read_apart([HELPER, 'echo "x $(shown "$VALUE")" \\', '>> "$GITHUB_STEP_SUMMARY"'])
     assert not guard.read_apart(["echo 'a\\\\", "' > f"])
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" $(true # x) > f', ")"],
+    ['echo "$VALUE" $(# x) > f', ")"],
+    ['echo "$VALUE" $(true;# x) > f', ")"],
+    ['echo "$VALUE" $(true\t# x) > f', ")"],
+    ["echo \"$VALUE\" $(echo $'a' #) > f", ")"],
+    ['echo "$VALUE" <(true # x) > f', ")"],
+    ['echo "$VALUE" >(true # x) > f', ")"],
+])
+def test_issue_520_a_comment_inside_a_substitution_keeps_it_open(lines):
+    # The guard ended the substitution at the first `)` and believed `> f`,
+    # though bash reads `# x) > f` as the comment and the substitution goes
+    # on to the next line: the value is printed to the log.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" $(echo a#b) > f'],
+    ['echo "$VALUE" $(echo "a #b") > f'],
+    ["echo \"$VALUE\" $(echo 'a #b') > f"],
+    ['echo "$VALUE" $(echo $# ${#x} \\#) > f'],
+    [HELPER, 'echo "x $(shown "$VALUE")" $(true) # x'],
+])
+def test_issue_520_a_hash_that_starts_no_comment_in_a_substitution_keeps_the_reading(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" $(true) # x'],
+    # In a backtick bash ends the substitution at the next backtick, comment
+    # or not; the guard reads its `#` as a comment's start, as before.
+    ['echo "$VALUE" `true # x` > f'],
+    ['echo "$VALUE" $(echo ${x:- #}) > f'],
+])
+def test_issue_520_a_print_beside_a_comment_or_a_hash_in_a_substitution_is_a_log_print(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_unquoted_reads_a_comment_inside_a_substitution_as_open():
+    assert guard.opens_substitution('echo $(true # x) > f')
+    # The text is blanked as before: only the depth tells the comment.
+    assert guard.unquoted('echo $(true # x) > f').endswith(") > f".replace(")", " "))
+    assert not guard.opens_substitution('echo $(echo a#b) > f')

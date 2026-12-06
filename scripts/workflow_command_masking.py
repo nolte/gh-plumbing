@@ -719,11 +719,6 @@ Not covered (each would need a parser this script doesn't have):
     ""$GITHUB_STEP_SUMMARY`, on a group's closer too): read as the log, not
     as that file, so a masked but not encoded value passes into the summary
     (#517);
-  * a comment inside a substitution whose text, on a later line, holds the
-    substitution's `)` (`echo "$V" $(true # x) > f`, then `)`): the guard
-    reads the `)` on the first line as the end and `> f` as the print's
-    redirect, though bash reads `# x) > f` as the comment and the
-    substitution goes on (#517);
   * a redirect on the continuation line of a quote, a `${`, a backtick or a
     `$'...'` left open (`echo "$V" > f "`, then `" >&2`; `echo "$V" > f x"`,
     then `"y >> "$GITHUB_OUTPUT"`, which writes the raw value into the env
@@ -927,7 +922,10 @@ err towards a finding, #517):
     keep such text out of the comment; and a print on a line that leaves a
     `$(`, `<(` or `>(` open, whatever its redirects (`echo "$V" > f
     "$(`, then `date`, then `)"`): read as a log print -- keep the
-    substitution on one line;
+    substitution on one line; since #520 that includes a substitution in
+    which a `#` starts a word outside its quotes, read as a comment to the
+    line end that hides the substitution's `)`, also where bash doesn't
+    take it for one (`echo "$V" $(echo ${x:- #}) > f`) -- quote the `#`;
   * a print in a pipeline stage before the last, or a group a heredoc is
     fed to on its closer, that sends its own stdout to stderr, another
     descriptor or a standard stream and then into a file after all (`echo
@@ -1639,9 +1637,18 @@ def opens_substitution(text: str) -> bool:
 
 
 def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
-    """`unquoted`, and the depth of `$(...)` left open at the end of the text."""
+    """`unquoted`, and the depth of `$(...)` left open at the end of the text.
+
+    A `#` that starts a word inside a `$(`, `<(` or `>(` -- outside the
+    quotes there -- starts a comment that runs to the line end, a `)` in it
+    included (#520): the substitution stays open, so the depth returned is
+    the one at that `#` and the line reads as one that leaves it open (`echo
+    "$V" $(true # x) > f`, then `)`: `> f` is comment text, not the print's
+    redirect). The text is blanked as before: what the rest of the line
+    holds is still read where that refuses (a summary write there).
+    """
     out = []
-    i, quote, depth = 0, None, 0
+    i, quote, depth, inner, commented = 0, None, 0, None, 0
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
@@ -1657,7 +1664,19 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
             quote = None if c == "'" else quote
             out.append(fill)
         elif depth:
+            # Quotes inside the substitution are tracked for the comment only;
+            # its `(` and `)` count as before.
+            if commented:
+                pass
+            elif inner is not None:
+                inner = None if c == inner else inner
+            elif c in "'\"":
+                inner = c
+            elif c == "#" and text[i - 1] in " \t;&|()":
+                commented = depth
             depth += {"(": 1, ")": -1}.get(c, 0)
+            if not depth:
+                inner = None
             out.append(fill)
         elif text.startswith(("$(", "<(", ">("), i):
             depth = 1
@@ -1673,7 +1692,7 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
         else:
             out.append(c)
         i += 1
-    return "".join(out), depth
+    return "".join(out), commented or depth
 
 
 # A stdout redirect whose target is the log after all: a standard stream by
@@ -1803,7 +1822,9 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
     takes for a comment's start though bash doesn't (`${x:- #}`, a
     backtick's) can only make the reading stricter. A line that leaves a
     `$(`, `<(` or `>(` open is read as the log: the statement goes on, its
-    redirects too, on the next line (`echo "$V" > f $(true #`, then `) >&2`).
+    redirects too, on the next line (`echo "$V" > f $(true #`, then `) >&2`)
+    -- also one whose substitution a comment keeps open (`echo "$V" $(true
+    # x) > f`, then `)`, #520: `_unquoted`).
     `backticks`: as in `unquoted`; `extended=False` is the reading before
     #517.
     """
