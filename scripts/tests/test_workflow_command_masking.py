@@ -4826,3 +4826,72 @@ def test_issue_520_unquoted_reads_a_comment_inside_a_substitution_as_open():
     # The text is blanked as before: only the depth tells the comment.
     assert guard.unquoted('echo $(true # x) > f').endswith(") > f".replace(")", " "))
     assert not guard.opens_substitution('echo $(echo a#b) > f')
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" > f "', '" >&2'],
+    ['echo "$VALUE" > f ${x:-', '} >&2'],
+    ['echo "$VALUE" > f `true', '` >&2'],
+    ["echo \"$VALUE\" > f $'a\\'", "' >&2"],
+    ["echo \"$VALUE\" > f 'a", "' >&2"],
+    ['echo "', '$VALUE', '" >&2'],
+    ['echo "a', 'x $VALUE echo y', '"'],
+])
+def test_issue_520_a_print_that_leaves_a_quote_open_is_a_log_print(lines):
+    # bash reads the command on over the line end, its redirects too: the
+    # `>&2` on the next line is the print's, so the value reaches the log;
+    # the guard read each line alone and believed `> f`.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$(shown "$VALUE")" > f x"', '"y >> "$GITHUB_OUTPUT"'],
+    ['echo "$(shown "$VALUE")" > f x${x:-', '}y >> "$GITHUB_OUTPUT"'],
+    ['echo "$(shown "$VALUE")" > f x`true', '`y >> "$GITHUB_OUTPUT"'],
+    ["echo \"$(shown \"$VALUE\")\" > f x$'a\\'", "'y >> \"$GITHUB_OUTPUT\""],
+])
+def test_issue_520_a_print_whose_open_quote_ends_in_an_env_file_write_is_an_env_file_line(lines):
+    # The joined statement writes the env file: its masked value starts the
+    # entry's line, read by the env-file line-start rule.
+    assert "<env line start>" in audit_lines([HELPER, *lines])
+    assert "VALUE" in audit_lines([line.replace('$(shown "$VALUE")', "$VALUE") for line in lines])
+
+
+def test_issue_520_a_print_whose_open_quote_ends_in_a_summary_write_is_read_by_the_summary_rule():
+    def summary_findings(masked: str) -> list[str]:
+        lines = [HELPER, *guard.SHELL_MD, f'echo "x {masked}" > f x"', '" >> "$GITHUB_STEP_SUMMARY"']
+        body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+        return [f["message"] for f in guard.audit_body(body, entries=()) if "step-summary write" in f["message"]]
+
+    assert summary_findings('$(shown "$VALUE")')
+    # Encoded for the summary it passes there; the line is still read as
+    # the log, where md_code is no mask (refused although harmless).
+    assert summary_findings('$(md_code "$VALUE")') == []
+
+
+def test_issue_520_a_line_an_open_quote_carries_on_to_begins_a_printed_line():
+    assert "<leading value>" in audit_lines([HELPER, 'echo "a', '$(shown "$VALUE")"'])
+    assert audit_lines([HELPER, 'echo "a', 'b $(shown "$VALUE")"']) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['msg="a', 'b"', 'echo "$msg" > f'],
+    ['msg="a', 'b" > f'],
+    ['echo "a', 'b" > f'],
+    [HELPER, 'echo "x $(shown "$VALUE")" > f # "'],
+    [HELPER, 'echo "x $(shown "$VALUE")" ${#x} > f'],
+])
+def test_issue_520_a_value_free_string_over_lines_keeps_its_reading(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_open_contexts_reads_what_a_line_leaves_open():
+    assert guard.open_contexts('echo "a') == ('"',)
+    assert guard.open_contexts("echo $'a\\'") == ("$'",)
+    assert guard.open_contexts("echo 'a\\'") == ()
+    assert guard.open_contexts('echo ${x:-"') == ("{", '"')
+    assert guard.open_contexts('echo "$(true') == ('"', "(")
+    assert guard.open_contexts('echo $(( 1 + (2) ))') == ()
+    assert guard.open_contexts('echo ${#x} # "') == ()
+    assert guard.open_contexts('" > f', ('"',)) == ()
+    assert guard.open_contexts('b" x "', ('"',)) == ('"',)
