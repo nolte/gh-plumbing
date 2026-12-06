@@ -1398,7 +1398,12 @@ class Allowed:
     command word built at run time, an alias), and the step's `env:` not
     setting it -- so a second origin (an
     extra `install_dir="$1"`) is a finding, and the entry is stale when the
-    assignment is gone or changed. Without it the entry binds the line, not
+    assignment is gone or changed. `reads` binds one level further: every
+    name the pinned assignment reads (`$version`, `${RUNNER_TEMP}`) may be
+    bound in the body only by one of those exact lines -- or not at all --
+    and not by the step's `env:`, so `work="$1"` or `RUNNER_TEMP="$1"`
+    before the pinned line is a finding too; what those lines' own values
+    hold (`$INPUT_VERSION`, `${versions[0]}`) is the reason's, read by hand. Without it the entry binds the line, not
     the value's origin: what the line's value holds is the reason's, read by
     hand.
     `sink` is the channel the reason holds for:
@@ -1417,6 +1422,7 @@ class Allowed:
     line: str | None = None
     sink: str = "log"
     assigned: str | None = None
+    reads: tuple[str, ...] = ()
 
 
 PUBLISH = ".github/workflows/reusable-release-publish.yml"
@@ -1426,8 +1432,12 @@ REFRESH = ".github/workflows/reusable-release-cd-refresh-master.yml"
 TAG_REFUSAL = """if [[ "$TAG" == *[[:cntrl:]]* || "$TAG" == *'##['* ]]; then"""
 SHA_CHECK = 'if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then'
 DRAFT_TAG = "${{ steps.draft.outputs.tag }}"
-# The one assignment both setup-vale `install_dir` reasons rest on (#520).
+# The one assignment both setup-vale `install_dir` reasons rest on (#520),
+# and the only lines that may bind the names it reads: `version` (refused
+# unless it matches VERSION_RE after the last of them) and `work` (mktemp).
 SETUP_VALE_INSTALL_DIR = 'install_dir="${RUNNER_TEMP}/setup-vale-${version}-$(basename "$work")"'
+SETUP_VALE_INSTALL_DIR_READS = ('version=""', 'version="$INPUT_VERSION"', 'version="${versions[0]}"', 'work=""',
+                                'work="$(mktemp -d "${RUNNER_TEMP}/setup-vale.XXXXXXXX")"')
 TARGET_SHA = "${{ steps.align.outputs.target_sha || steps.draft.outputs.target_sha }}"
 EXPECTED_CHECK = 'if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then'
 
@@ -1539,6 +1549,7 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed("actions/setup-vale/setup-vale.sh", "sha256",
             reason="refused unless 64 hex digits: SHA_RE on the input, [0-9a-f]{64} on the version file's line"),
     Allowed("actions/setup-vale/setup-vale.sh", "install_dir", assigned=SETUP_VALE_INSTALL_DIR,
+            reads=SETUP_VALE_INSTALL_DIR_READS,
             reason="RUNNER_TEMP plus the validated version plus a mktemp basename"),
     # Log lines that begin with a value (the leading-value rule).
     *(Allowed(PUBLISH, LEADING, step=step,
@@ -1556,7 +1567,7 @@ ALLOWED: tuple[Allowed, ...] = (
                    "^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$, then the closing delimiter, a literal prefix plus a kernel UUID "
                    "drawn in this step, which no asset name can know"),
     Allowed("actions/setup-vale/setup-vale.sh", ENV_LEADING, line='echo "$install_dir" >> "$GITHUB_PATH"',
-            assigned=SETUP_VALE_INSTALL_DIR, reason="RUNNER_TEMP plus the version refused unless it matches VERSION_RE plus a mktemp basename"),
+            assigned=SETUP_VALE_INSTALL_DIR, reads=SETUP_VALE_INSTALL_DIR_READS, reason="RUNNER_TEMP plus the version refused unless it matches VERSION_RE plus a mktemp basename"),
     # Set by the runner, the same for every caller.
     *(Allowed("*", name, reason="set by the runner") for name in (
         "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_SERVER_URL",
@@ -4860,8 +4871,17 @@ class Checker:
                               [bindings([u]).assigned.keys() if u.lang == "sh" else set() for u in self.units])
         unknown, per_unit = self._bindings
         lines = [j for j, names in enumerate(per_unit) if bound in names]
-        return not unknown and len(lines) == 1 and lines[0] < k \
-            and self.units[lines[0]].text.strip() == entry.assigned.strip()
+        if unknown or len(lines) != 1 or lines[0] >= k or self.units[lines[0]].text.strip() != entry.assigned.strip():
+            return False
+        # The names the pinned assignment reads (#520): each bound only by
+        # one of the entry's `reads` lines, or not at all, and not by `env:`.
+        rhs = entry.assigned.strip()[target.end(1):] if target is not None else entry.assigned
+        allowed = {line.strip() for line in entry.reads}
+        for read in set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", rhs)) - {bound}:
+            if read in self.body.env or any(read in names and self.units[j].text.strip() not in allowed
+                                            for j, names in enumerate(per_unit)):
+                return False
+        return True
 
     def refused_before(self, name: str, k: int) -> bool:
         for j in range(k):

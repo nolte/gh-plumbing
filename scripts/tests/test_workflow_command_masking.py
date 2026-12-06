@@ -5155,3 +5155,11 @@ def test_issue_520_r1_a_subshell_over_lines_into_the_summary_is_a_summary_group(
 def test_issue_520_r1_a_subshell_over_lines_into_an_env_file_is_read_by_the_line_start_rule():
     lines = [HELPER, '( echo "$(shown "$VALUE")"', 'true ) >> "$GITHUB_OUTPUT"']
     assert "<env line start>" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("extra", ['work="$1"\n', 'RUNNER_TEMP="$1"\n', 'version="$1"\n'])
+def test_issue_520_r1_a_name_the_install_dir_origin_reads_rebound_voids_both_entries(tmp_path, extra):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_ORIGIN, extra + SETUP_VALE_ORIGIN)
+    findings, _ = guard.audit(root)
+    named = [(f["path"], f["message"].split("`")[1]) for f in findings]
+    assert (SETUP_VALE, "install_dir") in named and (SETUP_VALE, guard.ENV_LEADING) in named
