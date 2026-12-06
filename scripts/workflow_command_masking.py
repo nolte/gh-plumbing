@@ -1349,9 +1349,18 @@ class Allowed:
     that is exactly that text, leading and trailing blanks aside, and not a
     comment -- where the body holds two such lines, it covers neither (#517):
     a reason read by hand for one line covers no other line of the file, and
-    the entry is stale when that line is gone, changed or repeated. It binds
-    the line, not the value's origin: what the line's value holds is still
-    the reason's, read by hand.
+    the entry is stale when that line is gone, changed or repeated.
+    `assigned` binds the value's origin as well (#520): the exact text of
+    the one assignment the reason relies on, leading and trailing blanks
+    aside, and the entry covers a line only where that assignment is the
+    body's one binding of the name, on a line above it -- no other
+    assignment, `read`, `for`, `unset` or `declare` of it in any spelling the
+    guard reads (`Bindings`), no binding it can't name a target of (`unset
+    $n`), and the step's `env:` not setting it -- so a second origin (an
+    extra `install_dir="$1"`) is a finding, and the entry is stale when the
+    assignment is gone or changed. Without it the entry binds the line, not
+    the value's origin: what the line's value holds is the reason's, read by
+    hand.
     `sink` is the channel the reason holds for:
     "log" (log lines and env files) or "summary" (`$GITHUB_STEP_SUMMARY`) --
     a value safe on a command channel is not safe in Markdown, so an entry
@@ -1367,6 +1376,7 @@ class Allowed:
     source: tuple[str, str] | None = None
     line: str | None = None
     sink: str = "log"
+    assigned: str | None = None
 
 
 PUBLISH = ".github/workflows/reusable-release-publish.yml"
@@ -1376,6 +1386,8 @@ REFRESH = ".github/workflows/reusable-release-cd-refresh-master.yml"
 TAG_REFUSAL = """if [[ "$TAG" == *[[:cntrl:]]* || "$TAG" == *'##['* ]]; then"""
 SHA_CHECK = 'if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then'
 DRAFT_TAG = "${{ steps.draft.outputs.tag }}"
+# The one assignment both setup-vale `install_dir` reasons rest on (#520).
+SETUP_VALE_INSTALL_DIR = 'install_dir="${RUNNER_TEMP}/setup-vale-${version}-$(basename "$work")"'
 TARGET_SHA = "${{ steps.align.outputs.target_sha || steps.draft.outputs.target_sha }}"
 EXPECTED_CHECK = 'if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then'
 
@@ -1486,7 +1498,7 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed("actions/setup-vale/setup-vale.sh", "version", reason="refused unless it matches VERSION_RE, ^[0-9]+\\.[0-9]+\\.[0-9]+$"),
     Allowed("actions/setup-vale/setup-vale.sh", "sha256",
             reason="refused unless 64 hex digits: SHA_RE on the input, [0-9a-f]{64} on the version file's line"),
-    Allowed("actions/setup-vale/setup-vale.sh", "install_dir",
+    Allowed("actions/setup-vale/setup-vale.sh", "install_dir", assigned=SETUP_VALE_INSTALL_DIR,
             reason="RUNNER_TEMP plus the validated version plus a mktemp basename"),
     # Log lines that begin with a value (the leading-value rule).
     *(Allowed(PUBLISH, LEADING, step=step,
@@ -1504,7 +1516,7 @@ ALLOWED: tuple[Allowed, ...] = (
                    "^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$, then the closing delimiter, a literal prefix plus a kernel UUID "
                    "drawn in this step, which no asset name can know"),
     Allowed("actions/setup-vale/setup-vale.sh", ENV_LEADING, line='echo "$install_dir" >> "$GITHUB_PATH"',
-            reason="RUNNER_TEMP plus the version refused unless it matches VERSION_RE plus a mktemp basename"),
+            assigned=SETUP_VALE_INSTALL_DIR, reason="RUNNER_TEMP plus the version refused unless it matches VERSION_RE plus a mktemp basename"),
     # Set by the runner, the same for every caller.
     *(Allowed("*", name, reason="set by the runner") for name in (
         "GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_SERVER_URL",
@@ -4409,6 +4421,8 @@ class Checker:
         for j in range(1, len(self.units)):
             if self.units[j - 1].lang == self.units[j].lang:
                 self._heredoc_ids[j] = self._heredoc_ids[j - 1]
+        # `bindings` of the body, read once for an entry's `assigned` (#520).
+        self._bindings: tuple[bool, list] | None = None
         self.assigned: dict[str, list[tuple[int, str | None]]] = {}
         for j, unit in enumerate(self.units):
             for name, rhs in assignments(unit):
@@ -4594,6 +4608,8 @@ class Checker:
             if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
                                            and not is_comment(u.text) and u.text.strip() == entry.line] != [k]:
                 continue
+            if entry.assigned is not None and not self.assigned_only(entry, name, k):
+                continue
             if entry.source is not None:
                 step, text = entry.source
                 if not any(b.step == step and any(text in line and not is_comment(line) for line in b.lines)
@@ -4602,6 +4618,25 @@ class Checker:
             found.append(entry)
         self.used.update(found)
         return bool(found)
+
+    def assigned_only(self, entry: Allowed, name: str, k: int) -> bool:
+        """Entry's `assigned` is the body's one binding of the value's name, above unit k (#520).
+
+        The name an entry's origin binds is the value's: the entry's own name,
+        or -- for a rule's entry (`<env line start>`) -- the name the line
+        prints, which the pin's assignment names.
+        """
+        target = ASSIGNMENT.match(entry.assigned.strip())
+        bound = target.group(1) if target is not None else name
+        if bound in self.body.env:
+            return False
+        if self._bindings is None:
+            self._bindings = (bindings(self.units).unknown,
+                              [bindings([u]).assigned.keys() if u.lang == "sh" else set() for u in self.units])
+        unknown, per_unit = self._bindings
+        lines = [j for j, names in enumerate(per_unit) if bound in names]
+        return not unknown and len(lines) == 1 and lines[0] < k \
+            and self.units[lines[0]].text.strip() == entry.assigned.strip()
 
     def refused_before(self, name: str, k: int) -> bool:
         for j in range(k):

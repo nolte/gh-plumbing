@@ -4943,3 +4943,56 @@ def test_issue_520_bindings_read_obfuscated_and_runtime_targets():
     assert guard.bindings(guard.logical_lines(['eval "$cmd"'])).unknown
     assert guard.bindings(guard.logical_lines(["unset x{1,2}"])).unknown
     assert guard.bindings(guard.logical_lines(["PATH=/opt/bin:$PATH"])).mktemp
+
+
+# --- #520: the setup-vale install_dir entries hold for their one origin ----------------
+
+SETUP_VALE_ORIGIN = 'install_dir="${RUNNER_TEMP}/setup-vale-${version}-$(basename "$work")"\n'
+
+
+@pytest.mark.parametrize("extra", [
+    'install_dir="$1"\n',
+    'read -r install_dir < /dev/null\n',
+    'un""set install_dir\n',
+    'declare -l install_dir\n',
+    "unset $n\n",
+])
+def test_issue_520_a_second_origin_of_install_dir_voids_both_setup_vale_entries(tmp_path, extra):
+    # Both reasons rest on the one assignment; another binding of the name
+    # before the sink line is a value neither reason read.
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, extra + SETUP_VALE_PATH_LINE)
+    findings, _ = guard.audit(root)
+    named = [(f["path"], f["message"].split("`")[1]) for f in findings]
+    assert (SETUP_VALE, "install_dir") in named
+    assert (SETUP_VALE, guard.ENV_LEADING) in named
+
+
+def test_issue_520_a_changed_install_dir_origin_makes_both_setup_vale_entries_stale(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_ORIGIN,
+                     SETUP_VALE_ORIGIN.replace("setup-vale-${version}", "setup-vale-${version}-x"))
+    findings, stale = guard.audit(root)
+    assert {(f["path"], f["message"].split("`")[1]) for f in findings} == {(SETUP_VALE, "install_dir"),
+                                                                            (SETUP_VALE, guard.ENV_LEADING)}
+    assert sorted((e.path, e.name) for e in stale) == sorted([(SETUP_VALE, "install_dir"),
+                                                              (SETUP_VALE, guard.ENV_LEADING)])
+
+
+def test_issue_520_an_origin_entry_needs_its_assignment_above_the_line(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "d", reason="test", assigned='d="$RUNNER_TEMP/x"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml", workflow('d="$RUNNER_TEMP/x"\necho "x $d" >&2'))
+    assert guard.audit(tmp_path, (entry,)) == ([], [])
+    write(tmp_path, ".github/workflows/reusable-w.yaml", workflow('echo "x $d" >&2\nd="$RUNNER_TEMP/x"'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('d="$RUNNER_TEMP/x"\nd="$RUNNER_TEMP/x"\necho "x $d" >&2'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
+
+
+def test_issue_520_an_origin_entry_does_not_hold_for_a_name_the_step_env_sets(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "d", reason="test", assigned='d="$RUNNER_TEMP/x"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('d="$RUNNER_TEMP/x"\necho "x $d" >&2', env="          d: ${{ inputs.value }}\n"))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
