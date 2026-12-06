@@ -6294,13 +6294,21 @@ READ_WORDS = BINDERS | set(READERS) | {"printf", "alias", "hash", "function", "e
 EVAL_DEPTH = 3
 
 
+# A redirect operator at a word's start, after a descriptor's number or a
+# `{name}` the shell picks a descriptor for (`{fd}</dev/null`, #520).
+REDIRECT_WORD = re.compile(r"(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:<<<|<<-?|<>|<&|>&|>>|>\||&>>|&>|<|>)")
+# The words that run the command after them, and the options they take
+# before it (`time -p`, `command -p`, `exec -a name`, #520).
+COMMAND_PREFIXES = frozenset({"!", "time", "command", "builtin", "exec", "{", "}"})
+
+
 def without_redirects(words: list[str]) -> list[str]:
-    """A statement's words without its redirects and their targets (`2> /dev/null`, `<"$f"`, `<<< "$v"`)."""
+    """A statement's words without its redirects and their targets (`2> /dev/null`, `<"$f"`, `<<< "$v"`, `{fd}<f`)."""
     out, skip = [], False
     for word in words:
         if skip:
             skip = False
-        elif (op := re.match(r"[0-9]*(?:<<<|<<-?|<>|<&|>&|>>|>\||&>>|&>|<|>)", word)) is not None:
+        elif (op := REDIRECT_WORD.match(word)) is not None:
             skip = op.end() == len(word)  # the target is the next word
         else:
             out.append(word)
@@ -6391,9 +6399,10 @@ class Bindings:
                     self.bind(bound.group(1))
                 elif RUNTIME_NAME.search(target):
                     self.unknown = self.rebound = True
-            elif word == "alias" and any("=" in w for w in args):
+            elif word == "alias" and any("=" in w or re.search(r"[$`]", w) for w in args):
                 # Any alias definition (#520): `alias u=unset`, then `u
-                # RUNNER_TEMP`, runs a binder the guard can't see by name.
+                # RUNNER_TEMP`, runs a binder the guard can't see by name --
+                # one built at run time too (`alias $c`, `alias ${c}`).
                 self.unknown = self.rebound = self.mktemp = True
             elif word == "alias" and any("mktemp" in w or RUNTIME_NAME.search(w.partition("=")[0]) for w in args):
                 self.mktemp = True  # `alias -- mktemp=...`, `alias x=y mktemp=...`
@@ -6483,11 +6492,23 @@ class Bindings:
         pattern = re.match(r"[^()]*\)", unquoted(text, "x"))
         if pattern is not None:
             text = " " * pattern.end() + text[pattern.end():]
+        # `<&-`, `<&3`: a duplication, not a background `&` that ends a statement.
+        text = re.sub(r"(?<=<)&", "_", text)
         for statement, _, _ in statements_of(text):
             words = without_redirects(shell_words(statement))
-            command = next((w for w in words
-                            if w not in KEYWORDS and w not in ("!", "time", "command", "builtin", "exec", "{", "}")
-                            and not re.match(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=", w)), None)
+            command, prefixed, argument = None, False, False
+            for w in words:
+                if argument:
+                    argument = False  # the name of `exec -a name`
+                elif w in KEYWORDS or w in COMMAND_PREFIXES:
+                    prefixed = prefixed or w in COMMAND_PREFIXES
+                elif re.match(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=", w) or (prefixed and w.startswith("-")):
+                    # An assignment before the command, a prefix's option
+                    # (`time -p`, `command -p`, `exec -c`, `exec -a name`).
+                    argument = prefixed and w.startswith("-") and "a" in w
+                else:
+                    command = w
+                    break
             if command is not None and re.search(r"[$`]", command):
                 self.unknown = self.rebound = self.mktemp = True
 

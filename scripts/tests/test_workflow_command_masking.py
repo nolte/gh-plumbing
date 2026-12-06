@@ -5309,3 +5309,25 @@ def test_issue_520_r2_a_binding_named_at_run_time_voids_a_constant_into_the_summ
 
 def test_issue_520_r2_an_eval_of_constants_keeps_the_constant_rule():
     assert audit_lines(["x=lit", 'LIT=abc; eval "echo $LIT"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']) == []
+
+
+# --- #520 R2: command words after options and redirects, `alias $c` -------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["u=unset; time -p $u RUNNER_TEMP"],
+    ["u=unset; command -p $u RUNNER_TEMP"],
+    ["u=unset; {fd}</dev/null $u RUNNER_TEMP"],
+    ["u=unset; {fd}< /dev/null $u RUNNER_TEMP"],
+    ["u=unset; <&- $u RUNNER_TEMP"],
+    ["u=unset; 0<&- $u RUNNER_TEMP"],
+    ["shopt -s expand_aliases; c=u=unset; alias $c", "u RUNNER_TEMP"],
+    ["shopt -s expand_aliases; c=u=unset; alias ${c}", "u RUNNER_TEMP"],
+])
+def test_issue_520_r2_a_command_word_after_an_option_or_a_redirect_voids_the_target_trust(lines):
+    assert "VALUE" in audit_lines([*lines, STDERR_BELOW_RUNNER_TEMP])
+
+
+@pytest.mark.parametrize("line", ["time -p true", "command -p true", "exec 3</dev/null", "{fd}</dev/null true", "alias"])
+def test_issue_520_r2_a_literal_command_after_an_option_or_a_redirect_keeps_the_target_trust(line):
+    assert audit_lines([line, STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")]) == []
