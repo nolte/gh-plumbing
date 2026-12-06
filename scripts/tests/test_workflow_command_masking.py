@@ -5093,3 +5093,46 @@ def test_issue_520_an_escaped_quote_in_an_ansi_c_string_over_lines_keeps_the_joi
 def test_issue_520_ansi_escapes_blanked_keeps_the_length_and_other_quotes():
     assert guard.ansi_escapes_blanked("x $'a\\'\n' >> f") == "x $'a\\_\n' >> f"
     assert guard.ansi_escapes_blanked("x 'a\\' \"b\\'\"") == "x 'a\\' \"b\\'\""
+
+
+@pytest.mark.parametrize("lines", [
+    ["f=out.txt", "eval 'f=/dev/stderr'", STDERR_BY_NAME],
+    ["f=out.txt", "eval f=/dev/stderr", STDERR_BY_NAME],
+    ["f=out.txt", "command eval 'f=/dev/stderr'", STDERR_BY_NAME],
+    ["f=out.txt", "fn() { builtin eval f=/dev/stderr; }; fn", STDERR_BY_NAME],
+    ["eval RUNNER_TEMP=/", STDERR_BELOW_RUNNER_TEMP],
+    ["f=out.txt", 'declare -g "f=/dev/stderr"', STDERR_BY_NAME],
+    ["f=out.txt", 'fn() { export -- f=/dev/stderr; }; fn', STDERR_BY_NAME],
+    ["f=out.txt", "trap 'f=/dev/stderr' DEBUG", STDERR_BY_NAME],
+    ["trap 'RUNNER_TEMP=/' DEBUG", STDERR_BELOW_RUNNER_TEMP],
+    ["trap 'unset RUNNER_TEMP' DEBUG", STDERR_BELOW_RUNNER_TEMP],
+    ["${x}unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["u=unset; $u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["$(echo unset) RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["`echo unset` RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["$'\\x75nset' RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["unse${x}t RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["shopt -s expand_aliases; alias u=unset", "u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+])
+def test_issue_520_r1_an_assignment_or_binder_the_guard_could_not_name_voids_the_target_trust(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_r1_a_quoted_declare_assignment_voids_the_constant_rule():
+    assert "x" in audit_lines(["x=lit", 'declare -g "x=$VALUE"', 'echo "k=$x" >> "$GITHUB_OUTPUT"'])
+
+
+@pytest.mark.parametrize("lines", [
+    ["trap 'rm -f \"$f\"' EXIT", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+    ["if [[ -z \"$a\" || \"$b\" == x ]]; then :; fi", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+    ["case \"$a\" in", "  x) : ;;", "esac", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+])
+def test_issue_520_r1_a_literal_trap_test_or_case_keeps_the_target_trust(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("extra", ['declare -g "install_dir=$1"\n', 'fn() { export -- install_dir="$1"; }; fn x\n'])
+def test_issue_520_r1_a_hidden_install_dir_binding_voids_the_setup_vale_pin(tmp_path, extra):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, extra + SETUP_VALE_PATH_LINE)
+    findings, _ = guard.audit(root)
+    assert (SETUP_VALE, "install_dir") in [(f["path"], f["message"].split("`")[1]) for f in findings]

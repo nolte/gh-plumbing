@@ -103,8 +103,11 @@ Predicate: EVERY line of a `run:` body that
     summary's variable (`f=$GITHUB_OUTPUT`) -- and never empties or rebinds
     otherwise in the spellings the guard reads (`unset`, `local x`,
     `declare -n`, `printf -v`, `read` -- quoted, escaped, subscripted, under
-    an attribute that changes the value or through `eval` too, and none
-    named at run time, #520; see "Not covered"), or the word starts with
+    an attribute that changes the value, a quoted binder assignment
+    (`declare -g "f=..."`), an assignment in the text of an `eval` or a
+    trap, and none named at run time, by a command word built at run time
+    (`$u`, `${x}unset`) or through an alias, #520; see "Not covered"), or
+    the word starts with
     `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`, `$GITHUB_ACTION_PATH/` or
     `$RUNNER_TOOL_CACHE/` -- one neither the body (`unset` and `local`
     included, in those spellings) nor the step's `env:` sets -- followed by
@@ -683,8 +686,9 @@ Not covered (each would need a parser this script doesn't have):
     repository content holding one), a name the guard reads as a plain file
     that is reassigned in a way it doesn't read as an assignment (`source`,
     `: "${f:=/dev/stderr}"`; `printf -v` and `-vf`, a quoted `read` target,
-    a nameref to it, `declare -n r=f` then `r=/dev/stderr`, and `eval` are
-    read since #520, see `Bindings`) or only
+    a nameref to it, `declare -n r=f` then `r=/dev/stderr`, a quoted
+    `declare -g "f=..."`, and the text of an `eval` or a trap are read
+    since #520, see `Bindings`) or only
     in a branch that doesn't run (`if false; then f=out; fi`), and an
     env-file or summary variable the body rebinds
     (`GITHUB_OUTPUT=/dev/stderr`);
@@ -1029,7 +1033,11 @@ finding, #520):
 
   * a binding whose target the guard can't name (`unset "$n"`, `local -n
     ref=$1`, `declare -n ref` without a target, `read "$name"`, `unset
-    x{1,2}`) and any `eval` of text with an expansion (`eval "$cmd"`): every
+    x{1,2}`), any `eval` or trap whose code expands outside single quotes
+    (`eval "$cmd"`, `trap "$cmd" EXIT`), any `alias` definition, and a
+    command word with an expansion or a backtick (`"$tool" --version`,
+    `$SUDO apt-get ...`; `[[ ... ]]`, `(( ... ))` operands and a case
+    pattern are no command words): every
     name and runner directory of the body is read as unreadable -- a word
     `unset`, `declare`, `read`, ... anywhere on a statement counts, its
     quotes and backslashes removed, also as another command's argument
@@ -1037,6 +1045,11 @@ finding, #520):
     target out of such a body;
   * an attribute on a declaration of a name (`local -i n`, `declare -a f`,
     `typeset -l f`), whatever it does to a path: the name is no file target;
+  * on a log or env-file line, a name a binder, `read`, `printf -v`, or an
+    `eval`'s or a trap's assignment sets besides its plain assignments
+    (`local x` with no value, `trap 'x=1' EXIT`, `export -- x=lit`): read as
+    an unknown assignment there, so it is no constant and stops the walk
+    back to a mask -- assign it on a line of its own;
   * an `alias` whose words name `mktemp` anywhere (`alias t='mktemp -d'`),
     `hash -p` of any name, an `eval` whose text names `mktemp`, and an
     assignment to `PATH` or `BASH_CMDS` in the body (a prefix `PATH=...
@@ -1372,8 +1385,10 @@ class Allowed:
     aside, and the entry covers a line only where that assignment is the
     body's one binding of the name, on a line above it -- no other
     assignment, `read`, `for`, `unset` or `declare` of it in any spelling the
-    guard reads (`Bindings`), no binding it can't name a target of (`unset
-    $n`), and the step's `env:` not setting it -- so a second origin (an
+    guard reads (`Bindings`: quoted, `declare -g "x=..."`, in an `eval`'s or
+    a trap's text too), no binding it can't name a target of (`unset $n`, a
+    command word built at run time, an alias), and the step's `env:` not
+    setting it -- so a second origin (an
     extra `install_dir="$1"`) is a finding, and the entry is stale when the
     assignment is gone or changed. Without it the entry binds the line, not
     the value's origin: what the line's value holds is the reason's, read by
@@ -4588,6 +4603,16 @@ class Checker:
         for j, unit in enumerate(self.units):
             for name, rhs in assignments(unit):
                 self.assigned.setdefault(name, []).append((j, None if j in unknown else rhs))
+            # What `Bindings` reads besides (#520): a binder's target, quoted
+            # or not read by `assignments` (`declare -g "x=$V"`), an `eval`'s
+            # or a trap's assignment, `read "x"`, `printf -v x` -- unknown.
+            if unit.lang == "sh" and not is_comment(unit.text):
+                extra = Bindings()
+                seen = frozenset(name for name, _ in assignments(unit))
+                for statement, _, _ in statements_of(code_of(unit.text)):
+                    extra.read_statement(statement, seen=seen)
+                for name in extra.assigned:
+                    self.assigned.setdefault(name, []).append((j, None))
         self.shell_shown = any(u.lang == "sh" and u.text.strip() == SHELL_SHOWN for u in self.units) \
             and not any(u.lang == "sh" and u.text.strip() != SHELL_SHOWN and not is_comment(u.text)
                         and rebinds(u.text, SHELL_SHOWN_REBIND) for u in self.units)
@@ -6042,7 +6067,7 @@ BOUND_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[.*\])?")
 # a brace expansion (`unset $n`, `unset "$1"`, `unset ${!p@}`, `unset x{1,2}`).
 RUNTIME_NAME = re.compile(r"[$`*?]|\{[^}]*(?:,|\.\.)")
 # Every word `Bindings.read_words` reads the words after.
-READ_WORDS = BINDERS | set(READERS) | {"printf", "alias", "hash", "function", "eval"}
+READ_WORDS = BINDERS | set(READERS) | {"printf", "alias", "hash", "function", "eval", "trap"}
 # How deep the text of an `eval` is read again as statements.
 EVAL_DEPTH = 3
 
@@ -6058,6 +6083,11 @@ def without_redirects(words: list[str]) -> list[str]:
         else:
             out.append(word)
     return out
+
+
+def runtime_code(words: list[str]) -> bool:
+    """The words an `eval` or a trap runs expand outside single quotes: the code is built at run time (#520)."""
+    return any(re.search(r"[$`]", Checker._outside_single_quotes(w)) for w in words)
 
 
 @dataclass
@@ -6078,7 +6108,7 @@ class Bindings:
     def bind(self, name: str, rhs: str | None = None) -> None:
         self.assigned.setdefault(name, []).append(rhs)
 
-    def read_words(self, words: list[str], depth: int = 0) -> None:
+    def read_words(self, words: list[str], depth: int = 0, raw: list[str] | None = None) -> None:
         """The binders, `printf -v`, `alias`, `hash -p`, `function` and `eval` among a statement's words.
 
         Read wherever such a word stands on the statement, failing closed
@@ -6134,15 +6164,33 @@ class Bindings:
                     self.bind(bound.group(1))
                 elif RUNTIME_NAME.search(target):
                     self.unknown = True
+            elif word == "alias" and any("=" in w for w in args):
+                # Any alias definition (#520): `alias u=unset`, then `u
+                # RUNNER_TEMP`, runs a binder the guard can't see by name.
+                self.unknown = self.mktemp = True
             elif word == "alias" and any("mktemp" in w or RUNTIME_NAME.search(w.partition("=")[0]) for w in args):
                 self.mktemp = True  # `alias -- mktemp=...`, `alias x=y mktemp=...`
             elif word == "hash" and any(w.startswith("-") and "p" in w for w in args):
                 self.mktemp = True  # `hash -p /bin/echo mktemp`: any name may run another program
             elif word == "function" and args and args[0].startswith("mktemp"):
                 self.mktemp = True
+            elif word == "trap" and (code := [w for w in args if w not in ("--", "-p", "-l")][:1]) \
+                    and code[0] not in ("", "-"):
+                # A trap's command is code, run later (#520): read as eval's,
+                # built at run time where its word expands outside single
+                # quotes (`trap "$cmd" EXIT`; `trap 'rm -f "$f"' EXIT` is not).
+                text = code[0]
+                at = i + 1 + args.index(code[0])
+                if runtime_code(raw[at:at + 1] if raw is not None else [text]):
+                    self.unknown = self.mktemp = True
+                if "mktemp" in text:
+                    self.mktemp = True
+                if depth < EVAL_DEPTH:
+                    for statement, _, _ in statements_of(text):
+                        self.read_statement(statement, depth + 1)
             elif word == "eval":
                 text = " ".join(args)
-                if re.search(r"[$`]", text):
+                if runtime_code(raw[i + 1:] if raw is not None else args):
                     self.unknown = self.mktemp = True
                 if "mktemp" in text:
                     self.mktemp = True
@@ -6151,10 +6199,60 @@ class Bindings:
                         self.read_statement(statement, depth + 1)
                 break  # the rest of the statement is eval's text, read above
 
-    def read_statement(self, statement: str, depth: int = 0) -> None:
+    def read_statement(self, statement: str, depth: int = 0, seen: frozenset[str] = frozenset()) -> None:
+        """A statement's bindings; `seen`: the names `assignments` reads on its line (#520).
+
+        Inside the text of an `eval` or a trap (`depth` > 0) every assignment
+        word binds its name, read as unknown (`eval 'f=/dev/stderr'`). A
+        binder's target with a value binds its name as unknown where
+        `assignments` doesn't read it: a name quoted or escaped (`declare -g
+        "f=/dev/stderr"`), or one it misses (`export -- f=...`, a binder
+        after another command on the line). A command word the guard can't
+        read literally -- with an expansion or a backtick (`$u RUNNER_TEMP`,
+        `${x}unset`, `$(echo unset)`), or ANSI-C quoted (`$'\\x75nset'`) --
+        may be any binder: no name is trusted.
+        """
         words = shell_words(statement)
-        self.read_words([w.strip("\"'") for w in words], depth)
-        self.read_words([dequoted(w) for w in words], depth)
+        self.read_words([w.strip("\"'") for w in words], depth, words)
+        self.read_words([dequoted(w) for w in words], depth, words)
+        if depth:
+            for name, _ in assignments(Logical(0, statement.strip(), "sh")):
+                self.bind(name)
+            self.read_command_words(statement)
+        plain = [dequoted(w) for w in words]
+        for i, word in enumerate(plain):
+            if word not in BINDERS:
+                continue
+            for raw, target in zip(words[i + 1:], plain[i + 1:]):
+                name, eq, _ = target.partition("=")
+                bound = BOUND_NAME.fullmatch(name.removesuffix("+"))
+                if eq and bound is not None and (re.search(r"""["'\\]""", raw.partition("=")[0])
+                                                 or bound.group(1) not in seen):
+                    self.bind(bound.group(1))
+
+    def read_command_words(self, text: str) -> None:
+        """A shell line's command words the guard can't read literally void every name's trust (#520).
+
+        A word with an expansion or a backtick, or ANSI-C quoted, where a
+        statement's command stands (`$u RUNNER_TEMP`, `${x}unset`, `$(echo
+        unset) f`, `$'\\x75nset'`) may run any binder. Read on the line's
+        code with `[[ ... ]]` and `(( ... ))` blanked, whose operands are no
+        commands, and from after a case pattern's `)` where the line holds
+        one before any `(`.
+        """
+        bare = unquoted(text, "x")
+        for m in re.finditer(r"\[\[.*?\]\]|\(\(.*?\)\)", bare):
+            text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
+        pattern = re.match(r"[^()]*\)", unquoted(text, "x"))
+        if pattern is not None:
+            text = " " * pattern.end() + text[pattern.end():]
+        for statement, _, _ in statements_of(text):
+            words = without_redirects(shell_words(statement))
+            command = next((w for w in words
+                            if w not in KEYWORDS and w not in ("!", "time", "command", "builtin", "exec", "{", "}")
+                            and not re.match(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=", w)), None)
+            if command is not None and re.search(r"[$`]", command):
+                self.unknown = self.mktemp = True
 
 
 def bindings(units: list[Logical]) -> Bindings:
@@ -6166,8 +6264,10 @@ def bindings(units: list[Logical]) -> Bindings:
             found.bind(name, None if j in unknown else rhs)
         if unit.lang != "sh" or is_comment(unit.text):
             continue
+        seen = frozenset(name for name, _ in assignments(unit))
         for statement, _, _ in statements_of(code_of(unit.text)):
-            found.read_statement(statement)
+            found.read_statement(statement, seen=seen)
+        found.read_command_words(code_of(unit.text))
         # A function or alias named `mktemp` in the body voids its trust (#517),
         # its quotes and backslashes removed too (#520).
         found.mktemp = found.mktemp or any(re.search(
