@@ -187,8 +187,14 @@ Operator decisions 2026-12-05: Q1 → Option A, only the two form-7 setup-vale `
 |---|---|---|---|---|
 | P1 cause wider than M4: process-substitution bodies read once per backtick reading; heredoc lines too | specialist result | fixed directly (85d4cc8) | `<(`×14: 3.8 s on 3db5245 | none |
 | P2 cause wider than M6: per-closer group predicates and `redirected_groups` walk-back also quadratic | specialist result | fixed directly (d6a3a3a) | without them t(2N)/t(N) ≈ 2.8 | none |
+| P3: `1>>` already refused on 3db5245 (second `>`) | specialist result | plan corrected; test pins it | `1>>` into summary | none |
+| P5: separate-only reading would drop 651 prior refusals (HC2) | specialist result | fixed directly (e499aa2): bodies whose join rules differ are read both ways, findings united | `echo "x $(shown "$V")" \\` + `>> "$GITHUB_STEP_SUMMARY"` | none |
+| P5: trailing space on a continuation line swallowed by `strip()` | specialist result | fixed directly (e499aa2, amended before push) | `echo a \` / `"$V" \ ` / `> f` | none |
+| P6: blanking the rest of line after `#` dropped summary writes in 190 bodies (HC2) | specialist result | fixed directly (80af0aa): depth reports open, text unchanged | generated variants | none |
+| 2000-line continuation chain takes ~37 s, same on 3db5245 | specialist result | pre-existing, out of scope; recorded | 2000 `\` lines | not filed (operator decision at close) |
 
 ## Dispatch log
 
 <!-- appended during operation 5 -->
 2026-12-05 P1+P2 dispatched to nolte-engineering:fullstack-developer — 85d4cc8 (P1: per-call memo keyed on trust; also `<(`/`>(` and heredocs were exponential) and d6a3a3a (P2: `ClosedGroups`; also `redirected_groups` and per-closer predicates were quadratic). Orchestrator check: 3247 passed, self-audit rc=0, INTERPRETER diff 0, `$(`×24 0.02 s, form 8 N=1200 1.85 s.
+2026-12-06 P3–P6 dispatched to nolte-engineering:fullstack-developer — e4d98ec (P3 form 4), bf178e0 (P4 form 3), e499aa2 (P5 form 2c), 80af0aa (P6 form 1). Specialist differential vs 3db5245: 97,089 bodies, 0 newly accepted, 0 with fewer findings, 6,397 newly refused. Orchestrator check: 3315 passed, self-audit rc=0 (2.1 s), INTERPRETER diff 0, forms 1/2c/3/4 accepted on 3db5245 and refused on head.
