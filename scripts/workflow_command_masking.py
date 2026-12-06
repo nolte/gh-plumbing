@@ -3657,8 +3657,15 @@ class Continued:
         return (self.text,) if blanked == self.text else (self.text, blanked)
 
     def prints(self, first: str) -> list[re.Match | PrintWord]:
-        """Every print of the joined statement, and of its first line `first` as read alone (`shell_prints`)."""
-        found = {m.start(1): m for m in shell_prints(self.text)}
+        """Every print of the joined statement, either reading (`readings`), and of its first line `first` as read alone (`shell_prints`).
+
+        The readings have the same length, so a print's offsets hold in
+        `text` too.
+        """
+        found: dict[int, re.Match | PrintWord] = {}
+        for text in self.readings:
+            for m in shell_prints(text):
+                found.setdefault(m.start(1), m)
         for m in shell_prints(first):
             found.setdefault(m.start(1), m)
         return [found[i] for i in sorted(found)]
@@ -3714,9 +3721,9 @@ def quote_continuations(units: list[Logical]) -> dict[int, Continued]:
             heredoc = heredoc or HEREDOC.search(units[j].text) is not None
             contexts = open_contexts(units[j].text, contexts)
             j += 1
-        text = "\n".join(texts)
-        if shell_prints(unit.text) or shell_prints(text):
-            out[k] = Continued(text, tuple(lines), not contexts and not heredoc)
+        continued = Continued("\n".join(texts), tuple(lines), not contexts and not heredoc)
+        if continued.prints(unit.text):
+            out[k] = continued
         k = max(j, k + 1)
     return out
 
@@ -3840,7 +3847,7 @@ def sink_units(units: list[Logical]) -> set[int]:
         # that writes an env file there is read as an env-file line, wherever
         # the line stands; the lines it goes on over are read whole as its
         # printed text -- those of a quote, not of a substitution's command.
-        if any(ENV_FILE.search(t) for t in continued.readings) or (k not in redirected and shell_prints(continued.text)):
+        if any(ENV_FILE.search(t) for t in continued.readings) or (k not in redirected and continued.prints(units[k].text)):
             sinks.add(k)
         if k in sinks:
             sinks.update(j for j, _ in continued.lines if continued.printed(j, units[j].text) is not None)

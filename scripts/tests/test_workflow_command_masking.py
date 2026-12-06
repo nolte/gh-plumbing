@@ -5090,6 +5090,24 @@ def test_issue_520_an_escaped_quote_in_an_ansi_c_string_over_lines_keeps_the_joi
     assert name in audit_lines(lines)
 
 
+@pytest.mark.parametrize("lines, name", [
+    ([": $'a\\'", "'; echo \"$VALUE\" >&2"], "VALUE"),
+    ([": $'a\\'", "'; printf '%s\\n' \"$VALUE\" > f $'a\\'", "' >> \"$GITHUB_ENV\""], "<env line start>"),
+    ([": $'a\\'", "'; echo x\"$V\" > f $'a\\'", "' >> \"$GITHUB_ENV\""], "V"),
+    ([HELPER, *guard.SHELL_MD, ": $'a\\'", "'; printf '%s\\n' \"$(shown \"$VALUE\")\" > f $'a\\'",
+      "' 1>> \"$GITHUB_STEP_SUMMARY\""], "VALUE"),
+])
+def test_issue_520_a_print_after_an_escaped_quote_in_an_ansi_c_string_is_read(lines, name):
+    # `: $'a\'`, then `'; echo "$V" >&2`: the print stands after the
+    # `$'...'` string closes, though the joined text read `'a\'` as closed
+    # and the print as quoted text.
+    assert name in audit_lines(lines)
+
+
+def test_issue_520_a_print_free_ansi_c_string_over_lines_reads_its_prints_only():
+    assert audit_lines([": $'a\\'", "'; echo x >&2"]) == []
+
+
 def test_issue_520_ansi_escapes_blanked_keeps_the_length_and_other_quotes():
     assert guard.ansi_escapes_blanked("x $'a\\'\n' >> f") == "x $'a\\_\n' >> f"
     assert guard.ansi_escapes_blanked("x 'a\\' \"b\\'\"") == "x 'a\\' \"b\\'\""
