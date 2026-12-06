@@ -1019,7 +1019,8 @@ Refused although harmless (the line-joining reading errs towards a finding,
     write -- end the line without the backslashes, or join it with an odd
     run;
   * an assignment whose right-hand side leaves a quote, a `${`, a `$(`, a
-    backtick or a `$'...'` open over a continuation line that holds an
+    backtick, a `$'...'` or an array literal's `(` open over a continuation
+    line that holds an
     expansion, or whose close isn't found (`open_assignments`): bash reads
     the value on to the close (`x="`, then `$V`, then `"` holds the value),
     so every assignment of that line is read as unknown -- neither a
@@ -3693,17 +3694,21 @@ def open_assignments(units: list[Logical]) -> set[int]:
     the close holds an expansion, read in the context it starts in, or
     where the close isn't found (within JOINED_LINES of the shell's own
     lines), failing closed. A string over lines without one (`msg="a`, then
-    `b"`; `x='$a`, then `b'`) keeps its reading.
+    `b"`; `x='$a`, then `b'`) keeps its reading. So does an array literal
+    over lines (`x=(`, then `"$V"`, then `)`), read to the `)` that closes it.
     """
     out: set[int] = set()
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text) or not assignments(unit):
             continue
         contexts = open_contexts(unit.text)
-        if not contexts:
+        # An array literal left open (`x=(`, #520): read on to its `)`.
+        bare = unquoted(unit.text)
+        depth = bare.count("(") - bare.count(")") if re.search(r"[A-Za-z_][A-Za-z0-9_]*\+?=\(", bare) else 0
+        if not contexts and depth <= 0:
             continue
         j, expands = k + 1, False
-        while contexts and j < len(units) and j - k <= JOINED_LINES and units[j].lang == "sh":
+        while (contexts or depth > 0) and j < len(units) and j - k <= JOINED_LINES and units[j].lang == "sh":
             opened = "".join(CONTEXT_OPENER[c] for c in contexts)
             visible = Checker._outside_single_quotes(opened + units[j].text)
             if any(c in ("'", "$'") for c in contexts[-1:]):
@@ -3714,9 +3719,12 @@ def open_assignments(units: list[Logical]) -> set[int]:
             if EXPANSION.search(visible):
                 expands = True
                 break
+            if not contexts:
+                line = unquoted(units[j].text)
+                depth += line.count("(") - line.count(")")
             contexts = open_contexts(units[j].text, contexts)
             j += 1
-        if expands or contexts:
+        if expands or contexts or depth > 0:
             out.add(k)
     return out
 

@@ -5136,3 +5136,9 @@ def test_issue_520_r1_a_hidden_install_dir_binding_voids_the_setup_vale_pin(tmp_
     root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, extra + SETUP_VALE_PATH_LINE)
     findings, _ = guard.audit(root)
     assert (SETUP_VALE, "install_dir") in [(f["path"], f["message"].split("`")[1]) for f in findings]
+
+
+@pytest.mark.parametrize("use", ['echo "k=$x" >> "$GITHUB_ENV"', 'echo "a $x"'])
+def test_issue_520_r1_an_array_literal_over_lines_holding_a_value_is_no_constant(use):
+    assert "x" in audit_lines(["x=(", '"$VALUE"', ")", use])
+    assert "x" not in audit_lines(["x=(", "a b", ")", use])
