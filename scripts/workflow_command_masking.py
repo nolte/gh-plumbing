@@ -427,7 +427,9 @@ taking the statements that write the summary, and a heredoc whose opener's
 line writes the summary anywhere as a summary heredoc, whatever else it
 writes (`echo "x $(shown "$v")" >> "$GITHUB_STEP_SUMMARY"; echo a >>
 "$GITHUB_OUTPUT"`, `for ...; do echo "$v" 2>> "$GITHUB_OUTPUT"; done >>
-...`, #513); a line of a heredoc written there by a bare `cat` -- read as
+...`, #513); the code of an `eval` or a trap that names the summary, read
+as a line of its own (`eval 'exec 1>> "$GITHUB_STEP_SUMMARY"'`, `trap 'echo
+"$v" >> ...' EXIT`, #520, see the summary's harmless refusals below); a line of a heredoc written there by a bare `cat` -- read as
 printed text whatever its shape (`v=$v`, `do $v`, `x ${v}`, #513) --, or a
 Python or Node heredoc whose
 stdout goes there (their stderr prints are read as log lines, though `2>&1`
@@ -1154,7 +1156,17 @@ Refused although harmless (the summary rule errs towards a finding):
     pattern's (`echo "x $(shown "$V")"; case $x in a) echo b >> ...;;
     esac`) -- reads every statement back to the line's start as a summary
     write -- put the subshell on lines of its own (`(`, ..., `) >> ...`), or
-    print outside it.
+    print outside it;
+  * a line that runs an `eval` or a trap, or a command word built at run
+    time (`$e '...'`), and names `GITHUB_STEP_SUMMARY` (#520): the code of
+    every `eval` and trap that names it is read as a summary line of its own
+    (`eval 'exec 1>> "$GITHUB_STEP_SUMMARY"'` is `<command output>`, as the
+    `exec` on a line of its own, `trap 'echo "$V" >> ...' EXIT` names `V`),
+    and one the guard reads no summary write in, or a statement that names
+    the file but writes it by no redirect the guard reads and runs an
+    `eval` or a trap whose code it doesn't find to name it, or a command
+    word built at run time (`$e '...'`), is refused as `<command output>`
+    -- write the summary outside `eval` and trap code.
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -5428,7 +5440,8 @@ class Checker:
                 continue
             if unit.lang == "sh" and (k in grouped or writes_summary(unit.text) or summary_substitutions(unit.text)
                                       or (k in self.continued
-                                          and any(writes_summary(t) for t in self.continued[k].readings))):
+                                          and any(writes_summary(t) for t in self.continued[k].readings))
+                                      or self.code_summary(k)):
                 out.append(k)
             elif unit.lang in ("sh-heredoc", "py", "js") and (unit.dest == "summary" or unit.summary):
                 out.append(k)
@@ -5458,6 +5471,7 @@ class Checker:
         names = [name for body in summary_substitutions(unit.text) for name in self.summary_text(body, k, False)]
         _, _, grouped, _ = redirected_groups(self.units)
         names += self.summary_text(unit.text, k, k in grouped)
+        names += self.code_summary(k)
         continued = self.continued.get(k)
         for text in continued.readings if continued is not None else ():
             # A print whose statement writes the summary on a line its open
@@ -5465,6 +5479,44 @@ class Checker:
             # with a `$'...'` string's escaped quotes blanked.
             if writes_summary(text):
                 names += self.summary_text(text, k, k in grouped)
+        return names
+
+    def code_summary(self, k: int) -> list[str]:
+        """Unclean names of the summary writes in the code of an `eval` or a trap on shell line k (#520).
+
+        Read statement by statement, on the line and in its substitutions.
+        The code of an `eval` or a trap that names `GITHUB_STEP_SUMMARY` is
+        read as a line of its own (`eval 'exec 1>> "$GITHUB_STEP_SUMMARY"'`
+        is `<command output>`, `trap 'echo "$V" >> "$GITHUB_STEP_SUMMARY"'
+        EXIT` names `V`), and one the guard reads no summary write in
+        (`exec {fd}>>`, an `eval` in it, ...) is refused as `<command
+        output>`; so is a statement that names the file, writes it by no
+        redirect the guard reads, and runs an `eval` or a trap whose code
+        the guard doesn't find to name it, or a command word built at run
+        time (`$e '...'`, `$e "eval '...'"`, `$(echo eval) '...'`), failing
+        closed -- but for the rest of a quote opened on a line before, which
+        names the file outside quotes and leaves one open (`" >>
+        "$GITHUB_STEP_SUMMARY"`): the reading of #520 joins it on.
+        """
+        unit = self.units[k]
+        if unit.lang != "sh" or is_comment(unit.text) or "GITHUB_STEP_SUMMARY" not in dequoted(unit.text):
+            return []
+        names: list[str] = []
+        for piece in [unit.text, *substitution_bodies(unit.text)]:
+            for statement, bare, _ in statements_of(code_of(piece)):
+                if "GITHUB_STEP_SUMMARY" not in dequoted(statement):
+                    continue
+                codes = [code for code in statement_codes(statement) if "GITHUB_STEP_SUMMARY" in dequoted(code)]
+                for code in codes:
+                    names += self.summary_text(code, k, False) if writes_summary(code) else [OUTPUT_NAME]
+                if codes or writes_summary(statement) \
+                        or ("GITHUB_STEP_SUMMARY" in bare and open_contexts(statement)):
+                    continue  # read by the summary rule; a quote's rest (`" >> "$GITHUB_STEP_SUMMARY"`): joined on
+                words = {dequoted(w).rsplit("/", 1)[-1] for w in shell_words(statement)}
+                runtime = Bindings()
+                runtime.read_command_words(statement)  # `$e '...'`: any command, `eval` too
+                if words & set(CODE_WORDS) or runtime.unknown:
+                    names.append(OUTPUT_NAME)
         return names
 
     def summary_text(self, text: str, k: int, in_group: bool) -> list[str]:
@@ -6333,6 +6385,69 @@ def runs_eval(unit: Logical) -> bool:
             if dequoted(piece[w.start():w.end()]).rsplit("/", 1)[-1] in EVAL_WORDS:
                 return True
     return False
+
+
+def word_value(word: str) -> str:
+    """A shell word as the command it is passed to gets it: quotes removed, a backslash's escape resolved (#520).
+
+    In double quotes only `\\`, `"`, `$` and a backtick are escaped; a
+    `$'...'` string keeps its escapes as written.
+    """
+    out, i = [], 0
+    while i < len(word):
+        c = word[i]
+        if c == "'" or word.startswith("$'", i):
+            start = i + (2 if c == "$" else 1)
+            end = word.find("'", start)
+            while c == "$" and end > 0 and (end - start - len(word[start:end].rstrip("\\"))) % 2:
+                end = word.find("'", end + 1)  # `$'a\'b'`: an escaped quote
+            end = len(word) if end < 0 else end
+            out.append(word[start:end])
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while i < len(word) and word[i] != '"':
+                if word[i] == "\\" and word[i + 1:i + 2] in ('"', "\\", "$", "`"):
+                    i += 1
+                out.append(word[i:i + 1])
+                i += 1
+            i += 1
+        elif c == "\\":
+            out.append(word[i + 1:i + 2])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+# The commands whose arguments are code the shell runs: an `eval` now, a trap later.
+CODE_WORDS = ("eval", "trap")
+
+
+def statement_codes(statement: str) -> list[str]:
+    """The code an `eval` or a trap in a shell statement runs, as the command gets it (#520).
+
+    The command word read with its quotes and backslashes removed and its
+    path cut off, wherever it stands on the statement (`command eval`,
+    `builtin trap`), failing closed. An `eval`'s words after a `--` joined
+    by blanks; a trap's first word that is no option.
+    """
+    codes = []
+    words = shell_words(statement)
+    for i, word in enumerate(words):
+        command = dequoted(word).rsplit("/", 1)[-1]
+        if command not in CODE_WORDS:
+            continue
+        args = without_redirects(words[i + 1:])
+        if command == "eval":
+            args = args[1:] if args[:1] == ["--"] else args
+            codes.append(" ".join(word_value(w) for w in args))
+            break  # the rest of the statement is eval's text
+        code = [w for w in args if w not in ("--", "-p", "-l")][:1]
+        if code:
+            codes.append(word_value(code[0]))
+    return codes
 
 
 def env_line_leads(checker: "Checker", k: int, envfile: set[int]) -> bool:

@@ -5438,3 +5438,51 @@ def test_issue_520_r3_a_heredoc_opener_in_text_is_a_stray_one(line):
 def test_issue_520_r3_a_closed_arithmetic_before_a_heredoc_opener_keeps_it():
     assert not guard.stray_heredoc_opener("(( n++ )); cat <<EOF")
 
+
+# --- #520 R3: an `exec` redirect or a summary write in an eval's or trap's code ---
+
+
+SUMMARY_EXEC = 'exec 1>> "$GITHUB_STEP_SUMMARY"'
+MASKED_LOG_PRINT = 'echo "x $(shown "$VALUE")"'
+
+
+@pytest.mark.parametrize("lines", [
+    [f"eval '{SUMMARY_EXEC}'"],
+    [f"eval -- '{SUMMARY_EXEC}'"],
+    [f"eval 'true; {SUMMARY_EXEC}'"],
+    ['eval "exec 1>> \\"\\$GITHUB_STEP_SUMMARY\\""'],
+    [f"eval \"eval '{SUMMARY_EXEC}'\""],
+    [f"trap '{SUMMARY_EXEC}' DEBUG", ":"],
+    [f"trap -- '{SUMMARY_EXEC}' DEBUG", ":"],
+    ["eval ': \"", f"\"; {SUMMARY_EXEC}'"],
+    [f"e=eval; $e '{SUMMARY_EXEC}'"],
+    [f"$(echo eval) '{SUMMARY_EXEC}'"],
+    [f"e=eval; $e \"eval '{SUMMARY_EXEC}'\""],
+    ["eval 'exec 3>> \"$GITHUB_STEP_SUMMARY\"'"],
+])
+def test_issue_520_r3_an_exec_redirect_to_the_summary_in_eval_or_trap_code_is_refused(lines):
+    assert guard.OUTPUT_NAME in audit_lines([HELPER, *lines, MASKED_LOG_PRINT])
+
+
+def test_issue_520_r3_a_summary_write_in_trap_code_is_read():
+    assert "VALUE" in audit_lines(["trap 'echo \"$VALUE\" >> \"$GITHUB_STEP_SUMMARY\"' EXIT"])
+
+
+@pytest.mark.parametrize("line", [
+    "trap 'echo done >> \"$GITHUB_STEP_SUMMARY\"' EXIT",
+    "eval 'echo done >> \"$GITHUB_STEP_SUMMARY\"'",
+    "trap 'rm -f x' EXIT",
+])
+def test_issue_520_r3_a_literal_summary_write_in_eval_or_trap_code_passes(line):
+    assert audit_lines([line]) == []
+
+
+@pytest.mark.parametrize("word, code", [
+    ("'exec 1>> \"$GITHUB_STEP_SUMMARY\"'", 'exec 1>> "$GITHUB_STEP_SUMMARY"'),
+    ('"a \\"b\\" \\$c \\\\ \\d"', 'a "b" $c \\ \\d'),
+    ("$'a\\'b'", "a\\'b"),
+    ("x\\ y", "x y"),
+])
+def test_issue_520_r3_word_value_removes_quotes_as_bash_does(word, code):
+    assert guard.word_value(word) == code
+
