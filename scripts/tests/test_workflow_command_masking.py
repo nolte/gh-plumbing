@@ -4895,3 +4895,51 @@ def test_issue_520_open_contexts_reads_what_a_line_leaves_open():
     assert guard.open_contexts('echo ${#x} # "') == ()
     assert guard.open_contexts('" > f', ('"',)) == ()
     assert guard.open_contexts('b" x "', ('"',)) == ('"',)
+
+
+STDERR_BELOW_RUNNER_TEMP = 'echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"'
+STDERR_BY_NAME = 'echo "$VALUE" > "$f"'
+STDERR_BY_MKTEMP = 'echo "$VALUE" > "$tmp"'
+
+
+@pytest.mark.parametrize("lines", [
+    ["\\unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ['un""set RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    ['unset "RUNNER_TEMP[0]"', STDERR_BELOW_RUNNER_TEMP],
+    ["n=RUNNER_TEMP; unset $n", STDERR_BELOW_RUNNER_TEMP],
+    ['fn() { unset "$1"; }; fn RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    ['eval "unset RUNNER_TEMP"', STDERR_BELOW_RUNNER_TEMP],
+    ["declare -l f=/DEV/STDERR", STDERR_BY_NAME],
+    ["typeset -l f=/Dev/Stderr", STDERR_BY_NAME],
+    ["declare -n r=f", "f=out", "r=/dev/stderr", STDERR_BY_NAME],
+    ["shopt -s expand_aliases", "alias -- mktemp='echo /dev/stderr'", "tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["shopt -s expand_aliases", "alias x=y mktemp='echo /dev/stderr'", "tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["hash -p /bin/echo mktemp", "tmp=$(mktemp /dev/stderr)", STDERR_BY_MKTEMP],
+    ["eval 'mktemp() { echo /dev/stderr; }'", "tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["BASH_CMDS[mktemp]=/bin/echo", "tmp=$(mktemp /dev/stderr)", STDERR_BY_MKTEMP],
+])
+def test_issue_520_an_obfuscated_unset_attribute_or_alias_voids_the_target_trust(lines):
+    # Each spelling empties a runner directory, changes a trusted name's
+    # value or rebinds mktemp, so the target is /dev/stderr and the value
+    # reaches the log; the guard read only the plain spellings.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    [STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+    ["f=out", STDERR_BY_NAME],
+    ["tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["unset x 2> /dev/null", "declare -A m=( [a]=1 )", "local -r y", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+])
+def test_issue_520_plain_bindings_keep_the_target_trust(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_bindings_read_obfuscated_and_runtime_targets():
+    found = guard.bindings(guard.logical_lines(['un""set A', 'unset "B[1]"', "declare -n r=C", "declare -l D=x"]))
+    assert {"A", "B", "r", "C", "D"} <= found.assigned.keys()
+    assert not found.unknown and not found.mktemp
+    assert guard.bindings(guard.logical_lines(["unset $n"])).unknown
+    assert guard.bindings(guard.logical_lines(['eval "$cmd"'])).unknown
+    assert guard.bindings(guard.logical_lines(["unset x{1,2}"])).unknown
+    assert guard.bindings(guard.logical_lines(["PATH=/opt/bin:$PATH"])).mktemp

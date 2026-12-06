@@ -102,7 +102,9 @@ Predicate: EVERY line of a `run:` body that
     "Not covered") or a literal plain path -- not an env file's or the
     summary's variable (`f=$GITHUB_OUTPUT`) -- and never empties or rebinds
     otherwise in the spellings the guard reads (`unset`, `local x`,
-    `declare -n`, `printf -v`; see "Not covered"), or the word starts with
+    `declare -n`, `printf -v`, `read` -- quoted, escaped, subscripted, under
+    an attribute that changes the value or through `eval` too, and none
+    named at run time, #520; see "Not covered"), or the word starts with
     `$RUNNER_TEMP/`, `$GITHUB_WORKSPACE/`, `$GITHUB_ACTION_PATH/` or
     `$RUNNER_TOOL_CACHE/` -- one neither the body (`unset` and `local`
     included, in those spellings) nor the step's `env:` sets -- followed by
@@ -679,23 +681,22 @@ Not covered (each would need a parser this script doesn't have):
     `pushd` into `/dev`, `/dev/fd` or `/` (`cd /dev; echo "$V" > stderr`), a
     literal path that a symlink makes one (`ln -s /dev/stderr f`, or
     repository content holding one), a name the guard reads as a plain file
-    that is reassigned in a way it doesn't read as an assignment (`printf
-    -vf /dev/stderr`, `-v` glued to the name -- `printf -v f` is read --,
-    `eval`, `source`, a nameref from another name, `declare -n r=f` then
-    `r=/dev/stderr`, `: "${f:=/dev/stderr}"`) or only in a branch that
-    doesn't run (`if false; then f=out; fi`), and an env-file or summary
-    variable the body rebinds (`GITHUB_OUTPUT=/dev/stderr`);
-  * a trusted name, runner directory or `mktemp` emptied or rebound in a
-    spelling the guard doesn't read (#517), each followed by `echo "$V" >
-    "$RUNNER_TEMP/dev/stderr"` (or `> "$f"`, `> "$tmp"`) and printing the
-    value to the log: `\\unset RUNNER_TEMP`, `un""set RUNNER_TEMP`, `unset
-    "RUNNER_TEMP[0]"`, `n=RUNNER_TEMP; unset $n`, `fn() { unset "$1"; }; fn
-    RUNNER_TEMP`; an attribute that changes the value (`declare -l
-    f=/DEV/STDERR`); an alias of `mktemp` in another spelling (`shopt -s
-    expand_aliases`, then `alias -- mktemp='echo /dev/stderr'` or `alias x=y
-    mktemp=...`), `hash -p /bin/echo mktemp` (then `tmp=$(mktemp
-    /dev/stderr)`) and a definition through `eval` (`eval 'mktemp() { ...
-    }'`);
+    that is reassigned in a way it doesn't read as an assignment (`source`,
+    `: "${f:=/dev/stderr}"`; `printf -v` and `-vf`, a quoted `read` target,
+    a nameref to it, `declare -n r=f` then `r=/dev/stderr`, and `eval` are
+    read since #520, see `Bindings`) or only
+    in a branch that doesn't run (`if false; then f=out; fi`), and an
+    env-file or summary variable the body rebinds
+    (`GITHUB_OUTPUT=/dev/stderr`);
+  * a trusted name, runner directory or `mktemp` emptied or rebound by
+    code the body doesn't hold (#517, #520): a script `source`d from a file
+    or named by `BASH_ENV` in the step's `env:`, a function or alias that a
+    `source`d file defines, and a program named `mktemp` put on the search
+    path other than by an assignment to `PATH` in the body or the step's
+    `env:` (a symlink into a directory already on it) -- the words the body
+    itself holds are read with their quotes and backslashes removed, and a
+    target or definition built at run time voids the trust (`Bindings`,
+    #520);
   * a stream written by a command rather than a redirect (#517): `tee
     /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
     /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
@@ -1009,6 +1010,25 @@ Refused although harmless (the line-joining reading errs towards a finding,
     write -- end the line without the backslashes, or join it with an odd
     run.
 
+Refused although harmless (the redirect target trust errs towards a
+finding, #520):
+
+  * a binding whose target the guard can't name (`unset "$n"`, `local -n
+    ref=$1`, `declare -n ref` without a target, `read "$name"`, `unset
+    x{1,2}`) and any `eval` of text with an expansion (`eval "$cmd"`): every
+    name and runner directory of the body is read as unreadable -- a word
+    `unset`, `declare`, `read`, ... anywhere on a statement counts, its
+    quotes and backslashes removed, also as another command's argument
+    (`echo unset "$x"`) -- name the target literally, or keep the redirect
+    target out of such a body;
+  * an attribute on a declaration of a name (`local -i n`, `declare -a f`,
+    `typeset -l f`), whatever it does to a path: the name is no file target;
+  * an `alias` whose words name `mktemp` anywhere (`alias t='mktemp -d'`),
+    `hash -p` of any name, an `eval` whose text names `mktemp`, and an
+    assignment to `PATH` or `BASH_CMDS` in the body (a prefix `PATH=...
+    cmd` too) or `PATH` in the step's `env:`: no `$(mktemp)` name of the
+    body is a file target -- assign it a literal path instead.
+
 Refused although harmless (the summary rule errs towards a finding):
 
   * a heredoc in an inner group with a target of its own, inside a group
@@ -1068,7 +1088,7 @@ import unicodedata
 from bisect import bisect_right
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import accumulate
 from pathlib import Path
 
@@ -5806,6 +5826,157 @@ def env_line_leads(checker: "Checker", k: int, envfile: set[int]) -> bool:
 MKTEMP = re.compile(r"""^("?)\$\(\s*mktemp\b[^()`;|&<>]*\)\1$""")
 
 
+# The words that set or empty the variables they name (#517): a target
+# without a value, a nameref's (`declare -n x=y`, and the variable it names,
+# #520) and one under an attribute that changes what an assignment stores.
+BINDERS = frozenset({"unset", "local", "declare", "typeset", "export", "readonly"})
+# Such attributes (#520): case (`-l`, `-u`, `-c`), a nameref (`-n`), integer
+# (`-i`) and arrays (`-a`, `-A`) -- `declare -l f=/DEV/STDERR` is
+# `/dev/stderr`.
+VALUE_ATTRIBUTES = frozenset("lucniaA")
+# A target name, subscripted or not (`RUNNER_TEMP[0]` is `RUNNER_TEMP`); the
+# base name is group 1.
+BOUND_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[.*\])?")
+# What the guard can't name a target by: an expansion, a backtick, a glob or
+# a brace expansion (`unset $n`, `unset "$1"`, `unset ${!p@}`, `unset x{1,2}`).
+RUNTIME_NAME = re.compile(r"[$`*?]|\{[^}]*(?:,|\.\.)")
+# Every word `Bindings.read_words` reads the words after.
+READ_WORDS = BINDERS | set(READERS) | {"printf", "alias", "hash", "function", "eval"}
+# How deep the text of an `eval` is read again as statements.
+EVAL_DEPTH = 3
+
+
+def without_redirects(words: list[str]) -> list[str]:
+    """A statement's words without its redirects and their targets (`2> /dev/null`, `<"$f"`, `<<< "$v"`)."""
+    out, skip = [], False
+    for word in words:
+        if skip:
+            skip = False
+        elif (op := re.match(r"[0-9]*(?:<<<|<<-?|<>|<&|>&|>>|>\||&>>|&>|<|>)", word)) is not None:
+            skip = op.end() == len(word)  # the target is the next word
+        else:
+            out.append(word)
+    return out
+
+
+@dataclass
+class Bindings:
+    """What a body sets, empties or rebinds, for the redirect target trust (#517, #520).
+
+    `assigned`: every name's right-hand sides (None for one the guard can't
+    read: `unset`, `read`, `declare -l`, ...). `unknown`: a binder names its
+    target at run time (`unset $n`, `fn() { unset "$1"; }`) or `eval` runs
+    text with an expansion, so any name may be set -- no name or runner
+    directory is trusted. `mktemp`: the body may rebind `mktemp`.
+    """
+
+    assigned: dict[str, list[str | None]] = field(default_factory=dict)
+    unknown: bool = False
+    mktemp: bool = False
+
+    def bind(self, name: str, rhs: str | None = None) -> None:
+        self.assigned.setdefault(name, []).append(rhs)
+
+    def read_words(self, words: list[str], depth: int = 0) -> None:
+        """The binders, `printf -v`, `alias`, `hash -p`, `function` and `eval` among a statement's words.
+
+        Read wherever such a word stands on the statement, failing closed
+        (`f() { local x; ...`), each word compared as given and with its
+        quotes and backslashes removed (`\\unset`, `un""set`, #520).
+        """
+        for i, word in enumerate(words):
+            if word not in READ_WORDS:
+                continue
+            args = without_redirects(words[i + 1:])
+            if word in BINDERS:
+                flags = [w for w in args if re.fullmatch(r"[-+][A-Za-z]+", w)]
+                nameref = any(w.startswith("-") and "n" in w for w in flags)
+                attributed = word != "unset" and any(w.startswith("-") and set(w[1:]) & VALUE_ATTRIBUTES
+                                                     for w in flags)
+                for target in args:
+                    if target in flags or target == "--":
+                        continue  # an option
+                    name, eq, value = target.partition("=")
+                    name = name.removesuffix("+")
+                    bound = BOUND_NAME.fullmatch(name)
+                    if bound is None:
+                        self.unknown = self.unknown or RUNTIME_NAME.search(name) is not None
+                        continue
+                    if not eq or attributed or bound.group(1) != name:
+                        self.bind(bound.group(1))
+                    if nameref and word != "unset":
+                        # The nameref's target is set through it (`declare -n
+                        # r=f`, then `r=/dev/stderr`); one without a target
+                        # takes it from its first assignment (`r=f`), which
+                        # the guard doesn't follow.
+                        named = BOUND_NAME.fullmatch(value) if eq else None
+                        if named is not None:
+                            self.bind(named.group(1))
+                        elif not eq or RUNTIME_NAME.search(value):
+                            self.unknown = True
+            elif word in READERS and word != "let":
+                # `read "f"`, `mapfile 'f'` (#520): every name-shaped word
+                # after it, an option's argument too, as `assignments` reads
+                # the plain spelling.
+                for target in args:
+                    bound = BOUND_NAME.fullmatch(target)
+                    if bound is not None:
+                        self.bind(bound.group(1))
+                    elif RUNTIME_NAME.search(target):
+                        self.unknown = True
+            elif word == "printf" and args and args[0].startswith("-v") and (len(args[0]) > 2 or len(args) > 1):
+                # `printf -v f`, and `-v` glued to the name (`printf -vf`, #520).
+                target = args[0][2:] or args[1]
+                self.bind(target)
+                bound = BOUND_NAME.fullmatch(target)
+                if bound is not None:
+                    self.bind(bound.group(1))
+                elif RUNTIME_NAME.search(target):
+                    self.unknown = True
+            elif word == "alias" and any("mktemp" in w or RUNTIME_NAME.search(w.partition("=")[0]) for w in args):
+                self.mktemp = True  # `alias -- mktemp=...`, `alias x=y mktemp=...`
+            elif word == "hash" and any(w.startswith("-") and "p" in w for w in args):
+                self.mktemp = True  # `hash -p /bin/echo mktemp`: any name may run another program
+            elif word == "function" and args and args[0].startswith("mktemp"):
+                self.mktemp = True
+            elif word == "eval":
+                text = " ".join(args)
+                if re.search(r"[$`]", text):
+                    self.unknown = self.mktemp = True
+                if "mktemp" in text:
+                    self.mktemp = True
+                if depth < EVAL_DEPTH:
+                    for statement, _, _ in statements_of(text):
+                        self.read_statement(statement, depth + 1)
+                break  # the rest of the statement is eval's text, read above
+
+    def read_statement(self, statement: str, depth: int = 0) -> None:
+        words = shell_words(statement)
+        self.read_words([w.strip("\"'") for w in words], depth)
+        self.read_words([dequoted(w) for w in words], depth)
+
+
+def bindings(units: list[Logical]) -> Bindings:
+    """What the body's shell lines set, empty or rebind (`Bindings`)."""
+    found = Bindings()
+    for unit in units:
+        for name, rhs in assignments(unit):
+            found.bind(name, rhs)
+        if unit.lang != "sh" or is_comment(unit.text):
+            continue
+        for statement, _, _ in statements_of(code_of(unit.text)):
+            found.read_statement(statement)
+        # A function or alias named `mktemp` in the body voids its trust (#517),
+        # its quotes and backslashes removed too (#520).
+        found.mktemp = found.mktemp or any(re.search(
+            r"(?:^|[\s;&|(){}])(?:function\s+mktemp\b|mktemp\s*\(\s*\)|alias\s+mktemp=)", text) is not None
+            for text in (unit.text, dequoted(unit.text)))
+    # The command table and the search path pick what `mktemp` runs (#520):
+    # `BASH_CMDS[mktemp]=/bin/echo`, `PATH="$dir:$PATH"`.
+    found.mktemp = found.mktemp or bool({"BASH_CMDS", "PATH"} & found.assigned.keys())
+    return found
+
+
 def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     """What a stdout redirect target may expand and still be read as a file (#517: FILE_TARGETS, TRUSTED_DIRS).
 
@@ -5818,39 +5989,28 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     body's own: a literal, or one of those directories with a literal rest.
     An assignment the guard reads as unknown (`read`, `for`, an append, an
     element), an array (`f=(...)`) or any other expansion leaves the name
-    out, failing closed.
+    out, failing closed. Since #520 the words that set a name are read with
+    their quotes and backslashes removed (`\\unset`, `un""set`), a
+    subscripted target counts for its name (`unset "RUNNER_TEMP[0]"`), an
+    attribute that changes the value (`declare -l f=/DEV/STDERR`) leaves the
+    name out, and a target named at run time (`unset $n`, `fn() { unset
+    "$1"; }`) or an `eval` of an expansion leaves every name and directory
+    out (`Bindings`); `mktemp` is no longer trusted after an `alias` naming
+    it in any word, `hash -p`, an `eval` of text naming it, or an
+    assignment to `BASH_CMDS` or `PATH`.
     """
-    assigned: dict[str, list[str | None]] = {}
-    mktemp_defined = False
-    for unit in logical_lines(body.lines):
-        for name, rhs in assignments(unit):
-            assigned.setdefault(name, []).append(rhs)
-        if unit.lang != "sh" or is_comment(unit.text):
-            continue
-        # `unset x`, `local`/`declare`/... `x` without a value, a nameref
-        # (`declare -n x=y`) and `printf -v x`: the name is set there too
-        # (#517). Read wherever such a word stands on a statement, failing
-        # closed (`f() { local x; ...`).
-        for statement, _, _ in statements_of(code_of(unit.text)):
-            words = [w.strip("\"'") for w in shell_words(statement)]
-            for i, word in enumerate(words):
-                if word in ("unset", "local", "declare", "typeset", "export", "readonly"):
-                    nameref = any(re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", w) for w in words[i + 1:])
-                    for target in words[i + 1:]:
-                        name, eq, _ = target.partition("=")
-                        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and (nameref or not eq):
-                            assigned.setdefault(name, []).append(None)
-                elif word == "printf" and words[i + 1:i + 2] == ["-v"] and len(words) > i + 2:
-                    assigned.setdefault(words[i + 2], []).append(None)
-        # A function or alias named `mktemp` in the body voids its trust (#517).
-        mktemp_defined = mktemp_defined or re.search(
-            r"(?:^|[\s;&|(){}])(?:function\s+mktemp\b|mktemp\s*\(\s*\)|alias\s+mktemp=)", unit.text) is not None
+    found = bindings(logical_lines(body.lines))
+    # A search path from the step's `env:` picks what `mktemp` runs too.
+    found.mktemp = found.mktemp or "PATH" in body.env
+    if found.unknown:
+        return frozenset(), frozenset()
+    assigned = found.assigned
     dirs = frozenset(RUNNER_DIRS - assigned.keys() - body.env.keys())
     names = frozenset(
         name for name, values in assigned.items()
         if name not in body.env and name not in RUNNER_DIRS and all(
             rhs is not None and not rhs.startswith("+")
-            and ((MKTEMP.match(rhs) is not None and not mktemp_defined)
+            and ((MKTEMP.match(rhs) is not None and not found.mktemp)
                  or ("(" not in rhs and not unreadable_target(rhs, frozenset(), dirs, runner_files=False)))
             for rhs in values))
     return names, dirs
