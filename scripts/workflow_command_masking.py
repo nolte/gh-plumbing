@@ -387,7 +387,16 @@ closer of a group, compound or subshell the heredoc is opened in (`{ cat
 read as before) where the heredoc's command doesn't redirect its stdout
 itself (`{ cat <<EOF >&2; } > f` is refused); and a heredoc's command that
 pipes into another but sends its own stdout elsewhere (`cat <<EOF >&2 |
-true`).
+true`). A line whose first `<<` stands inside a quote or a `${...}`,
+after a `#` that starts a comment or inside an arithmetic `((` (`echo
+"use <<EOF"`, `echo ok # <<EOF`, `: $(( 1<<b ))`) opens no heredoc in
+bash, whose lines up to the delimiter are statements: since #520 such a
+body is read once more with that `<<` opening nothing (STRAY_SKIPPED), and
+what either reading refuses is refused. And a heredoc opener's line that opens a quote, a `${`, a `$(`, a
+backtick or a `$'` after its `<<` and leaves it open over the line end (`cat
+<<EOF > /dev/null; : "`) is refused as `<open quote>`: bash reads the lines
+up to the close as that text and the heredoc's only after them, the guard
+the lines after the opener as the heredoc's.
 
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
@@ -904,7 +913,12 @@ of an unquoted shell heredoc err towards a finding, #515):
     cat`, `python3 - <<'PY' && a | b`, `cmd <<A <<B` read correctly by
     chance, a second `<<` in quoted text or in arithmetic (`echo "<<EOF"`,
     `$(( a<<b ))`) -- open one heredoc per line, as the only statement
-    there;
+    there; since #520 a heredoc opener's line that leaves a context it
+    opened after the `<<` open, whatever the lines up to the close hold;
+    and, read as text (STRAY_SKIPPED, above), a quoted `<<` whose next
+    lines read as statements: a multi-line env-file entry's opener `echo
+    "name<<EOF"` reads its value lines as env-file lines, so a value at
+    their start is refused (see the env-file line-start rule below);
   * a print piped into commands that don't print its text, the last of
     which leaves its stdout on the log (`echo "$V" | grep -q x`, `| wc -l`,
     `| sha256sum --check -`): what the last command of a pipeline writes
@@ -2368,6 +2382,56 @@ def ambiguous_heredoc_opener(text: str) -> bool:
     return bool(OWN_STDOUT_REDIRECT.search(bare, head, own_end)) and without({own}) != reading
 
 
+def stray_at(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
+    """A `<<` at text[at], read on from the contexts `stack`, is text to bash, no heredoc opener (#520).
+
+    Inside a quote or a `${...}` (`echo "use <<EOF"`, `: ${x:-<<EOF}`),
+    after a `#` that starts a comment (`echo ok # <<EOF`), or inside an
+    arithmetic `((` the text before it leaves open (`: $(( 1<<b ))`, a
+    shift).
+    """
+    contexts, cut = context_scan(text[:at], stack)
+    return cut is not None or bool(contexts and contexts[-1] in STRAY_HEREDOC_CONTEXTS) \
+        or text.count("((", 0, at) > text.count("))", 0, at)
+
+
+def stray_heredoc_opener(text: str, match: re.Match | None = None) -> bool:
+    """A shell line's heredoc opener `match` (its first `<<` by default) is text to bash (`stray_at`, #520).
+
+    The guard reads the lines up to its delimiter as the heredoc's, bash as
+    statements: where `logical_lines` takes such an opener (STRAY_TAKEN),
+    `audit_body` reads the body once more without it (STRAY_SKIPPED).
+    """
+    match = HEREDOC.search(text) if match is None else match
+    return match is not None and stray_at(text, match.start())
+
+
+# Whether `logical_lines` skips a `<<` that is text to bash (`stray_at`) and
+# reads the lines after it as statements, as bash does. `audit_body` reads a
+# body so as well where a reading took one for an opener (STRAY_TAKEN, the
+# first lines of the units it opened at), and refuses what either reading
+# refuses (#520).
+STRAY_SKIPPED: ContextVar[bool] = ContextVar("STRAY_SKIPPED", default=False)
+STRAY_TAKEN: ContextVar[list[int] | None] = ContextVar("STRAY_TAKEN", default=None)
+
+
+def opens_after_heredoc(text: str) -> bool:
+    """A heredoc opener's line that leaves a quote, `${`, `$(`, backtick or `$'` open it opened after the `<<` (#520).
+
+    bash reads the heredoc's lines only after the statement ends, so the
+    lines up to the close are the quote's text, and the heredoc starts after
+    them (`cat <<EOF > /dev/null; : "`, then `"; unset RUNNER_TEMP`, then
+    `EOF`); the guard reads them as the heredoc's. Refused as `<open quote>`,
+    failing closed. A context the `<<` stands in goes on as before (`x=$(cat
+    <<EOF`, the heredoc, then `)`).
+    """
+    match = HEREDOC.search(text)
+    if match is None:
+        return False
+    contexts, _, low = context_walk(text[match.start():], open_contexts(text[:match.start()]))
+    return len(contexts) > low
+
+
 def heredoc_pipe_logs(text: str) -> bool:
     """The heredoc opened on `text` pipes into commands the last of which leaves its stdout on the log (#515).
 
@@ -2432,7 +2496,14 @@ def open_contexts(text: str, stack: tuple[str, ...] = ()) -> tuple[str, ...]:
 
 def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None]:
     """`open_contexts`, and where the comment that ends the line's code starts (None without one)."""
+    open_, cut, _ = context_walk(text, stack)
+    return open_, cut
+
+
+def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None, int]:
+    """`context_scan`, and the fewest contexts open at any point of the text (`stack`'s own count at most)."""
     open_ = list(stack)
+    low = len(open_)
     i = 0
     while i < len(text):
         c = text[i]
@@ -2440,6 +2511,7 @@ def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
         if top == "'":
             if c == "'":
                 open_.pop()
+                low = min(low, len(open_))
             i += 1
             continue
         if c == "\\":
@@ -2460,7 +2532,7 @@ def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
                 open_.append(text[i + 1])
                 i += 1
         elif c == "#" and top != "{" and (i == 0 or text[i - 1] in " \t;&|()"):
-            return tuple(open_), i  # a comment to the line end: what is open stays open
+            return tuple(open_), i, low  # a comment to the line end: what is open stays open
         elif text.startswith("$'", i):
             open_.append("$'")
             i += 1
@@ -2476,8 +2548,9 @@ def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
                 open_.pop()
         elif top == "{" and c == "}":
             open_.pop()
+        low = min(low, len(open_))
         i += 1
-    return tuple(open_), None
+    return tuple(open_), None, low
 
 
 def ansi_escapes_blanked(text: str) -> str:
@@ -2585,15 +2658,24 @@ def read_apart(lines: list[str]) -> bool:
 # refuses what either reading refuses (#520).
 QUOTE_JOINS: ContextVar[bool] = ContextVar("QUOTE_JOINS", default=False)
 QUOTED_CONTEXTS = frozenset({'"', "'", "$'"})
+# Where a `<<` is text, not a heredoc opener: a quote and a `${...}` (#520).
+STRAY_HEREDOC_CONTEXTS = QUOTED_CONTEXTS | {"{"}
 
 
 def real_heredoc(piece: str, stack: tuple[str, ...]) -> re.Match | None:
     """The first heredoc opener of a line read on from the contexts `stack`: one that stands outside a quote (#520).
 
     Inside a `$(` or a backtick a `<<` opens a heredoc (`x=$(cat <<EOF`);
-    inside a quote it is text (`: "`, then `cat <<EOF`).
+    inside a quote it is text (`: "`, then `cat <<EOF`). Under
+    STRAY_SKIPPED, one in a `${...}`, a comment or arithmetic is text too
+    (`stray_at`).
     """
+    skipped = STRAY_SKIPPED.get()
     for m in HEREDOC.finditer(piece):
+        if skipped:
+            if not stray_at(piece, m.start(), stack):
+                return m
+            continue
         contexts = open_contexts(piece[:m.start()], stack)
         if not contexts or contexts[-1] not in QUOTED_CONTEXTS:
             return m
@@ -2625,13 +2707,21 @@ def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) ->
     quote as a statement of its own: `: "`, then `"; eval f=/dev/stderr` is
     the statement `: "; "; eval f=/dev/stderr`, and `trap 'x=1`, then
     `unset RUNNER_TEMP' DEBUG` the trap of `x=1;unset RUNNER_TEMP`. Joining
-    stops at a heredoc opener outside a quote (the lines after it are the
-    heredoc's, read as before; `stack` is what is left open there, which
-    `logical_lines` reads the line after the heredoc on in); one inside a
-    quote is text, and the unit's heredoc opener is the first one outside a
-    quote. A joined unit's `$'...'` strings are read with their escaped
-    quotes blanked (`ansi_escapes_blanked`), so `: $'a\\'`, then `'; unset
-    X` reads as bash reads it too. Each physical line is read once, carried
+    stops at a heredoc opener outside a quote, and the lines after it are
+    read as the heredoc's, as before (`stack` is what is left open there,
+    which `logical_lines` reads the line after the heredoc on in). That is
+    bash's reading only where what is open at the line's end was open at the
+    `<<` already (`x=$(cat <<EOF`): where the line opens a context after the
+    `<<` (`cat <<EOF; : "`), bash reads the lines up to its close as the
+    context's text and the heredoc only after them, and the unit is refused
+    as `<open quote>` (`opens_after_heredoc`), not read on. A `<<` inside a
+    quote is text: on a line joined on, the unit's heredoc opener is the
+    first one outside a quote (`real_heredoc`) -- under STRAY_SKIPPED
+    outside a `${...}`, a comment and arithmetic too (`stray_at`), on the
+    unit's first line as well, where `match` is otherwise the first `<<` as
+    the line's own reading takes it. A joined unit's `$'...'` strings are
+    read with their escaped quotes blanked (`ansi_escapes_blanked`), so `:
+    $'a\\'`, then `'; unset X` reads as bash reads it too. Each physical line is read once, carried
     on from the contexts before it. Joining stops after JOINED_LINES lines
     too, which keeps the rules' reading of a unit bounded (a chain of `$(`
     over lines nests deeper on each): such a statement is `long`, refused
@@ -2695,7 +2785,8 @@ def logical_lines(lines: list[str]) -> list[Logical]:
         while joins_next(text, lines[i]) and i + 1 < len(lines) and not text.lstrip().startswith("#"):
             i += 1
             text = text.rstrip()[:-1] + " " + lines[i].strip()
-        match = HEREDOC.search(text)
+        # Under STRAY_SKIPPED a `<<` that is text to bash opens nothing (#520).
+        match = real_heredoc(text, ()) if STRAY_SKIPPED.get() else HEREDOC.search(text)
         if QUOTE_JOINS.get() and (carry or not text.lstrip().startswith("#")):
             if carry:
                 # Read on in what a line before a heredoc left open (`: "$(cat
@@ -2710,6 +2801,9 @@ def logical_lines(lines: list[str]) -> list[Logical]:
             out.append(Logical(start, text, "sh", long=read.long))
         else:
             out.append(Logical(start, text, "sh"))
+        if match and not text.lstrip().startswith("#") and (taken := STRAY_TAKEN.get()) is not None \
+                and not STRAY_SKIPPED.get() and stray_heredoc_opener(text, match):
+            taken.append(start)  # a `<<` bash reads as text, taken for an opener (#520)
         if match and not text.lstrip().startswith("#"):
             command = text[:match.start()]
             dest, piped, fd_logged, summary = heredoc_reading(text, match)
@@ -6620,9 +6714,32 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     line that starts inside a quote in it, not as a statement of its own: a
     mask there covers nothing (`x="$V"`, `msg="`, `x=$(shown "$x")`, `"`,
     `echo "x $x"`, a gap since #513).
+
+    Where a reading takes a `<<` that is text to bash for a heredoc opener
+    (`stray_heredoc_opener`: `echo "use <<EOF"`, `echo ok # <<EOF`), each of
+    those readings is taken once more with such a `<<` opening no heredoc
+    (STRAY_SKIPPED), so the lines up to its delimiter are read as the
+    statements they are, and what any reading refuses is refused (#520).
     """
-    findings = _audit_trusted(body, siblings, entries, used)
-    readings = []
+    taken: list[int] = []
+    token = STRAY_TAKEN.set(taken)
+    try:
+        findings = _audit_readings(body, siblings, entries, used, [])
+    finally:
+        STRAY_TAKEN.reset(token)
+    if taken:
+        token = STRAY_SKIPPED.set(True)
+        try:
+            findings = _audit_readings(body, siblings, entries, used, findings)
+        finally:
+            STRAY_SKIPPED.reset(token)
+    return findings
+
+
+def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
+                    used: set[Allowed] | None, findings: list[dict]) -> list[dict]:
+    """`findings` and those of the plain reading and of each other reading `audit_body` takes, each once."""
+    readings: list[tuple[ContextVar[bool], ...]] = [()]
     if read_apart(body.lines):
         readings.append((BASH_JOINS,))
     if reads_on(body.lines):
@@ -6635,7 +6752,7 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
             for flag, token in reversed(list(zip(flags, tokens))):
                 flag.reset(token)
         seen = {tuple(f.items()) for f in findings}
-        findings += [f for f in other if tuple(f.items()) not in seen]
+        findings = findings + [f for f in other if tuple(f.items()) not in seen]
     return findings
 
 
@@ -6721,7 +6838,15 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 f"({', '.join(capped(n) for n in dict.fromkeys(evaluated))}), which eval reads as shell code -- a "
                 "line end, ';' or '$(...)' in it prints what it likes, masked or not. Keep values out of eval, "
                 "or add the line to ALLOWED with the reason it is constrained."))
-    for unit in checker.units:
+    for k, unit in enumerate(checker.units):
+        if unit.lang == "sh" and not is_comment(unit.text) and opens_after_heredoc(unit.text) \
+                and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + unit.index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this line opens a heredoc and then leaves a quote, '${{', '$(', a "
+                "backtick or a $'...' open over its line end, so bash reads the lines up to the close as that "
+                "text and the heredoc only after them, while the guard would read them as the heredoc's. "
+                "Close it on the heredoc's line, or open the heredoc as the only statement there."))
         if unit.lang == "sh" and not is_comment(unit.text) and ambiguous_heredoc_opener(unit.text):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,

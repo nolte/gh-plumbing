@@ -1540,7 +1540,6 @@ def test_a_log_line_must_not_begin_with_a_value(tmp_path, line):
     f'{HELPER}\necho "x $(shown "$VALUE")"',
     f'{HELPER}\nprintf \'gh: %s\\n\' "$(shown "$VALUE")" >&2',
     f'{HELPER}\nprintf \'%s\\n\' "$(shown "$VALUE")" >> out.txt',
-    f'{HELPER}\n{{\n  echo "uploaded<<EOF"\n  printf \'%s\\n\' "$(shown "$VALUE")"\n}} >> "$GITHUB_OUTPUT"',
     'echo "::error::$(shown "$VALUE")"\n' + HELPER,
 ])
 def test_a_literal_first_or_a_non_log_line_is_fine(tmp_path, line):
@@ -5341,3 +5340,101 @@ def test_issue_520_r2_a_parenthesis_in_a_comment_does_not_close_an_array_literal
     units = guard.logical_lines(["x=(", "# c )", element, ")"])
     assert guard.open_assignments(units) == {0}
     assert "x" in audit_lines(["x=(", "# c )", element, ")", 'echo "a $x" >> "$GITHUB_OUTPUT"'])
+
+
+# --- #520 R3: a heredoc opener's line that opens a context after the `<<` -------
+
+
+@pytest.mark.parametrize("opener, closer", [
+    ('"', '"'), ("'", "'"), ("$'", "'"), ("$(", ")"), ('"${zz:-', '}"'), ("`", "`"),
+])
+@pytest.mark.parametrize("command", ["cat", "python3 -"])
+def test_issue_520_r3_a_context_opened_after_a_heredoc_opener_is_refused(opener, closer, command):
+    lines = [f"{command} <<EOF > /dev/null; : {opener}", f"{closer}; unset RUNNER_TEMP", "EOF",
+             STDERR_BELOW_RUNNER_TEMP]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+def test_issue_520_r3_an_ansi_c_string_ending_in_an_escaped_backslash_after_a_heredoc_opener_is_refused():
+    # `$'\\` stays open over the line end, its `\\` no line continuation:
+    # bash reads `EOF` as the string's text and the heredoc after `'; ...`.
+    lines = ["cat <<EOF > /dev/null; : $'\\\\", "EOF", "'; unset RUNNER_TEMP", "zz", "EOF", STDERR_BELOW_RUNNER_TEMP]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("binding, use", [
+    ("eval f=/dev/stderr", STDERR_BY_NAME),
+    ('declare -g "f=/dev/stderr"', STDERR_BY_NAME),
+    ("printf -v f /dev/stderr", STDERR_BY_NAME),
+    ("trap 'f=/dev/stderr' DEBUG", STDERR_BY_NAME),
+    ('exec 1>> "$GITHUB_STEP_SUMMARY"', 'echo "x $(shown "$VALUE")"'),
+])
+def test_issue_520_r3_a_binding_in_the_quote_after_a_heredoc_opener_is_refused(binding, use):
+    lines = ["f=out.txt", 'cat <<EOF > /dev/null; : "', f'"; {binding}', "EOF", use]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+def test_issue_520_r3_a_context_opened_after_a_heredoc_opener_on_a_quote_joined_line_is_refused():
+    lines = [': "', '"; cat <<EOF > /dev/null; : "', '"; unset RUNNER_TEMP', "EOF", STDERR_BELOW_RUNNER_TEMP]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=$(cat <<EOF", "a", "EOF", ")", 'echo "$x" > /dev/null'],
+    ['x="$(cat <<EOF', "a", "EOF", ')"', 'echo "$x" > /dev/null'],
+    ["cat <<'EOF' > /dev/null; : \"a\"", "a", "EOF"],
+    ['cat <<EOF > /dev/null # "', "a", "EOF"],
+])
+def test_issue_520_r3_a_heredoc_opened_inside_a_context_or_closing_its_own_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+# --- #520 R3: a `<<` the guard takes for an opener that bash reads as text -------
+
+
+@pytest.mark.parametrize("first", [
+    'echo "use <<true" > /dev/null',
+    "echo 'use <<true' > /dev/null",
+    "echo $'use <<true' > /dev/null",
+    "echo ok > /dev/null # <<true",
+    ": ${zz:-<<true} > /dev/null",
+    ": $(( 1<<true )) > /dev/null",
+    'echo "a \\',
+])
+@pytest.mark.parametrize("hidden, use, name", [
+    ('echo "$VALUE"', None, "VALUE"),
+    ('echo "k=$VALUE" >> "$GITHUB_OUTPUT"', None, "VALUE"),
+    ('echo "$VALUE" >> "$GITHUB_STEP_SUMMARY"', None, "VALUE"),
+    ("unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP, "VALUE"),
+])
+def test_issue_520_r3_the_lines_after_a_quoted_commented_or_arithmetic_heredoc_opener_are_read(first, hidden, use, name):
+    lines = [first, *(['<<true" > /dev/null'] if first.endswith("\\") else []), hidden, "true", *([use] if use else [])]
+    assert name in audit_lines(lines)
+
+
+def test_issue_520_r3_a_quoted_heredoc_opener_in_a_quote_joined_statement_is_read_as_text():
+    lines = [": $(: '$(cat <<EOF", "EOF", ")", "'); unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP]
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_r3_a_multi_line_env_entry_opened_in_quotes_reads_its_value_lines():
+    # `echo "uploaded<<EOF"` opens no heredoc: the value line after it is an
+    # env-file line whose masked value starts it -- a value can be the
+    # delimiter (refused although harmless, see the module docstring).
+    lines = [HELPER, "{", '  echo "uploaded<<EOF"', '  printf \'%s\\n\' "$(shown "$VALUE")"', '} >> "$GITHUB_OUTPUT"']
+    assert guard.ENV_LEADING in audit_lines(lines)
+
+
+@pytest.mark.parametrize("line", ["cat <<EOF > /dev/null", 'x="$(cat <<EOF)"', "x=`cat <<EOF`", "cat <<'EOF' # a"])
+def test_issue_520_r3_a_heredoc_opener_outside_quotes_is_not_a_stray_one(line):
+    assert not guard.stray_heredoc_opener(line)
+
+
+@pytest.mark.parametrize("line", ['echo "a<<EOF"', ": $(( 1<<b ))", "echo ok # <<EOF", ": ${x:-<<EOF}"])
+def test_issue_520_r3_a_heredoc_opener_in_text_is_a_stray_one(line):
+    assert guard.stray_heredoc_opener(line)
+
+
+def test_issue_520_r3_a_closed_arithmetic_before_a_heredoc_opener_keeps_it():
+    assert not guard.stray_heredoc_opener("(( n++ )); cat <<EOF")
+
