@@ -395,11 +395,17 @@ after a `#` that starts a comment or inside an arithmetic `((` (`echo
 "use <<EOF"`, `echo ok # <<EOF`, `: $(( 1<<b ))`) opens no heredoc in
 bash, whose lines up to the delimiter are statements: since #520 such a
 body is read once more with that `<<` opening nothing (STRAY_SKIPPED), and
-what either reading refuses is refused. And a heredoc opener's line that opens a quote, a `${`, a `$(`, a
-backtick or a `$'` after its `<<` and leaves it open over the line end (`cat
-<<EOF > /dev/null; : "`) is refused as `<open quote>`: bash reads the lines
-up to the close as that text and the heredoc's only after them, the guard
-the lines after the opener as the heredoc's.
+what either reading refuses is refused. Not recognised so are a quote
+inside a backtick (``: `echo "<<true"` > /dev/null``) and an arithmetic
+`((` or `$((` opened on an earlier line (`(( 1 +`, then `1<<true )) ||
+:`): their `<<` is still read as an opener (see "Not covered", #520). And a
+heredoc opener's line that opens a quote, a `${`, a `$(`, a backtick or a
+`$'` after its `<<` and leaves it open over the line end (`cat <<EOF >
+/dev/null; : "`) is refused as `<open quote>`: bash reads the lines up to
+the close as that text and the heredoc's only after them, the guard the
+lines after the opener as the heredoc's. An arithmetic `((` is not among
+these contexts: one opened after the `<<` and left open (`cat <<EOF >
+/dev/null; (( 1 +`) is not refused (see "Not covered").
 
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
@@ -767,6 +773,37 @@ Not covered (each would need a parser this script doesn't have):
   * a time bound for subshells over lines nested in one another: their
     summary group reading (#520) grows faster than linearly with the
     nesting depth;
+  * an arithmetic `((` opened after a heredoc's `<<` on the opener's line
+    and left open over the line end (`cat <<EOF >/dev/null; (( 1 +`, then
+    `0 )); ...`, also `for (( i=0;`; #520): bash reads the lines up to the
+    `))` as the arithmetic and the heredoc's only after them, the guard
+    the lines after the opener as the heredoc's -- `opens_after_heredoc`
+    tracks quotes, `${`, `$(` and backticks, not `((`;
+  * a `<<` bash reads as text in a context the guard doesn't track there,
+    read as a heredoc opener, so the lines after it are read as the
+    heredoc's, not as statements (#520): inside a quote that itself stands
+    inside a backtick (``: `echo "<<true"` > /dev/null``); inside a `((` or
+    `$((` opened on an earlier line (`(( 1 +`, then `1<<true )) || :`);
+    inside `$[ 1<<true ]`; in an array subscript (`a[1<<true]=x`,
+    `a=([1<<true]=x)`, also with `+=`); escaped (`\\<<true`); and inside a
+    backtick closed on the same line (``: `cat <<true` ``), whose heredoc
+    bash ends at the backtick's end (delimited by end-of-file), not on the
+    lines after it;
+  * summary code in an `eval` reached through a command word built at run
+    time where a backtick or a `${` stays open over the line end (`e=eval`,
+    then ``$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY ` ``, then `` ` ``; #520):
+    the joined reading splits the unit at the `;` inside the open context,
+    so the runtime command word and the summary name are not read in one
+    statement (`code_summary`);
+  * an alias or a `BASH_ALIASES` name on the mask path spelled in ANSI-C
+    quoting (`alias $'sh\\x6fwn=echo'`, `declare
+    $'BASH_ALIAS\\x45S[shown]=echo'`, also through `read -r`, `printf -v`
+    or `eval $'...'`; #520): it rebinds `shown` unseen, as the guard reads
+    the name only in its plain spelling;
+  * a time bound for a line with many quoted `<<` (#520): `echo "`, then
+    `<<a ` 2000 times, then `"` takes about 20 s, quadratic in the count,
+    as `stray_at` walks the line again from its start per match; the
+    quote-joined reading (`quote_joined`) has the same shape;
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -929,7 +966,9 @@ of an unquoted shell heredoc err towards a finding, #515):
     chance, a second `<<` in quoted text or in arithmetic (`echo "<<EOF"`,
     `$(( a<<b ))`) -- open one heredoc per line, as the only statement
     there; since #520 a heredoc opener's line that leaves a context it
-    opened after the `<<` open, whatever the lines up to the close hold;
+    opened after the `<<` open, whatever the lines up to the close hold
+    (a quote, a `${`, a `$(`, a backtick or a `$'`; an arithmetic `((` is
+    not among them, see "Not covered");
     and, read as text (STRAY_SKIPPED, above), a quoted `<<` whose next
     lines read as statements: a multi-line env-file entry's opener `echo
     "name<<EOF"` reads its value lines as env-file lines, so a value at
@@ -2453,7 +2492,10 @@ def opens_after_heredoc(text: str) -> bool:
     them (`cat <<EOF > /dev/null; : "`, then `"; unset RUNNER_TEMP`, then
     `EOF`); the guard reads them as the heredoc's. Refused as `<open quote>`,
     failing closed. A context the `<<` stands in goes on as before (`x=$(cat
-    <<EOF`, the heredoc, then `)`).
+    <<EOF`, the heredoc, then `)`). An arithmetic `((` is not among these
+    contexts: one opened after the `<<` and left open (`cat <<EOF
+    >/dev/null; (( 1 +`, also `for (( i=0;`) is not refused, its lines are
+    read as the heredoc's (see "Not covered" in the module docstring).
     """
     match = HEREDOC.search(text)
     if match is None:
@@ -2695,10 +2737,15 @@ STRAY_HEREDOC_CONTEXTS = QUOTED_CONTEXTS | {"{"}
 def real_heredoc(piece: str, stack: tuple[str, ...]) -> re.Match | None:
     """The first heredoc opener of a line read on from the contexts `stack`: one that stands outside a quote (#520).
 
-    Inside a `$(` or a backtick a `<<` opens a heredoc (`x=$(cat <<EOF`);
-    inside a quote it is text (`: "`, then `cat <<EOF`). Under
-    STRAY_SKIPPED, one in a `${...}`, a comment or arithmetic is text too
-    (`stray_at`).
+    Inside a `$(` or a backtick left open over the line end a `<<` opens a
+    heredoc (`x=$(cat <<EOF`); inside a quote it is text (`: "`, then `cat
+    <<EOF`). Under STRAY_SKIPPED, one in a `${...}`, a comment or arithmetic
+    on the same line is text too (`stray_at`). Not so read (see "Not
+    covered" in the module docstring, #520): a `<<` inside a backtick closed
+    on the same line (``: `cat <<true` ``), whose heredoc bash ends at the
+    backtick's end, not on the lines after it; one inside a quote inside a
+    backtick (``: `echo "<<true"` ``); and one inside a `((` or `$((` opened
+    on an earlier line -- each is still taken for an opener here.
     """
     skipped = STRAY_SKIPPED.get()
     for m in HEREDOC.finditer(piece):
@@ -5514,7 +5561,12 @@ class Checker:
         time (`$e '...'`, `$e "eval '...'"`, `$(echo eval) '...'`), failing
         closed -- but for the rest of a quote opened on a line before, which
         names the file outside quotes and leaves one open (`" >>
-        "$GITHUB_STEP_SUMMARY"`): the reading of #520 joins it on.
+        "$GITHUB_STEP_SUMMARY"`): the reading of #520 joins it on. Not so
+        where a backtick or a `${` stays open over the line end and the
+        command word is built at run time (`e=eval`, then ``$e exec 1\\>\\>
+        \\$GITHUB_STEP_SUMMARY ` ``, then `` ` ``): the joined reading splits
+        at the `;` inside the open context, and the summary write is not read
+        (see "Not covered" in the module docstring).
         """
         unit = self.units[k]
         if unit.lang != "sh" or is_comment(unit.text) or "GITHUB_STEP_SUMMARY" not in dequoted(unit.text):
