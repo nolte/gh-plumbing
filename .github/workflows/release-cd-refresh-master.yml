@@ -19,11 +19,12 @@ permissions:
   contents: read
 
 
-# This wrapper pushes a fast-forward merge to master through
-# the force-with-lease push. Forwarding `vars.PORTFOLIO_APP_ID` and
-# `secrets.PORTFOLIO_APP_PRIVATE_KEY` into the reusable lets it mint a
-# short-lived installation token at job start, so the push cascades to
-# other workflows (a GITHUB_TOKEN push doesn't).
+# This wrapper fast-forwards master to the release tag (a merge or a
+# force-with-lease reset only where master has diverged). Forwarding
+# `vars.PORTFOLIO_APP_ID` and `secrets.PORTFOLIO_APP_PRIVATE_KEY` into
+# the reusable lets it mint a short-lived installation token at job
+# start, so the push cascades to other workflows (a GITHUB_TOKEN push
+# doesn't).
 #
 # Backwards compatibility: when `vars.PORTFOLIO_APP_ID` is unset, the
 # reusable skips the mint step and falls through to `secrets.token`

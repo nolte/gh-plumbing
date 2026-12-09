@@ -597,7 +597,14 @@ jobs:
           else
             committed=true
             slug="${APP_SLUG:-github-actions}"
-            uid=$(gh api "/users/${slug}[bot]" --jq .id 2>/dev/null || echo "")
+            # Success is gh's exit status, never its output: on an HTTP error
+            # gh prints the error body to stdout, even with --jq (#524). Only
+            # a purely numeric id is used; anything else falls back to the
+            # id-less noreply address.
+            if ! uid=$(gh api "/users/${slug}[bot]" --jq .id 2>/dev/null); then
+              uid=""
+            fi
+            [[ "$uid" =~ ^[0-9]+$ ]] || uid=""
             git config user.name "${slug}[bot]"
             if [[ -n "$uid" ]]; then
               git config user.email "${uid}+${slug}[bot]@users.noreply.github.com"
