@@ -90,7 +90,13 @@ def repos(tmp_path):
 def job(run, repos, tmp_path):  # noqa: F811 -- the imported fixture
     git_log = tmp_path / "git.log"
     real_git = shutil.which("git")
-    git_stub = f'#!/usr/bin/env bash\necho "git $*" >> "$GIT_LOG"\nexec {real_git} "$@"\n'
+    # STUB_MB_FAILS=n: the first n `git merge-base` calls exit 128, as when
+    # the target's commit is not in the clone (#524 review, N1).
+    git_stub = ('#!/usr/bin/env bash\necho "git $*" >> "$GIT_LOG"\n'
+                'if [ "$1" = merge-base ] && [ -n "${STUB_MB_FAILS:-}" ]; then\n'
+                '  n=$(cat "$GIT_LOG.mb" 2>/dev/null || echo 0)\n'
+                '  if [ "$n" -lt "$STUB_MB_FAILS" ]; then echo $((n + 1)) > "$GIT_LOG.mb"; exit 128; fi\n'
+                f'fi\nexec {real_git} "$@"\n')
     gh_log = tmp_path / "gh.log"
 
     def _job(env: dict[str, str]):
@@ -104,12 +110,10 @@ def job(run, repos, tmp_path):  # noqa: F811 -- the imported fixture
         o = result["outputs"]
         refused = ""
         if o["mode"] != "blocked":
-            refresh, out, summary = run(WORKFLOW, REFRESH, {**base_env, "MODE": o["mode"]}, cwd=repos["work"],
+            refresh, out, summary = run(WORKFLOW, REFRESH, {**base_env, "MODE": o["mode"], "CAUSE": o["cause"]}, cwd=repos["work"],
                                         stubs_extra=stubs)
             result["refresh"], result["summary"] = refresh, summary
-            refused = outputs(out).get("refused", "")
-            if refresh.returncode != 0:
-                return result
+            refused = outputs(out).get("refused", "") if refresh.returncode == 0 else ""
         if o["mode"] == "blocked" or refused == "true":
             refuse, _, summary = run(WORKFLOW, REFUSE, {**base_env, "REASON": o["reason"], "CAUSE": o["cause"],
                                                         "DIVERGED": refused}, stubs_extra=stubs)
@@ -150,7 +154,7 @@ def test_the_524_run_now_fast_forwards(job, repos):
     # The exact #524 shape: protection unreadable with the error body on
     # stdout, no rulesets, master an ancestor of the release commit.
     r = job({})
-    assert r["outputs"]["mode"] == "refuse"
+    assert r["outputs"]["mode"] == "merge" and r["outputs"]["cause"] == "unverified"
     assert "  classic protection readable: no (absent or unreadable)" in r["strategy"].stdout.splitlines()
     assert r["refresh"].returncode == 0
     assert r["master"] == repos["release"]
@@ -173,7 +177,7 @@ def test_a_missing_target_is_created(job, repos):
     assert "(created) |" in r["summary"]
 
 
-# --- (b) unreadable classic protection fails closed --------------------------
+# --- (b) unreadable classic protection: reset fails closed, merge is tried ----
 
 
 def test_unreadable_protection_reads_as_unknown_not_as_unrestricted(run):  # noqa: F811
@@ -181,25 +185,79 @@ def test_unreadable_protection_reads_as_unknown_not_as_unrestricted(run):  # noq
                        stubs_extra={"gh": GH_STUB})
     assert proc.returncode == 0, proc.stderr
     o = outputs(out)
-    assert o["mode"] == "refuse", "an error body on stdout must not read as 'merge commits permitted'"
-    assert o["cause"] == "unreadable"
-    assert "could not be read with this token" in o["reason"]
+    # Not "merge commits are permitted": the merge is attempted, not known.
+    assert o["mode"] == "merge" and o["cause"] == "unverified"
+    assert o["reason"].startswith("the target's branch protection could not be read with this token and no "
+                                  "ruleset requires linear history")
     assert "  classic protection readable: no (absent or unreadable)" in proc.stdout.splitlines()
 
 
-def test_diverged_target_with_unreadable_protection_is_refused(job, repos):
+def test_diverged_target_with_unreadable_protection_and_no_linear_rule_is_merged(job, repos):
     side = repos["diverge"]()
     r = job({})
-    assert r["refresh"].returncode == 0
+    assert r["refresh"].returncode == 0, r["refresh"].stderr
+    assert r["refuse"] is None
+    assert "gh api repos/owner/repo/merges -f base=master -f head=" + repos["release"] in r["gh"]
+    assert pushes(r["git"]) == [], "never a reset with unknown protection"
+    assert r["master"] == side, "the stub merges nothing"
+    assert "(merged) |" in r["summary"]
+
+
+def test_a_rejected_unverified_merge_names_the_unreadable_protection(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_MERGE_EXIT": "1"})
+    assert r["refresh"].returncode == 1
+    assert r["refuse"] is None
+    assert r["master"] == side and pushes(r["git"]) == []
+    [line] = commands(r["refresh"])
+    assert line.startswith("::error::Merging v1.0.0 into 'master' failed. The target's classic branch protection "
+                           "could not be read with this token, so a linear-history requirement may be the cause. "
+                           'Response: {"sha":')
+    assert "`app-id` and `app-private-key`" in line and "(issue #524)." in line
+
+
+def test_diverged_target_with_unreadable_protection_and_a_linear_rule_is_refused(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_RULES": '[{"type":"required_linear_history"}]'})
+    assert r["outputs"] == {"mode": "refuse", "cause": "unreadable", "reason": r["outputs"]["reason"]}
     assert r["refuse"].returncode == 1
     assert r["master"] == side, "nothing is written"
     assert pushes(r["git"]) == [] and "/merges" not in r["gh"]
     [line] = commands(r["refuse"])
     assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the target has diverged from the release "
-                           "commit, so it cannot be fast-forwarded, and the target's branch protection could not be "
-                           "read with this token")
+                           "commit, so it cannot be fast-forwarded, and merge commits are forbidden, and the "
+                           "target's branch protection could not be read with this token")
     assert "`app-id`" in line and "fast-forwarded (issue #524)." in line
     assert "### Presentation branch NOT refreshed" in r["summary"]
+
+
+def test_diverged_target_with_nothing_readable_is_refused_naming_both(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["cause"] == "both_unreadable"
+    assert r["refuse"].returncode == 1
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
+    [line] = commands(r["refuse"])
+    assert "neither the target's branch protection nor its ruleset rules could be read" in line
+    assert "`app-id`" in line and "`contents: read`" in line
+
+
+@pytest.mark.parametrize("protection", ['{"url":"x"}', '{"required_linear_history":"x","allow_force_pushes":[]}'])
+def test_a_classic_object_missing_the_settings_counts_as_unknown(job, repos, protection):
+    side = repos["diverge"]()
+    r = job({"STUB_PROT": protection, "STUB_PROT_EXIT": "0"})
+    assert r["outputs"]["mode"] == "merge" and r["outputs"]["cause"] == "unverified"
+    assert ("  classic protection readable: yes, but incomplete (missing settings treated as unknown)"
+            in r["strategy"].stdout.splitlines())
+    assert "/merges" in r["gh"] and pushes(r["git"]) == []
+    assert r["master"] == side
+
+
+def test_missing_force_setting_never_resets(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_PROT": '{"required_linear_history":{"enabled":true}}', "STUB_PROT_EXIT": "0"})
+    assert r["outputs"]["mode"] == "refuse" and r["outputs"]["cause"] == "unreadable"
+    assert r["master"] == side and pushes(r["git"]) == []
 
 
 # --- (c) merge when merge commits are known permitted -------------------------
@@ -267,8 +325,8 @@ def test_a_failed_rules_read_does_not_crash_and_fails_closed(run):  # noqa: F811
         "STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"}, stubs_extra={"gh": GH_STUB})
     assert proc.returncode == 0, proc.stderr
     o = outputs(out)
-    assert o["mode"] == "refuse" and o["cause"] == "unreadable"
-    assert o["reason"].startswith("the target's ruleset rules could not be read with this token")
+    assert o["mode"] == "refuse" and o["cause"] == "rules_unreadable"
+    assert o["reason"].startswith("the target's ruleset rules could not be read, so")
     assert ("  ruleset rules: unreadable (merge commits and force pushes treated as forbidden)"
             in proc.stdout.splitlines())
 
@@ -281,6 +339,18 @@ def test_a_rules_body_that_is_not_an_array_counts_as_unreadable(run):  # noqa: F
         "STUB_RULES": NOT_FOUND}, stubs_extra={"gh": GH_STUB})
     assert proc.returncode == 0, proc.stderr
     assert outputs(out)["mode"] == "refuse"
+
+
+def test_unreadable_rules_never_reset_and_do_not_point_at_the_app(job, repos):
+    # Classic protection permits the reset; unknown rules still forbid it.
+    side = repos["diverge"]()
+    r = job({"STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0", "STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["mode"] == "refuse" and r["outputs"]["cause"] == "rules_unreadable"
+    assert r["refuse"].returncode == 1
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
+    [line] = commands(r["refuse"])
+    assert "the run only fast-forwards" in line and "`contents: read`" in line and "re-run" in line
+    assert "app-id" not in line
 
 
 def test_rules_unreadable_still_fast_forwards(job, repos):
@@ -315,3 +385,25 @@ def test_hostile_target_in_strategy_and_refusal_lines_is_masked(run):  # noqa: F
     assert proc.returncode == 1
     [line] = commands(proc)
     assert line.startswith("::error::Cannot refresh 'master?::warning::injected' to v1: the target has diverged")
+
+
+# --- ancestry that git cannot answer (#524 review, N1) -----------------------
+
+
+def test_an_unanswerable_ancestry_is_fetched_and_asked_again(job, repos):
+    r = job({"STUB_MB_FAILS": "1"})
+    assert r["refresh"].returncode == 0, r["refresh"].stderr
+    assert "git fetch --force origin refs/heads/master" in r["git"].splitlines()
+    assert r["master"] == repos["release"]
+    assert "(fast-forwarded) |" in r["summary"]
+
+
+def test_an_ancestry_still_unanswerable_fails_without_writing(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0", "STUB_MB_FAILS": "2"})
+    assert r["outputs"]["mode"] == "reset"
+    assert r["refresh"].returncode == 1
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
+    [line] = commands(r["refresh"])
+    assert line.startswith(f"::error::Could not tell whether 'master' at {side} is an ancestor of {repos['release']}, "
+                           "even after fetching it again")

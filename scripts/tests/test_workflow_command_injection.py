@@ -659,7 +659,8 @@ def test_archive_matched_line_masks_the_directory(run, tmp_path):
 def test_refresh_strategy_line_masks_the_target(run, target, shown):
     proc, output, _ = run("reusable-release-cd-refresh-master.yml",
                           "Determine the write strategy from the target's protection",
-                          {"TARGET": target, "STUB_PROTECTION": "{}"})
+                          {"TARGET": target, "STUB_PROTECTION": '{"required_linear_history":{"enabled":false},'
+                                                         '"allow_force_pushes":{"enabled":false}}'})
     assert proc.returncode == 0, proc.stderr
     assert commands(proc) == []
     assert proc.stdout.splitlines()[0] == (f"Strategy for '{shown}': fast-forward, else merge -- "

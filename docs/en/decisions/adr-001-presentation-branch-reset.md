@@ -73,14 +73,21 @@ When the target has diverged, read its protection and pick the fallback from it:
 - **merge commits permitted** → the `/merges` API. Preferred when both work,
   because it adds to the branch instead of rewriting it.
 - **merge forbidden, force push permitted** → force-with-lease push of the
-  release tag, the strategy this record originally chose.
-- **neither, or not known to be permitted** → refuse without writing, with a
-  diagnosis naming the rule or the unreadable endpoint that blocked it, and
-  fail the run.
+  release tag, the strategy this record originally chose. Only when the
+  classic protection and the rulesets were both read: a reset discards
+  history, so it never runs on an unknown.
+- **classic protection unreadable, rulesets readable and without a
+  linear-history rule** → the `/merges` API all the same. The merge only adds
+  to the branch, and GitHub enforces linear history on the server, so the
+  worst case is a rejected merge. Its error names the unreadable protection
+  as the likely cause.
+- **otherwise** → refuse without writing, with a diagnosis naming the rule or
+  the unreadable endpoint that blocked it, and fail the run. Unreadable
+  rulesets leave only the fast-forward.
 
 The step consults both mechanisms. Classic branch protection and rulesets work
 independently, and either can forbid either operation. An unreadable endpoint
-counts as restrictive rather than permissive: assuming "unprotected" from a
+counts as unknown, never as permissive: assuming "unprotected" from a
 failed read is the mistake [#421](https://github.com/nolte/gh-plumbing/issues/421)
 found in the branch-protection audit. A read counts as successful by the exit
 status of `gh api`, because on an HTTP error `gh` prints the error body to
@@ -122,10 +129,16 @@ branches that forbid merges keep the rewrite.
 A caller that passes only `GITHUB_TOKEN` usually can't read classic branch
 protection, because that endpoint needs `administration: read`. For a target
 that can still fast-forward, that doesn't matter. For a diverged target, the
-run now refuses instead of attempting a merge that GitHub may reject. The
-refusal points at two fixes: pass `app-id` and `app-private-key` so the
-portfolio App token reads the protection, or bring the target back onto the
-release history so it can fast-forward again.
+run attempts the merge when the readable rulesets require no linear history,
+and never resets. When GitHub rejects that merge, or a ruleset requires linear
+history, the run fails and points at two fixes: pass `app-id` and
+`app-private-key` so the portfolio App token reads the protection, or bring
+the target back onto the release history so it can fast-forward again.
+
+A target refreshed by a merge stays diverged: the merge commit never reaches
+`develop`, so every later release takes the merge path again. Refusing the
+unverified merge would therefore fail every release of such a consumer, which
+is why the workflow attempts it.
 
 Dropping `devmasx/merge-branch` survives the revision: the merge path calls the
 `/merges` API directly, so the third-party action stays out of a step that holds

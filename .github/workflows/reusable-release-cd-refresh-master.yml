@@ -122,10 +122,24 @@ jobs:
       # rewriting it -- and the refresh step falls back to it only when the
       # fast-forward is impossible. Both mechanisms have to be consulted:
       # classic protection and rulesets are independent, and either can
-      # forbid either operation. What this step cannot read counts as
-      # forbidden (#421): with GITHUB_TOKEN, classic protection is typically
-      # unreadable, and #524 ran a merge into a linear-history master because
-      # an unread restriction was taken as absent.
+      # forbid either operation. #524 ran a merge into a linear-history master
+      # because an unread restriction was taken as absent; what this step
+      # cannot read is now unknown, never permissive (#421):
+      #
+      #   reset -> only when classic protection AND rules are read and both
+      #            permit force pushes; it discards history, so unknown
+      #            forbids it.
+      #   merge -> when both permit merge commits, and also when only the
+      #            classic protection is unknown (GITHUB_TOKEN lacks
+      #            administration: read) while the readable rules require
+      #            no linear history. The merge is additive and GitHub
+      #            enforces linear history server-side, so the worst case is
+      #            a rejected merge, reported with the unreadable protection
+      #            as its likely cause. Refusing instead would fail every
+      #            release of such a consumer: a target once refreshed by a
+      #            merge carries a merge commit develop never gets, so it
+      #            never fast-forwards again.
+      #   rules unreadable -> neither; only the fast-forward remains.
       - name: Determine the write strategy from the target's protection
         id: strategy
         env:
@@ -179,10 +193,12 @@ jobs:
           # Force push: classic `allow_force_pushes`, and the `non_fast_forward`
           # rule which forbids any history rewrite.
           rule_no_force=$(echo "$rules" | jq -r 'any(.[]?; .type == "non_fast_forward")')
-          classic_force=$(echo "$classic" | jq -r '.allow_force_pushes.enabled // false')
+          # A field the object lacks is unknown, not "off" (a partial read must
+          # not permit anything).
+          classic_force=$(echo "$classic" | jq -r '[.allow_force_pushes.enabled?][0] | if type == "boolean" then tostring else "unknown" end')
           # Merge commits: classic and ruleset linear-history both forbid them.
           rule_linear=$(echo "$rules" | jq -r 'any(.[]?; .type == "required_linear_history")')
-          classic_linear=$(echo "$classic" | jq -r '.required_linear_history.enabled // false')
+          classic_linear=$(echo "$classic" | jq -r '[.required_linear_history.enabled?][0] | if type == "boolean" then tostring else "unknown" end')
 
           # Unknown is neither "true" nor "false": it permits nothing and
           # forbids nothing for certain.
@@ -196,17 +212,21 @@ jobs:
           fi
 
           force_ok=false
-          [ "$classic_force" = "true" ] && [ "$rule_no_force" = "false" ] && force_ok=true
+          [ "$classic_force" = "true" ] && [ "$classic_linear" != "unknown" ] &&
+            [ "$rule_no_force" = "false" ] && force_ok=true
           merge_ok=false
           [ "$classic_linear" = "false" ] && [ "$rule_linear" = "false" ] && merge_ok=true
           merge_forbidden=false
           { [ "$classic_linear" = "true" ] || [ "$rule_linear" = "true" ]; } && merge_forbidden=true
           force_forbidden=false
           { [ "$classic_force" = "false" ] || [ "$rule_no_force" = "true" ]; } && force_forbidden=true
+          classic_unknown=false
+          { [ "$classic_linear" = "unknown" ] || [ "$classic_force" = "unknown" ]; } && classic_unknown=true
 
           # mode: what the refresh step does when the fast-forward is
           # impossible (merge, reset or refuse), or blocked when no direct
-          # write is permitted at all. cause selects the refusal's remedy.
+          # write is permitted at all. cause tells the refresh step how to
+          # report a failed merge and the refusal step which remedy to give.
           cause=""
           if [ "$blocks_direct" = "true" ]; then
             mode=blocked
@@ -221,18 +241,31 @@ jobs:
           elif [ "$force_ok" = "true" ]; then
             mode=reset
             reason="merge commits are forbidden, force pushes are permitted"
+          elif [ "$classic_linear" = "unknown" ] && [ "$rules_state" = "readable" ] && [ "$rule_linear" = "false" ]; then
+            # Merge attempted, not known permitted (see the comment above the
+            # step): GitHub rejects it if the unread protection requires
+            # linear history.
+            mode=merge
+            cause=unverified
+            reason="the target's branch protection could not be read with this token and no ruleset requires linear history, so a merge is attempted and GitHub enforces any linear-history requirement"
           elif [ "$merge_forbidden" = "true" ] && [ "$force_forbidden" = "true" ]; then
             mode=refuse
             cause=forbidden
             reason="the target forbids merge commits and force pushes alike"
-          elif [ "$classic_state" = "unreadable" ]; then
+          elif [ "$rules_state" = "unreadable" ] && [ "$classic_unknown" = "true" ]; then
             mode=refuse
-            cause=unreadable
-            reason="the target's branch protection could not be read with this token, so merge commits and force pushes are both treated as forbidden"
+            cause=both_unreadable
+            reason="neither the target's branch protection nor its ruleset rules could be read with this token, so merge commits and force pushes are both treated as forbidden"
+          elif [ "$rules_state" = "unreadable" ]; then
+            mode=refuse
+            cause=rules_unreadable
+            reason="the target's ruleset rules could not be read, so merge commits and force pushes are both treated as forbidden and the run only fast-forwards"
           else
+            # Rules readable, so merge commits are known forbidden here and
+            # only the classic force-push setting is unknown.
             mode=refuse
             cause=unreadable
-            reason="the target's ruleset rules could not be read with this token, so merge commits and force pushes are both treated as forbidden"
+            reason="merge commits are forbidden, and the target's branch protection could not be read with this token, so force pushes are treated as forbidden"
           fi
 
           {
@@ -250,7 +283,12 @@ jobs:
             echo "Strategy for '$(shown "$TARGET")': fast-forward, else ${mode} -- ${reason}"
           fi
           case "$classic_state" in
-            readable) echo "  classic protection readable: yes" ;;
+            readable)
+              if [ "$classic_unknown" = "true" ]; then
+                echo "  classic protection readable: yes, but incomplete (missing settings treated as unknown)"
+              else
+                echo "  classic protection readable: yes"
+              fi ;;
             absent) echo "  classic protection readable: yes (none: the branch reports protected=false)" ;;
             *) echo "  classic protection readable: no (absent or unreadable)" ;;
           esac
@@ -268,6 +306,7 @@ jobs:
           FROM_REF: ${{ inputs.from_branch }}
           TARGET: ${{ inputs.target_branch }}
           MODE: ${{ steps.strategy.outputs.mode }}
+          CAUSE: ${{ steps.strategy.outputs.cause }}
         run: |
           set -euo pipefail
           # Masks $1 for a log line (#492): control characters become '?' and
@@ -309,6 +348,27 @@ jobs:
 
           EXPECTED="$(git ls-remote origin "refs/heads/${TARGET}" | awk '{print $1}')"
 
+          # 0: the target is an ancestor, 1: it has diverged. Anything else
+          # (128: the target's commit is not here, e.g. it moved between the
+          # fetch and ls-remote) is neither, and must not lead to a merge or a
+          # reset decided without the target's content: fetch the target once
+          # and ask again, then give up.
+          ancestry=""
+          if [ -n "${EXPECTED}" ] && [ "${EXPECTED}" != "${SOURCE_SHA}" ]; then
+            ancestry=0
+            git merge-base --is-ancestor "${EXPECTED}" "${SOURCE_SHA}" 2>/dev/null || ancestry=$?
+            if [ "${ancestry}" != "0" ] && [ "${ancestry}" != "1" ]; then
+              git fetch --force origin "refs/heads/${TARGET}" || true
+              ancestry=0
+              git merge-base --is-ancestor "${EXPECTED}" "${SOURCE_SHA}" 2>/dev/null || ancestry=$?
+            fi
+            if [ "${ancestry}" != "0" ] && [ "${ancestry}" != "1" ]; then
+              # EXPECTED is the remote's answer, TARGET caller input; masked (#492).
+              echo "::error::Could not tell whether '$(shown "$TARGET")' at $(shown "$EXPECTED") is an ancestor of ${SOURCE_SHA}, even after fetching it again; the target may have moved during this run. Nothing was written; re-run the job." >&2
+              exit 1
+            fi
+          fi
+
           if [ -z "${EXPECTED}" ]; then
             echo "Target branch '$(shown "$TARGET")' does not exist yet; creating it."
             git push origin "${SOURCE_SHA}:refs/heads/${TARGET}"
@@ -318,7 +378,7 @@ jobs:
             echo "Target branch '$(shown "$TARGET")' already points at ${SOURCE_SHA}; nothing to do."
             strategy="none"
             action="already current"
-          elif git merge-base --is-ancestor "${EXPECTED}" "${SOURCE_SHA}" 2>/dev/null; then
+          elif [ "${ancestry}" = "0" ]; then
             # Fast-forward first (#524): a plain push, no --force and no merge
             # commit, so linear history and "no force pushes" both allow it,
             # whatever the strategy step could read. Without --force, git
@@ -337,7 +397,14 @@ jobs:
                          -f commit_message="chore(release): refresh ${TARGET} to ${FROM_REF}" 2>&1); then
               # The response is API text and the refs are caller input; all
               # three are masked (#492).
-              echo "::error::Merging $(shown "$FROM_REF") into '$(shown "$TARGET")' failed. The strategy step read no rule against merge commits on the target, but the protection may have changed since that read, a restriction this token cannot see may forbid them, or the token may lack write access. Response: $(shown "$out")" >&2
+              if [ "${CAUSE:-}" = "unverified" ]; then
+                # Attempted without a readable classic protection (see the
+                # strategy step); the likeliest cause is a linear-history rule
+                # this token could not see.
+                echo "::error::Merging $(shown "$FROM_REF") into '$(shown "$TARGET")' failed. The target's classic branch protection could not be read with this token, so a linear-history requirement may be the cause. Response: $(shown "$out"). Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection (administration: read), is used, or bring the target back onto the release history so it can be fast-forwarded (issue #524)." >&2
+              else
+                echo "::error::Merging $(shown "$FROM_REF") into '$(shown "$TARGET")' failed. The strategy step read no rule against merge commits on the target, but the protection may have changed since that read, a restriction this token cannot see may forbid them, or the token may lack write access. Response: $(shown "$out")" >&2
+              fi
               exit 1
             fi
             strategy="merge"
@@ -409,6 +476,10 @@ jobs:
           case "${CAUSE:-}" in
             unreadable)
               remedy="Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection (administration: read), is used, or bring the target back onto the release history so it can be fast-forwarded (issue #524)." ;;
+            rules_unreadable)
+              remedy="The rulesets endpoint needs only read access, not the App: check that the token has \`contents: read\` and re-run the job, since a transient API error clears on a re-run. Until the rules are readable the run only fast-forwards (issue #524)." ;;
+            both_unreadable)
+              remedy="Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection (administration: read), is used, check that the token has \`contents: read\` for the rulesets endpoint and re-run, or bring the target back onto the release history so it can be fast-forwarded (issue #524)." ;;
             forbidden)
               remedy="Allow merge commits or force pushes on the target, bring the target back onto the release history so it can be fast-forwarded, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
             *)

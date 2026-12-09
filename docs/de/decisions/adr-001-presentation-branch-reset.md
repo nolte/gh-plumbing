@@ -77,14 +77,21 @@ wählen:
 - **Merge-Commits erlaubt** → die `/merges`-API. Bevorzugt, wenn beides ginge,
   weil sie den Branch ergänzt statt ihn umzuschreiben.
 - **Merge verboten, Force-Push erlaubt** → `force-with-lease`-Push des
-  Release-Tags, die Strategie dieser ADR in ihrer ursprünglichen Fassung.
-- **weder noch, oder nicht als erlaubt bekannt** → verweigern, ohne zu
-  schreiben, mit einer Diagnose, die die blockierende Regel oder den nicht
-  lesbaren Endpunkt benennt, und den Lauf scheitern lassen.
+  Release-Tags, die Strategie dieser ADR in ihrer ursprünglichen Fassung. Nur
+  wenn klassische Protection und Rulesets beide gelesen wurden: Ein Reset
+  verwirft History und läuft daher nie auf einer Unbekannten.
+- **klassische Protection nicht lesbar, Rulesets lesbar und ohne
+  Linear-History-Regel** → trotzdem die `/merges`-API. Der Merge ergänzt den
+  Branch nur, und GitHub erzwingt Linear History serverseitig; schlimmstenfalls
+  wird der Merge abgelehnt. Seine Fehlermeldung nennt die nicht lesbare
+  Protection als wahrscheinliche Ursache.
+- **sonst** → verweigern, ohne zu schreiben, mit einer Diagnose, die die
+  blockierende Regel oder den nicht lesbaren Endpunkt benennt, und den Lauf
+  scheitern lassen. Nicht lesbare Rulesets lassen nur den Fast-Forward übrig.
 
 Beide Mechanismen werden konsultiert, denn klassische Branch-Protection und
 Rulesets sind unabhängig voneinander und jeder kann jede Operation verbieten.
-Ein nicht lesbarer Endpunkt gilt als restriktiv, nicht als erlaubend: aus einem
+Ein nicht lesbarer Endpunkt gilt als unbekannt, nie als erlaubend: aus einem
 fehlgeschlagenen Lesen auf „ungeschützt" zu schließen ist genau der Fehler, den
 [#421](https://github.com/nolte/gh-plumbing/issues/421) im Branch-Protection-Audit
 gefunden hat. Ein Lesen gilt nach dem Exit-Status von `gh api` als erfolgreich,
@@ -131,11 +138,18 @@ Release keinen History-Rewrite mehr, sondern wieder einen Merge-Commit wie vor
 Ein Aufrufer, der nur `GITHUB_TOKEN` übergibt, kann die klassische
 Branch-Protection meist nicht lesen, denn dieser Endpunkt verlangt
 `administration: read`. Für ein Ziel, das sich noch per Fast-Forward bewegen
-lässt, spielt das keine Rolle. Für ein divergiertes Ziel verweigert der Lauf
-jetzt, statt einen Merge zu versuchen, den GitHub womöglich ablehnt. Die
-Verweigerung nennt zwei Abhilfen: `app-id` und `app-private-key` übergeben,
-damit das Token der Portfolio-App die Protection liest, oder das Ziel zurück
-auf die Release-History bringen, damit es wieder per Fast-Forward vorankommt.
+lässt, spielt das keine Rolle. Für ein divergiertes Ziel versucht der Lauf den
+Merge, wenn die lesbaren Rulesets keine Linear History verlangen, und setzt nie
+zurück. Lehnt GitHub diesen Merge ab oder verlangt ein Ruleset Linear History,
+scheitert der Lauf und nennt zwei Abhilfen: `app-id` und `app-private-key`
+übergeben, damit das Token der Portfolio-App die Protection liest, oder das
+Ziel zurück auf die Release-History bringen, damit es wieder per Fast-Forward
+vorankommt.
+
+Ein per Merge aktualisiertes Ziel bleibt divergiert: Der Merge-Commit erreicht
+`develop` nie, also nimmt jedes spätere Release wieder den Merge-Pfad. Den
+unbestätigten Merge zu verweigern, ließe daher jedes Release eines solchen
+Consumers scheitern; deshalb versucht der Workflow ihn.
 
 Der Verzicht auf `devmasx/merge-branch` übersteht die Überarbeitung: Der
 Merge-Pfad ruft die `/merges`-API direkt auf, die Third-Party-Action bleibt also
