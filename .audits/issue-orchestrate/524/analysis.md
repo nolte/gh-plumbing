@@ -5,7 +5,7 @@ issue: "524"
 classification: "bug"
 secondary-classes: ["security"]
 route: "direct"
-status: draft
+status: approved
 created: "2026-12-09"
 ---
 
@@ -108,8 +108,21 @@ none (fail-closed confirmed by operator 2026-12-08).
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
 | `reusable-release-publish.yml:600` swallows `gh api` error body into uid | class sweep | fixed directly (P2) | `gh api "/users/does-not-exist-zz9q[bot]" --jq .id 2>/dev/null \|\| echo ""` prints the error JSON | — |
+| S1 merge fail-closed reds GITHUB_TOKEN consumers whose target was refreshed by merge (permanently diverged) | diff review @ b72bc51 | fixed directly (be91553, operator-approved 2026-12-09) | ancestry logic + probe matrix | — |
+| S2 unprotected branch + linear-only ruleset now resets instead of refusing | diff review @ b72bc51 | accepted behaviour change, PR Risk / rollout notes | probe cell unprotected/lin → reset | — |
+| S3 guard false negatives (`|| true` outside, `|| {`, prefixes, backticks) | diff review @ b72bc51 | fixed directly (f8a417c) | offending() returned [] | — |
+| N1 merge-base exit 128 read as diverged | diff review @ b72bc51 | fixed directly (be91553) | reproduced rc 128 | — |
+| N2 missing classic fields permissive | diff review @ b72bc51 | fixed directly (be91553) | `{"url":"x"}` → merge | — |
+| N3 imprecise reason/remedy for unreadable rules | diff review @ b72bc51 | fixed directly (be91553) | probe | — |
+| N4 bypass actors, no --paginate, reset backwards, classic PR reviews → GH006 (pre-existing) | diff review @ b72bc51 | filed | — | #525 |
+| re-review: S1/S3/N1–N3 closed, no blocker/should-fix | diff review @ be91553 | — | probe matrix 11×7, 155 tests | — |
+| N-a guard misses `local x=$(gh api …)` | diff review @ be91553 | dismissed for this PR: no occurrence in repo; noted in PR | offending() returned [] | — |
+| N-b cause says unreadable for a partially read classic object | diff review @ be91553 | dismissed: real API always returns the fields | probe onlylin0 | — |
+| N-c S2 not in docs | diff review @ be91553 | fixed via PR Risk / rollout notes | — | — |
 
 ## Dispatch log
 2026-12-09 P1 dispatched to nolte-engineering:fullstack-developer — cd75a03: FF-first, exit-status reads, fail-closed classic/rules, single refusal step with cause; 17 new tests (12 fail on develop), suite 3603 passed; extra: `GET branches/{t}` `.protected==false` as positive "no classic protection" (unprotected 404 otherwise). Masking allowlist entry `classic` removed.
 2026-12-09 P2 dispatched to nolte-engineering:fullstack-developer — a541bd0: uid by exit status + numeric check; guard scripts/tests/test_gh_api_error_capture.py (23 tests; finds exactly the 3 develop hits); suite 3626 passed.
 2026-12-09 P3 dispatched to nolte-shared:audience-doc-author — release.md EN/DE + ADR-001 EN/DE #524 revision; vale 0 errors, mkdocs --strict green. Orchestrator sharpened the "Direct commits to master" warning (EN/DE), which was only true for the reset path.
+2026-12-09 S3 follow-up to nolte-engineering:fullstack-developer — f8a417c (59 guard tests).
+2026-12-09 S1/N1–N3 follow-up to nolte-engineering:fullstack-developer — be91553; suite 3671 passed (orchestrator re-ran: 3671 passed, masking guard PASS).
