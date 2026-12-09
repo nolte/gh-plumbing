@@ -77,6 +77,18 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-shellcheck.yaml
+  # terraform/portfolio-app ships a module and a `terraform test` suite, and
+  # nothing else runs `fmt`, `validate` or `test` on it (#503). No path filter:
+  # it runs on every event this workflow runs on, like its neighbours (#462).
+  # The suite mocks the GitHub provider, so the job needs no secret. Not a
+  # required context, as decided on #503: a registry outage during `init`
+  # turns this job red without blocking a merge.
+  terraform-checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-terraform-checks.yaml
+    with:
+      working_directory: terraform/portfolio-app
   static:
     uses: ./.github/workflows/reusable-pre-commit.yaml
   docs:

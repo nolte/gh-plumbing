@@ -155,6 +155,39 @@ jobs:
 
 ---
 
+## Terraform-Prüfungen
+
+`reusable-terraform-checks.yaml` führt die in Terraform eingebauten Prüfungen auf einem Modul aus. Der Workflow installiert ein festgelegtes Terraform-Release mit [hashicorp/setup-terraform](https://github.com/hashicorp/setup-terraform) und führt im Verzeichnis des Moduls vier Schritte aus, von denen jeder den Job für sich fehlschlagen lässt:
+
+1. `terraform fmt -check -recursive -diff` prüft die Formatierung des Moduls und aller Verzeichnisse darunter.
+2. `terraform init -backend=false -input=false` installiert die Provider. Er liest keinen State.
+3. `terraform validate` prüft die Konfiguration.
+4. `terraform test` führt die `*.tftest.hcl`-Dateien des Moduls aus.
+
+Der Job gibt Terraform keine Zugangsdaten. Ein Test mit `mock_provider` läuft ohne sie; ein Test, der einen echten Provider aufruft, schlägt fehl. Der Workflow braucht nur `contents: read`. `reusable-tf-lint.yaml` führt `tflint` aus und deckt diese Prüfungen nicht ab.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  terraform-checks:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-terraform-checks.yaml@<tag>
+    with:
+      working_directory: terraform/my-module
+```
+
+| Input | Standard | Zweck |
+| --- | --- | --- |
+| `working_directory` | erforderlich | Verzeichnis des Moduls, relativ zur Wurzel des Repositorys. Ein Verzeichnis, das es nicht gibt oder das keine `*.tf`- oder `*.tf.json`-Datei enthält, lässt den Job fehlschlagen. |
+| `terraform_version` | `1.17.3` | Zu installierendes Terraform-Release. Der Standard ist eine feste Version, die dieses Repository von Hand anhebt. Wer auf einen Tag pinnt, bekommt einen neuen Standard erst mit einem neuen Tag. |
+
+!!! info "`mock_provider` braucht Terraform 1.7"
+    `terraform test` mit einem `mock_provider`-Block braucht Terraform 1.7 oder neuer, ebenso `init` und `validate` in einem Verzeichnis, das einen solchen Test enthält. Wer `terraform_version` setzt, wählt 1.7 oder neuer. Das `required_version` des Moduls selbst darf niedriger bleiben: Es gilt für die Nutzer des Moduls, die seine Tests nicht ausführen.
+
+In diesem Repository prüft der Job `terraform/portfolio-app` beim Öffnen, Aktualisieren und Wiedereröffnen eines Pull-Requests, bei jedem Push auf `develop` und `master` und bei einem manuellen Lauf. Er ist kein Required Check. Ein Ausfall der Registry während `init` färbt ihn rot, blockiert aber keinen Merge.
+
+---
+
 ## Zentrale Konfiguration
 
 ```yaml title=".github/workflows/reusable-pre-commit.yaml"

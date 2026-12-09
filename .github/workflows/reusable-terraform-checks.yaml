@@ -1,0 +1,111 @@
+name: Reusable — Terraform Checks
+
+# Runs Terraform's own checks on one module: `fmt`, `validate` and `test`.
+# `reusable-tf-lint.yaml` runs TFLint only, which neither checks formatting
+# nor runs the module's `*.tftest.hcl` files, so a module could drift from
+# `terraform fmt` or break its own tests with every check green (#503).
+#
+# Each check is a step of its own, so the job fails on the first one that
+# fails and the log names it. `init` runs with `-backend=false`: the checks
+# need the providers, not state, and the job carries no credentials. A test
+# suite that talks to a real provider won't pass here; one that uses
+# `mock_provider` will.
+#
+# The workflow delivers no artifact, so it fits a pre-merge job and a `needs:`
+# gate in front of the publishing job of a release path alike.
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: |
+          Directory of the Terraform module, relative to the repository root.
+          `init`, `validate` and `test` run in it, and `fmt` checks it and
+          every directory below it. A directory that doesn't exist or holds
+          no `*.tf` / `*.tf.json` file fails the job, so a typing error can't
+          pass as "nothing to check".
+        required: true
+        type: string
+      terraform_version:
+        description: |
+          Terraform CLI release to install, passed to
+          `hashicorp/setup-terraform`. `terraform test` with `mock_provider`
+          needs 1.7 or later. A concrete version rather than `latest`, so
+          the same commit checks the same way over time; consumers override
+          it through this input.
+        required: false
+        type: string
+        default: "1.17.3"
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform Checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # `init` downloads providers from a registry. A registry that stops
+    # answering would otherwise hold the runner until the default six-hour
+    # job timeout; the checks themselves take a minute or two.
+    timeout-minutes: 15
+    env:
+      # Inputs reach the scripts through the environment, never by
+      # interpolation into them.
+      WORKING_DIRECTORY: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # `terraform_wrapper: false`: the wrapper runs every `terraform` call
+      # through a Node.js script to capture its output as step outputs. No
+      # step reads them, and the plain binary keeps Terraform's own exit
+      # status and output. The action has no cache input, so nothing is
+      # saved after the module's code ran.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+          terraform_wrapper: false
+
+      # `-chdir` fails on a directory that doesn't exist, but an existing
+      # directory without configuration passes all four checks: `validate`
+      # calls an empty root module valid and `test` reports 0 of 0. The
+      # message doesn't repeat the input, so the value can't open a workflow
+      # command (#492).
+      - name: Check the working directory holds a module
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          if [[ ! -d "$WORKING_DIRECTORY" ]]; then
+            echo "::error title=Terraform Checks::Input 'working_directory' is not a directory in the checkout."
+            exit 2
+          fi
+          # Count regular files only: the glob also matches a directory
+          # named `x.tf`, which is no configuration file.
+          files=0
+          for candidate in "$WORKING_DIRECTORY"/*.tf "$WORKING_DIRECTORY"/*.tf.json; do
+            if [[ -f "$candidate" ]]; then
+              files=$((files + 1))
+            fi
+          done
+          if (( files == 0 )); then
+            echo "::error title=Terraform Checks::Input 'working_directory' holds no *.tf or *.tf.json file."
+            exit 2
+          fi
+          terraform version
+
+      - name: terraform fmt
+        run: terraform -chdir="$WORKING_DIRECTORY" fmt -check -recursive -diff
+
+      - name: terraform init
+        run: terraform -chdir="$WORKING_DIRECTORY" init -backend=false -input=false
+
+      - name: terraform validate
+        run: terraform -chdir="$WORKING_DIRECTORY" validate -no-color
+
+      - name: terraform test
+        run: terraform -chdir="$WORKING_DIRECTORY" test -no-color
