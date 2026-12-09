@@ -6,9 +6,11 @@ name: Portfolio — Branch Protection Audit
 # applied, and no commit marks the moment it does.
 #
 # A red run here means some repository declares protection GitHub is not
-# enforcing. Treat it as a real finding, not as flakiness -- see issue #387,
-# where the same condition went unnoticed long enough that a merge which should
-# have been blocked went through.
+# enforcing, or the token could not read a single repository's settings.
+# Treat it as a real finding, not as flakiness -- see issue #387, where the
+# same condition went unnoticed long enough that a merge which should have
+# been blocked went through. A repository that could only be read in part is
+# reported as unreadable with a warning and keeps the run green (#490).
 
 on:
   schedule:
@@ -40,9 +42,15 @@ jobs:
       repos: ${{ inputs.repos || '' }}
       branch: ${{ inputs.branch || 'develop' }}
       # Reading protection across the portfolio needs more reach than this
-      # workflow's own GITHUB_TOKEN has. Without the App the audit reports
-      # every other repository as unreadable, which it flags rather than
-      # mistaking for "unprotected".
+      # workflow's own GITHUB_TOKEN has. The App holds no administration
+      # permission on purpose (docs/en/portfolio-app/setup.md), so classic
+      # protection stays unknown even with it: a repository no ruleset fully
+      # covers is reported as unreadable with a warning, not failed (#490).
+      # Without PORTFOLIO_APP_ID the reusable skips the token step and audits
+      # with this GITHUB_TOKEN. It still reads this repository's settings, so
+      # the "read nothing" floor doesn't fire; repositories it can't read are
+      # reported as unreadable with a warning. With the ID set but no private
+      # key, the token step fails and so does the run.
       app-id: ${{ vars.PORTFOLIO_APP_ID }}
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}

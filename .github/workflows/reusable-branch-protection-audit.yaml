@@ -69,7 +69,9 @@ jobs:
         # Not continue-on-error, unlike the release workflows: there the
         # fallback still does useful work, whereas here a degraded token makes
         # every repository look unreadable or unprotected. A wrong answer is
-        # worse than no answer for an audit.
+        # worse than no answer for an audit. (Unreadable alone is reported
+        # with a warning and doesn't fail the run, #490; a token that reads
+        # no repository's settings does.)
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ inputs.app-id }}

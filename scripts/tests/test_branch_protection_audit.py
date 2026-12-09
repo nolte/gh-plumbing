@@ -12,7 +12,10 @@ the network or needs a token.
 
 from __future__ import annotations
 
+import email.message
 import importlib.util
+import io
+import json
 import pathlib
 import re
 
@@ -298,3 +301,376 @@ def test_the_summary_encodes_settings_and_api_text(stub):
 def test_a_note_without_a_markdown_form_is_encoded_whole():
     result = {"repo": REPO, "branch": BRANCH, "status": "drift", "notes": [f"raw {HOSTILE}"]}
     assert f"- {audit.md_code('raw ' + HOSTILE)}" in audit.render([result])
+
+
+# --- #490: `unreadable` is reported, not failed -------------------------------
+
+READ_ALL = ("static / Static CI Tests", "docs / MkDocs Build", "actionlint / Workflow Lint")
+
+# Per-repository answers: (settings, rules, protection). Forbidden in any slot
+# is a refused read; None for protection is "no classic protection".
+OK = (DECLARES_THREE, [], classic_payload(*READ_ALL))
+DRIFT = (DECLARES_THREE, [], classic_payload("static / Static CI Tests"))
+UNPROTECTED = (DECLARES_THREE, [], None)
+CLASSIC_REFUSED = (DECLARES_THREE, ruleset_payload("docs / MkDocs Build"), audit.Forbidden)
+NOTHING_READ = (audit.Forbidden, audit.Forbidden, audit.Forbidden)
+
+
+@pytest.fixture
+def portfolio(monkeypatch, capsys, tmp_path):
+    """Run main() over `repos`, a {name: answers} map; return (exit, stdout, stderr, summary)."""
+
+    def run(repos, *args):
+        def answers(path):
+            name = "/".join(path.split("/")[1:3])
+            return repos[name]
+
+        def fake_yaml(repo, path, token):
+            if repo == audit.COMMONS_REPO:
+                return {}
+            settings = repos[repo][0]
+            if settings is audit.Forbidden:
+                raise audit.Forbidden(path)
+            return settings
+
+        def fake_api(path, token):
+            if path.startswith("users/"):
+                return []
+            payload = answers(path)[1 if "/rules/branches/" in path else 2]
+            if payload is audit.Forbidden:
+                raise audit.Forbidden(path)
+            return payload
+
+        summary = tmp_path / "summary.md"
+        monkeypatch.setattr(audit, "api", fake_api)
+        monkeypatch.setattr(audit, "read_yaml_file", fake_yaml)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        monkeypatch.setattr("sys.argv", ["audit", *args, *repos])
+        status = audit.main()
+        out, err = capsys.readouterr()
+        return status, out, err, summary.read_text(encoding="utf-8")
+
+    return run
+
+
+def commands(stream, kind):
+    return [line for line in stream.splitlines() if line.startswith(f"::{kind}::")]
+
+
+def test_unreadable_alone_passes_with_one_warning(portfolio):
+    """Criterion 1: the worst status is `unreadable`, so the run is green."""
+    status, out, err, _ = portfolio({"nolte/a": CLASSIC_REFUSED, "nolte/b": OK})
+
+    assert status == 0
+    assert commands(err, "error") == []
+    warnings = commands(err, "warning")
+    assert len(warnings) == 1
+    assert "1 of 2 repositories could not be read completely" in warnings[0]
+
+
+@pytest.mark.parametrize("failing", [DRIFT, UNPROTECTED], ids=["drift", "unprotected"])
+def test_drift_and_unprotected_still_fail_beside_unreadable(portfolio, failing):
+    """Criterion 1: only `unreadable` stops failing the run."""
+    status, _, err, _ = portfolio({"nolte/a": CLASSIC_REFUSED, "nolte/b": failing})
+
+    assert status == 1
+    assert commands(err, "error") == [
+        "::error::1 repositories do not enforce their declared branch protection"
+    ]
+    assert len(commands(err, "warning")) == 1
+
+
+def test_exit_zero_keeps_reporting_drift_without_failing(portfolio):
+    """Criterion 4: --exit-zero still means "report drift, don't fail"."""
+    status, out, err, _ = portfolio({"nolte/a": DRIFT}, "--exit-zero")
+
+    assert status == 0
+    assert commands(err, "error") == []
+    assert "| drift |" in out
+
+
+def test_headline_counts_failing_and_unreadable_apart(portfolio):
+    """Criterion 2: a green run with unknowns must not read as "all enforced"."""
+    _, out, _, summary = portfolio(
+        {"nolte/a": CLASSIC_REFUSED, "nolte/b": DRIFT, "nolte/c": OK, "nolte/d": NOTHING_READ}
+    )
+
+    for report in (out, summary):
+        assert "**1 of 4** surveyed repositories do not enforce what they declare." in report
+        assert "**2 of 4** could not be read completely" in report
+        assert "do not enforce what they declare, or could not be read" not in report
+
+
+def test_nothing_readable_fails_closed(portfolio):
+    """Criterion 3: a token that reads no settings.yml has audited nothing."""
+    status, _, err, _ = portfolio({"nolte/a": NOTHING_READ, "nolte/b": NOTHING_READ})
+
+    assert status == 1
+    errors = commands(err, "error")
+    assert len(errors) == 1
+    assert "could not read .github/settings.yml in any of the 2 surveyed repositories" in errors[0]
+
+
+def test_nothing_readable_fails_even_with_exit_zero(portfolio):
+    """Criterion 3: like a 401, a token that reads nothing isn't drift to waive."""
+    status, _, err, _ = portfolio({"nolte/a": NOTHING_READ}, "--exit-zero")
+
+    assert status == 1
+    assert len(commands(err, "error")) == 1
+
+
+def test_one_readable_settings_lifts_the_floor(portfolio):
+    """Criterion 3 is a floor, not a ratio: one read repository is an audit."""
+    status, _, err, _ = portfolio({"nolte/a": NOTHING_READ, "nolte/b": OK})
+
+    assert status == 0
+    assert commands(err, "error") == []
+    assert len(commands(err, "warning")) == 1
+
+
+def test_empty_survey_passes_as_before(portfolio):
+    """Criterion 3: zero repositories surveyed keeps today's behaviour, exit 0."""
+    status, out, err, _ = portfolio({})
+
+    assert status == 0
+    assert err == ""
+    assert "**0 of 0** surveyed repositories do not enforce what they declare." in out
+
+
+def test_a_rejected_token_still_fails(monkeypatch):
+    """Criterion 3: a 401 keeps ending the run as it did."""
+    def reject(req):
+        raise audit.urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", reject)
+    with pytest.raises(SystemExit, match=r"^::error::the token was rejected \(401\)"):
+        audit.api("repos/nolte/example/contents/x", "t")
+
+
+def test_statuses_and_detail_lines_are_unchanged(portfolio):
+    """Criterion 4: only the exit status and the headline moved."""
+    _, out, _, _ = portfolio({"nolte/a": CLASSIC_REFUSED, "nolte/b": NOTHING_READ})
+
+    assert "| `nolte/a` | `develop` | 3 | 1 | unreadable |" in out
+    assert "| `nolte/b` | `develop` | 0 | 0 | unreadable |" in out
+    assert "- the token may not read this repository's contents" in out
+    assert "classic protection could not be read, so this is unknown rather than proven drift" in out
+
+
+INJECTED = "x\n::warning::injected\r::error::too\u2028::notice::three"
+
+
+def test_no_printed_line_can_start_a_workflow_command(portfolio):
+    """Criterion 2: settings.yml text reaches the log; it must stay one line.
+
+    A context name with a line break used to print a line of its own, and a
+    log line that starts with `::` is a workflow command.
+    """
+    settings = {
+        "_extends": INJECTED,
+        "branches": [{"name": BRANCH, "protection": {"required_status_checks": {"contexts": [INJECTED]}}}],
+    }
+    status, out, err, _ = portfolio({"nolte/a": (settings, [], classic_payload(INJECTED + "!")),
+                                     "nolte/b": CLASSIC_REFUSED})
+
+    assert status == 1
+    assert [line for line in out.splitlines() if line.startswith("::")] == []
+    assert [line.split("::")[1] for line in err.splitlines()] == ["warning", "error"]
+    assert "x?::warning::injected?::error::too?::notice::three" in out
+
+
+def test_log_text_neutralises_the_legacy_command_syntax():
+    """The runner also reads `##[command]` anywhere in a line, not only at its start."""
+    assert audit.log_text("x ##[error]pwn") == "x #?[error]pwn"
+    assert "##[" not in audit.log_text("###[x] #\n#[y] \u2028 \u2029")
+
+
+def test_repository_and_branch_names_cannot_start_a_legacy_command(portfolio):
+    """Repository and branch names in the plain report go through log_text() too."""
+    hostile = "nolte/a ##[error]R"
+    status, out, _, _ = portfolio({hostile: CLASSIC_REFUSED}, "--branch", "dev\n::error::BR ##[error]B")
+
+    assert status == 0
+    assert "##[" not in out
+    assert [line for line in out.splitlines() if line.startswith("::")] == []
+    assert "`nolte/a #?[error]R`" in out and "`dev?::error::BR #?[error]B`" in out
+
+
+def test_enforce_admins_and_strict_go_through_log_text():
+    """Both are printed as the API returned them; they get no free pass."""
+    value = "x\n::error::y ##[error]z"
+    result = {"repo": REPO, "branch": BRANCH, "status": "ok", "notes": ["n"],
+              "restrictions": "null", "enforce_admins": value, "strict": value}
+
+    plain = audit.render([result], markdown=False)
+
+    assert [line for line in plain.splitlines() if line.startswith("::")] == []
+    assert "##[" not in plain
+    assert "`enforce_admins`: x?::error::y #?[error]z, `strict`: x?::error::y #?[error]z" in plain
+
+
+def test_classic_refused_everywhere_is_reported_not_failed(portfolio):
+    """The #490 scenario: settings read, classic refused, a gap no ruleset covers.
+
+    That is every repository under the portfolio App. Each is `unreadable`, and
+    the run is green with one warning -- the floor only fires when no
+    settings.yml was read at all, not when every status is `unreadable`.
+    """
+    status, out, err, _ = portfolio({"nolte/a": CLASSIC_REFUSED, "nolte/b": CLASSIC_REFUSED})
+
+    assert status == 0
+    assert commands(err, "error") == []
+    assert commands(err, "warning") == [
+        "::warning::2 of 2 repositories could not be read completely; their status "
+        "is unreadable, which is unknown rather than proven drift, and doesn't fail the run"
+    ]
+    rows = [line for line in out.splitlines() if line.startswith("| `nolte/")]
+    assert len(rows) == 2 and all(row.endswith("| unreadable |") for row in rows)
+
+
+SECONDARY_LIMIT = b'{"message":"You have exceeded a secondary rate limit."}'
+NOT_ACCESSIBLE = b'{"message":"Resource not accessible by integration"}'
+
+
+def refuse(code, body=None, **headers):
+    """An urlopen that answers every request with `code`, `headers` and `body`."""
+    message = email.message.Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+
+    def answer(req):
+        fp = None if body is None else io.BytesIO(body)
+        raise audit.urllib.error.HTTPError(req.full_url, code, "refused", message, fp)
+
+    return answer
+
+
+@pytest.mark.parametrize("code, body, headers", [
+    (403, None, {"x_ratelimit_remaining": "0"}),
+    (403, None, {"retry_after": "60"}),
+    (429, None, {"retry_after": "60"}),
+    (429, None, {"X_RateLimit_Remaining": "0"}),
+    (403, SECONDARY_LIMIT, {"x_ratelimit_remaining": "4000"}),
+    (429, None, {}),
+], ids=[
+    "403-remaining-0", "403-retry-after", "429-retry-after", "429-remaining-0",
+    "403-secondary-limit-body", "429-bare",
+])
+def test_a_rate_limit_fails_the_run(monkeypatch, code, body, headers):
+    """A rate limit isn't a permission gap; as Forbidden it ended a cut-short run green."""
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(code, body, **headers))
+    with pytest.raises(SystemExit, match=r"^::error::the API rate limit was hit\. ") as caught:
+        audit.api("repos/nolte/example/branches/develop/protection", "t")
+    assert "secondary" not in str(caught.value)
+
+
+@pytest.mark.parametrize("body", [None, NOT_ACCESSIBLE], ids=["no-body", "permission-body"])
+def test_a_plain_403_is_still_unreadable(monkeypatch, body):
+    """With rate limit left, a 403 is the permission gap it always was."""
+    def urlopen(req):
+        if "/rules/branches/" in req.full_url:
+            return io.BytesIO(json.dumps(ruleset_payload("docs / MkDocs Build")).encode())
+        return refuse(403, body, x_ratelimit_remaining="4999")(req)
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(audit, "read_yaml_file", lambda *a, **k: DECLARES_THREE)
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert result["status"] == "unreadable"
+    assert result["classic"] is None and result["ruleset"] == ["docs / MkDocs Build"]
+
+
+# --- the ruleset read follows pagination (#490 P2) ------------------------------
+
+# 100 is the most GitHub returns per page, so the audit asks for it.
+FILLER = [{"type": "deletion", "parameters": {}}] * 100
+
+
+@pytest.fixture
+def paged(monkeypatch):
+    """Stub the rules endpoint page by page; `pages` maps a page number to its answer."""
+
+    def configure(pages, protection=None):
+        seen = []
+
+        def fake_api(path, token):
+            if "/rules/branches/" not in path:
+                return protection
+            # A read without paging parameters gets what GitHub sends it: page 1.
+            match = re.search(r"[?&]per_page=(\d+)&page=(\d+)$", path)
+            page = int(match.group(2)) if match else 1
+            assert not match or int(match.group(1)) == 100
+            seen.append(page)
+            payload = pages.get(page, [])
+            if payload is audit.Forbidden:
+                raise audit.Forbidden(path)
+            return payload
+
+        monkeypatch.setattr(audit, "api", fake_api)
+        monkeypatch.setattr(audit, "read_yaml_file", lambda *a, **k: DECLARES_THREE)
+        return seen
+
+    return configure
+
+
+def test_a_status_check_rule_on_the_second_page_is_enforced(paged):
+    """A rule beyond the first page gates a merge like any other."""
+    seen = paged({1: FILLER, 2: ruleset_payload(*READ_ALL)})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert result["ruleset"] == sorted(READ_ALL)
+    assert result["status"] == "ok"
+    assert seen == [1, 2]
+
+
+def test_a_full_last_page_reads_one_empty_page_more(paged):
+    seen = paged({1: FILLER})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert seen == [1, 2]
+    assert result["ruleset"] == []
+
+
+def test_a_refused_later_page_keeps_the_note_and_the_earlier_rules(paged):
+    """A 403 on any page is the "may not read rulesets" case it always was."""
+    paged({1: ruleset_payload("docs / MkDocs Build") + FILLER[1:], 2: audit.Forbidden})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert any("may not read rulesets" in n for n in result["notes"])
+    assert result["ruleset"] == ["docs / MkDocs Build"], "what page 1 returned still gates"
+    assert result["status"] == "drift"
+
+
+def test_a_refused_first_page_keeps_the_note(paged):
+    paged({1: audit.Forbidden})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert any("may not read rulesets" in n for n in result["notes"])
+    assert result["ruleset"] == []
+    assert result["status"] == "unprotected"
+
+
+def test_a_404_on_the_rules_means_no_rules(paged):
+    seen = paged({1: None}, protection=classic_payload(*READ_ALL))
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert seen == [1]
+    assert result["ruleset"] == []
+    assert result["status"] == "ok"
+    assert not any("rulesets" in n for n in result["notes"])
+
+
+@pytest.mark.parametrize("body", [{"message": "Moved"}, "rules"], ids=["dict", "str"])
+def test_a_rules_body_that_is_not_a_list_fails_the_run(paged, body):
+    """Read as "no rules", it reported enforcement missing on no evidence."""
+    paged({1: body}, protection=classic_payload(*READ_ALL))
+
+    with pytest.raises(SystemExit, match=r"^::error::a ruleset read returned something other than a list\. "):
+        audit.audit_repo(REPO, BRANCH, {}, "t")

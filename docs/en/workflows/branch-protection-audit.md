@@ -62,13 +62,15 @@ jobs:
 | `ok` | Everything declared is enforced, by either mechanism. |
 | `drift` | A declared context is enforced by neither. This is the finding the audit exists for. |
 | `unprotected` | Contexts are declared and nothing enforces anything. |
-| `unreadable` | At least one endpoint refused the read, so part of the answer is unknown. |
+| `unreadable` | At least one endpoint refused the read, so part of the answer is unknown. The run reports it with a warning and doesn't fail on it. |
 | `no-settings` | The repository has no `.github/settings.yml`. |
 
 `unreadable` isn't `unprotected`. A refused read tells you nothing about the branch, and reporting it as unprotected would send somebody to "fix" a repository that's correctly configured.
 
-!!! warning "The App token needs `administration: read`"
-    Reading classic branch protection requires that permission. The ruleset endpoint doesn't. An App holding only the latter reports `unreadable` with the ruleset contexts counted and the classic half unknown—accurate, but only half an answer. See [issue #387](https://github.com/nolte/gh-plumbing/issues/387).
+!!! warning "The portfolio App can't read classic protection"
+    Reading classic branch protection requires `administration: read`. The ruleset endpoint doesn't. The portfolio App holds no `administration` permission on purpose, see the [setup](../portfolio-app/setup.md). With its token the classic half stays unknown. A repository whose declared contexts a ruleset doesn't cover is then `unreadable`, with the ruleset contexts counted. See [issue #387](https://github.com/nolte/gh-plumbing/issues/387).
+
+    `unreadable` doesn't fail the run. The summary counts it apart from the failures, and the run prints a warning with the count. The run still fails when a repository is `drift` or `unprotected`, and when the token can't read `.github/settings.yml` in any surveyed repository, since such a token audits nothing. It also fails when the API rate limit is hit, or a ruleset read returns something that isn't a list. See [issue #490](https://github.com/nolte/gh-plumbing/issues/490).
 
 ---
 
