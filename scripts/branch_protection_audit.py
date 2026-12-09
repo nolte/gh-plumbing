@@ -76,9 +76,11 @@ def log_text(value) -> str:
 
     A line break in a context name or `_extends` value would start a new log
     line, and a log line that starts with `::` is a workflow command. Control
-    characters become a question mark, as in md_enc(); nothing else changes.
+    characters become a question mark, as in md_enc(). `##[` -- the runner's
+    older command syntax, read anywhere in a line -- becomes `#?[`, as in
+    scripts/checkout_credentials.py. Nothing else changes.
     """
-    return re.sub(r"[\x00-\x1f\x7f-\x9f  ]", "?", str(value))
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", "?", str(value)).replace("##[", "#?[")
 
 
 class Note(str):
@@ -141,6 +143,18 @@ def api(path: str, token: str):
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
+        headers = exc.headers or {}
+        if exc.code in (403, 429) and (
+            headers.get("x-ratelimit-remaining") == "0" or headers.get("retry-after") is not None
+        ):
+            # A rate limit is not a permission gap. Read as Forbidden, it made
+            # every later repository `unreadable` -- a warning, not a failure
+            # (#490) -- so a run cut short by the limit ended green.
+            raise SystemExit(
+                "::error::the API rate limit was hit. An audit that stopped "
+                "reading part-way must fail loudly, not report the rest of the "
+                "portfolio as unreadable."
+            ) from exc
         if exc.code == 403:
             raise Forbidden(path) from exc
         if exc.code == 401:
@@ -163,7 +177,9 @@ def api_list(path: str, token: str) -> list:
     enforcement. Pages are read until one comes back short or empty, as the
     repository listing in main() does. A 404 ends the list (on the first page
     it means "nothing here", as with api()). A 403 on any page raises
-    Forbidden carrying the items the earlier pages returned.
+    Forbidden carrying the items the earlier pages returned. Any other body
+    that isn't a list ends the run: read as "no rules", it would report
+    enforcement as missing on evidence the audit never had.
     """
     items: list = []
     separator = "&" if "?" in path else "?"
@@ -173,7 +189,17 @@ def api_list(path: str, token: str) -> list:
             batch = api(f"{path}{separator}per_page={PER_PAGE}&page={page}", token)
         except Forbidden as exc:
             raise Forbidden(path, items) from exc
-        if not isinstance(batch, list) or not batch:
+        if batch is None:
+            return items
+        if not isinstance(batch, list):
+            # The path carries the repository and branch names, which are
+            # input text: the message stays fixed.
+            raise SystemExit(
+                "::error::a ruleset read returned something other than a list. "
+                "An audit that cannot parse the answer must fail loudly, not "
+                "count it as no rules."
+            )
+        if not batch:
             return items
         items += batch
         if len(batch) < PER_PAGE:
@@ -561,7 +587,8 @@ def main() -> int:
     parser.add_argument(
         "--exit-zero",
         action="store_true",
-        help="report drift without failing; for an initial survey, not for the schedule",
+        help="report drift without failing; for an initial survey, not for the schedule. "
+             "A token that reads no repository's settings still fails the run",
     )
     args = parser.parse_args()
 

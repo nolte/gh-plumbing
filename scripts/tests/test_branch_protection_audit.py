@@ -12,7 +12,10 @@ the network or needs a token.
 
 from __future__ import annotations
 
+import email.message
 import importlib.util
+import io
+import json
 import pathlib
 import re
 
@@ -455,7 +458,7 @@ def test_statuses_and_detail_lines_are_unchanged(portfolio):
     assert "classic protection could not be read, so this is unknown rather than proven drift" in out
 
 
-INJECTED = "x\n::warning::injected\r::error::too ::notice::three"
+INJECTED = "x\n::warning::injected\r::error::too\u2028::notice::three"
 
 
 def test_no_printed_line_can_start_a_workflow_command(portfolio):
@@ -475,6 +478,96 @@ def test_no_printed_line_can_start_a_workflow_command(portfolio):
     assert [line for line in out.splitlines() if line.startswith("::")] == []
     assert [line.split("::")[1] for line in err.splitlines()] == ["warning", "error"]
     assert "x?::warning::injected?::error::too?::notice::three" in out
+
+
+def test_log_text_neutralises_the_legacy_command_syntax():
+    """The runner also reads `##[command]` anywhere in a line, not only at its start."""
+    assert audit.log_text("x ##[error]pwn") == "x #?[error]pwn"
+    assert "##[" not in audit.log_text("###[x] #\n#[y] \u2028 \u2029")
+
+
+def test_repository_and_branch_names_cannot_start_a_legacy_command(portfolio):
+    """Repository and branch names in the plain report go through log_text() too."""
+    hostile = "nolte/a ##[error]R"
+    status, out, _, _ = portfolio({hostile: CLASSIC_REFUSED}, "--branch", "dev\n::error::BR ##[error]B")
+
+    assert status == 0
+    assert "##[" not in out
+    assert [line for line in out.splitlines() if line.startswith("::")] == []
+    assert "`nolte/a #?[error]R`" in out and "`dev?::error::BR #?[error]B`" in out
+
+
+def test_enforce_admins_and_strict_go_through_log_text():
+    """Both are printed as the API returned them; they get no free pass."""
+    value = "x\n::error::y ##[error]z"
+    result = {"repo": REPO, "branch": BRANCH, "status": "ok", "notes": ["n"],
+              "restrictions": "null", "enforce_admins": value, "strict": value}
+
+    plain = audit.render([result], markdown=False)
+
+    assert [line for line in plain.splitlines() if line.startswith("::")] == []
+    assert "##[" not in plain
+    assert "`enforce_admins`: x?::error::y #?[error]z, `strict`: x?::error::y #?[error]z" in plain
+
+
+def test_classic_refused_everywhere_is_reported_not_failed(portfolio):
+    """The #490 scenario: settings read, classic refused, a gap no ruleset covers.
+
+    That is every repository under the portfolio App. Each is `unreadable`, and
+    the run is green with one warning -- the floor only fires when no
+    settings.yml was read at all, not when every status is `unreadable`.
+    """
+    status, out, err, _ = portfolio({"nolte/a": CLASSIC_REFUSED, "nolte/b": CLASSIC_REFUSED})
+
+    assert status == 0
+    assert commands(err, "error") == []
+    assert commands(err, "warning") == [
+        "::warning::2 of 2 repositories could not be read completely; their status "
+        "is unreadable, which is unknown rather than proven drift, and doesn't fail the run"
+    ]
+    rows = [line for line in out.splitlines() if line.startswith("| `nolte/")]
+    assert len(rows) == 2 and all(row.endswith("| unreadable |") for row in rows)
+
+
+def refuse(code, **headers):
+    """An urlopen that answers every request with `code` and `headers`."""
+    message = email.message.Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+
+    def answer(req):
+        raise audit.urllib.error.HTTPError(req.full_url, code, "refused", message, None)
+
+    return answer
+
+
+@pytest.mark.parametrize("code, headers", [
+    (403, {"x_ratelimit_remaining": "0"}),
+    (403, {"retry_after": "60"}),
+    (429, {"retry_after": "60"}),
+    (429, {"X_RateLimit_Remaining": "0"}),
+], ids=["403-remaining-0", "403-retry-after", "429-retry-after", "429-remaining-0"])
+def test_a_rate_limit_fails_the_run(monkeypatch, code, headers):
+    """A rate limit isn't a permission gap; as Forbidden it ended a cut-short run green."""
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(code, **headers))
+    with pytest.raises(SystemExit, match=r"^::error::the API rate limit was hit\. "):
+        audit.api("repos/nolte/example/branches/develop/protection", "t")
+
+
+def test_a_plain_403_is_still_unreadable(monkeypatch):
+    """With rate limit left, a 403 is the permission gap it always was."""
+    def urlopen(req):
+        if "/rules/branches/" in req.full_url:
+            return io.BytesIO(json.dumps(ruleset_payload("docs / MkDocs Build")).encode())
+        return refuse(403, x_ratelimit_remaining="4999")(req)
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(audit, "read_yaml_file", lambda *a, **k: DECLARES_THREE)
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert result["status"] == "unreadable"
+    assert result["classic"] is None and result["ruleset"] == ["docs / MkDocs Build"]
 
 
 # --- the ruleset read follows pagination (#490 P2) ------------------------------
@@ -560,3 +653,12 @@ def test_a_404_on_the_rules_means_no_rules(paged):
     assert result["ruleset"] == []
     assert result["status"] == "ok"
     assert not any("rulesets" in n for n in result["notes"])
+
+
+@pytest.mark.parametrize("body", [{"message": "Moved"}, "rules"], ids=["dict", "str"])
+def test_a_rules_body_that_is_not_a_list_fails_the_run(paged, body):
+    """Read as "no rules", it reported enforcement missing on no evidence."""
+    paged({1: body}, protection=classic_payload(*READ_ALL))
+
+    with pytest.raises(SystemExit, match=r"^::error::a ruleset read returned something other than a list\. "):
+        audit.audit_repo(REPO, BRANCH, {}, "t")

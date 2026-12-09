@@ -70,7 +70,7 @@ jobs:
 !!! warning "The portfolio App can't read classic protection"
     Reading classic branch protection requires `administration: read`. The ruleset endpoint doesn't. The portfolio App holds no `administration` permission on purpose, see the [setup](../portfolio-app/setup.md). With its token the classic half stays unknown. A repository whose declared contexts a ruleset doesn't cover is then `unreadable`, with the ruleset contexts counted. See [issue #387](https://github.com/nolte/gh-plumbing/issues/387).
 
-    `unreadable` doesn't fail the run. The summary counts it apart from the failures, and the run prints a warning with the count. The run still fails when a repository is `drift` or `unprotected`, and when the token can't read `.github/settings.yml` in any surveyed repository, since such a token audits nothing. See [issue #490](https://github.com/nolte/gh-plumbing/issues/490).
+    `unreadable` doesn't fail the run. The summary counts it apart from the failures, and the run prints a warning with the count. The run still fails when a repository is `drift` or `unprotected`, and when the token can't read `.github/settings.yml` in any surveyed repository, since such a token audits nothing. It also fails when the API rate limit is hit, or a ruleset read returns something that isn't a list. See [issue #490](https://github.com/nolte/gh-plumbing/issues/490).
 
 ---
 

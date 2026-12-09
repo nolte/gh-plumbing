@@ -46,8 +46,11 @@ jobs:
       # permission on purpose (docs/en/portfolio-app/setup.md), so classic
       # protection stays unknown even with it: a repository no ruleset fully
       # covers is reported as unreadable with a warning, not failed (#490).
-      # Without the App the audit reads no other repository's settings, and
-      # a run that reads none fails rather than passing as healthy.
+      # Without PORTFOLIO_APP_ID the reusable skips the token step and audits
+      # with this GITHUB_TOKEN. It still reads this repository's settings, so
+      # the "read nothing" floor doesn't fire; repositories it can't read are
+      # reported as unreadable with a warning. With the ID set but no private
+      # key, the token step fails and so does the run.
       app-id: ${{ vars.PORTFOLIO_APP_ID }}
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
