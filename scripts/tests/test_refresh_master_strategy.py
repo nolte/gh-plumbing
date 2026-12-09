@@ -12,13 +12,23 @@ ancestry, the pushes and their flags are git's own.
 printed its error body to stdout, the step took that body for readable
 protection with every restriction off, merged into a linear-history master and
 got a 409 -- where a plain fast-forward would have worked.
+
+#525: a pull-request requirement (a `pull_request` ruleset rule or classic
+required reviews) no longer skips the write: it is attempted, and a push GitHub
+rejects fails the job through the refusal step with a diagnosis. A target that
+already contains the release commit is never moved, and the rules read is
+paginated. The `job` fixture evaluates each step's real `if:` and `env:` from
+the workflow file, so the wiring between the steps is the file's own.
 """
 
 from __future__ import annotations
 
+import pathlib
+import re
 import shutil
 
 import pytest
+import yaml
 
 from test_workflow_command_injection import commands, git, run  # noqa: F401 -- `run` is a fixture
 
@@ -30,14 +40,20 @@ REFUSE = "Refuse: no permitted write path"
 NOT_FOUND = '{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}'
 
 # Like the real gh, a failed call prints the error body to STDOUT and exits
-# non-zero. Each endpoint's body and exit status are set per test.
+# non-zero. Each endpoint's body and exit status are set per test. With
+# `--paginate`, gh prints each page's body after the previous one; the stub's
+# rules endpoint has a second page (STUB_RULES_PAGE2) only then.
 GH_STUB = r"""#!/usr/bin/env bash
 echo "gh $*" >> "$STUB_LOG"
 reply() { printf '%s\n' "$1"; exit "$2"; }
 case "$2" in
-  */merges) reply '{"sha":"0000000000000000000000000000000000000000"}' "${STUB_MERGE_EXIT:-0}" ;;
+  */merges) reply "${STUB_MERGE_BODY:-{\"sha\":\"0000000000000000000000000000000000000000\"\}}" "${STUB_MERGE_EXIT:-0}" ;;
   */protection) reply "${STUB_PROT:-$NOT_FOUND}" "${STUB_PROT_EXIT:-1}" ;;
-  */rules/branches/*) reply "${STUB_RULES:-[]}" "${STUB_RULES_EXIT:-0}" ;;
+  */rules/branches/*)
+    case " $* " in
+      *" --paginate "*) reply "${STUB_RULES:-[]}${STUB_RULES_PAGE2:-}" "${STUB_RULES_EXIT:-0}" ;;
+      *) reply "${STUB_RULES:-[]}" "${STUB_RULES_EXIT:-0}" ;;
+    esac ;;
   */branches/*) reply "${STUB_BRANCH:-{\"protected\":true\}}" "${STUB_BRANCH_EXIT:-0}" ;;
   *) exit 2 ;;
 esac
@@ -46,10 +62,67 @@ esac
 LINEAR_NO_FORCE = '{"required_linear_history":{"enabled":true},"allow_force_pushes":{"enabled":false}}'
 LINEAR_FORCE = '{"required_linear_history":{"enabled":true},"allow_force_pushes":{"enabled":true}}'
 MERGE_OK = '{"required_linear_history":{"enabled":false},"allow_force_pushes":{"enabled":false}}'
+# Classic protection as GitHub returns it with "Require a pull request before
+# merging" on: the key is present only when the requirement is.
+REVIEWS = ('{"required_linear_history":{"enabled":true},"allow_force_pushes":{"enabled":false},'
+           '"required_pull_request_reviews":{"required_approving_review_count":1}}')
+PR_RULE = '[{"type":"pull_request","parameters":{"required_approving_review_count":1}}]'
+
+# What GitHub answers a push that a ruleset or branch protection forbids,
+# shaped like GH013/GH006, with a line that would open a workflow command if
+# it reached the log unmasked.
+REJECTING_HOOK = r"""#!/usr/bin/env bash
+echo "error: GH013: Repository rule violations found for refs/heads/master." >&2
+echo "- Changes must be made through a pull request. ##[warning]injected" >&2
+exit 1
+"""
+
+WORKFLOW_DOC = yaml.safe_load(
+    (pathlib.Path(__file__).resolve().parents[2] / ".github" / "workflows" / WORKFLOW).read_text(encoding="utf-8"))
+STEPS = {s.get("name"): s for s in WORKFLOW_DOC["jobs"]["refresh_presentation_branch"]["steps"]}
+EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 
 
 def outputs(text: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in text.splitlines() if line)
+
+
+def _term(term: str, ctx: dict[str, str]) -> str:
+    term = term.strip()
+    if term.startswith("'") and term.endswith("'"):
+        return term[1:-1]
+    return ctx.get(term, "")
+
+
+def _value(expr: str, ctx: dict[str, str]) -> str:
+    """`a || b` as a value: the first non-empty operand, as the runner does."""
+    for term in expr.split("||"):
+        if v := _term(term, ctx):
+            return v
+    return ""
+
+
+def _condition(expr: str, ctx: dict[str, str]) -> bool:
+    """The `if:` subset this workflow uses: `x == 'l'`, `x != 'l'`, joined by `&&` and `||`."""
+    def atom(a: str) -> bool:
+        for op in ("==", "!="):
+            if op in a:
+                left, right = a.split(op, 1)
+                return (_term(left, ctx) == _term(right, ctx)) == (op == "==")
+        return _term(a, ctx) != ""
+    return any(all(atom(a) for a in alt.split("&&")) for alt in expr.split("||"))
+
+
+def step_env(name: str, ctx: dict[str, str]) -> dict[str, str]:
+    return {k: EXPRESSION.sub(lambda m: _value(m.group(1), ctx), str(v))
+            for k, v in (STEPS[name].get("env") or {}).items()}
+
+
+def step_runs(name: str, ctx: dict[str, str]) -> bool:
+    cond = STEPS[name].get("if")
+    if cond is None:
+        return True
+    return _condition(EXPRESSION.sub(lambda m: m.group(1), str(cond)), ctx)
 
 
 @pytest.fixture
@@ -83,7 +156,23 @@ def repos(tmp_path):
         git(seed, "push", "-q", "origin", f"{side}:refs/heads/master")
         return side
 
-    return {"origin": origin, "work": work, "base": base, "release": release, "diverge": diverge}
+    def ahead() -> str:
+        """Put origin's master on a child of the release commit (#525, G3)."""
+        git(seed, "checkout", "-q", "-b", "later", release)
+        (seed / "f").write_text("later\n", encoding="utf-8")
+        git(seed, "commit", "-q", "-am", "later")
+        later = git(seed, "rev-parse", "HEAD")
+        git(seed, "push", "-q", "origin", f"{later}:refs/heads/master")
+        return later
+
+    def reject_pushes() -> None:
+        """Make origin refuse every ref update, as GitHub does under a rule the pusher can't bypass."""
+        hook = origin / "hooks" / "pre-receive"
+        hook.write_text(REJECTING_HOOK, encoding="utf-8")
+        hook.chmod(0o755)
+
+    return {"origin": origin, "work": work, "base": base, "release": release, "diverge": diverge,
+            "ahead": ahead, "reject_pushes": reject_pushes}
 
 
 @pytest.fixture
@@ -103,24 +192,32 @@ def job(run, repos, tmp_path):  # noqa: F811 -- the imported fixture
         base_env = {"TARGET": "master", "FROM_REF": "v1.0.0", "NOT_FOUND": NOT_FOUND, "GIT_LOG": str(git_log),
                     "GIT_TERMINAL_PROMPT": "0", **env}
         stubs = {"gh": GH_STUB, "git": git_stub}
-        strategy, out, _ = run(WORKFLOW, STRATEGY, base_env, stubs_extra=stubs)
+        # The expression context: the job's inputs and each step's outputs,
+        # as the runner exposes them to the later steps' `if:` and `env:`.
+        ctx = {"inputs.target_branch": base_env["TARGET"], "inputs.from_branch": base_env["FROM_REF"],
+               "secrets.token": "unused"}
+        strategy, out, _ = run(WORKFLOW, STRATEGY, {**base_env, **step_env(STRATEGY, ctx)}, stubs_extra=stubs)
         assert strategy.returncode == 0, strategy.stdout + strategy.stderr
         assert commands(strategy) == []
         result = {"strategy": strategy, "outputs": outputs(out), "refresh": None, "refuse": None, "summary": ""}
-        o = result["outputs"]
-        refused = ""
-        if o["mode"] != "blocked":
-            refresh, out, summary = run(WORKFLOW, REFRESH, {**base_env, "MODE": o["mode"], "CAUSE": o["cause"]}, cwd=repos["work"],
+        ctx.update({f"steps.strategy.outputs.{k}": v for k, v in result["outputs"].items()})
+        failed = False
+        if step_runs(REFRESH, ctx):
+            refresh, out, summary = run(WORKFLOW, REFRESH, {**base_env, **step_env(REFRESH, ctx)}, cwd=repos["work"],
                                         stubs_extra=stubs)
             result["refresh"], result["summary"] = refresh, summary
-            refused = outputs(out).get("refused", "") if refresh.returncode == 0 else ""
-        if o["mode"] == "blocked" or refused == "true":
-            refuse, _, summary = run(WORKFLOW, REFUSE, {**base_env, "REASON": o["reason"], "CAUSE": o["cause"],
-                                                        "DIVERGED": refused}, stubs_extra=stubs)
+            failed = refresh.returncode != 0
+            if not failed:
+                result["refresh_outputs"] = outputs(out)
+                ctx.update({f"steps.refresh.outputs.{k}": v for k, v in outputs(out).items()})
+        # A step without a status function in `if:` runs only while every
+        # earlier step succeeded.
+        if not failed and step_runs(REFUSE, ctx):
+            refuse, _, summary = run(WORKFLOW, REFUSE, {**base_env, **step_env(REFUSE, ctx)}, stubs_extra=stubs)
             result["refuse"], result["summary"] = refuse, summary
         result["gh"] = gh_log.read_text(encoding="utf-8") if gh_log.exists() else ""
         result["git"] = git_log.read_text(encoding="utf-8") if git_log.exists() else ""
-        result["master"] = git(repos["origin"], "rev-parse", "refs/heads/master")
+        result["master"] = git(repos["origin"], "for-each-ref", "--format=%(objectname)", "refs/heads/master")
         return result
 
     return _job
@@ -167,6 +264,7 @@ def test_already_current_writes_nothing(job, repos):
     assert r["refresh"].returncode == 0
     assert pushes(r["git"]) == [] and "/merges" not in r["gh"]
     assert "(already current) |" in r["summary"]
+    assert "### Presentation branch left unchanged" in r["summary"]
 
 
 def test_a_missing_target_is_created(job, repos):
@@ -219,7 +317,8 @@ def test_a_rejected_unverified_merge_names_the_unreadable_protection(job, repos)
 def test_diverged_target_with_unreadable_protection_and_a_linear_rule_is_refused(job, repos):
     side = repos["diverge"]()
     r = job({"STUB_RULES": '[{"type":"required_linear_history"}]'})
-    assert r["outputs"] == {"mode": "refuse", "cause": "unreadable", "reason": r["outputs"]["reason"]}
+    assert r["outputs"] == {"mode": "refuse", "cause": "unreadable", "reason": r["outputs"]["reason"],
+                            "unread": "classic"}
     assert r["refuse"].returncode == 1
     assert r["master"] == side, "nothing is written"
     assert pushes(r["git"]) == [] and "/merges" not in r["gh"]
@@ -359,19 +458,203 @@ def test_rules_unreadable_still_fast_forwards(job, repos):
     assert r["master"] == repos["release"]
 
 
-# --- pull_request rule: still blocks every direct write ----------------------
+# --- pull-request requirement: attempt, then diagnose (#525, G1 + G4) --------
 
 
-def test_a_pull_request_rule_blocks_even_the_fast_forward(job, repos):
-    r = job({"STUB_RULES": '[{"type":"pull_request"}]'})
-    assert r["outputs"]["mode"] == "blocked"
-    assert r["refresh"] is None
+def test_a_pull_request_rule_with_a_bypass_is_fast_forwarded(job, repos):
+    # Criterion 1: GitHub accepts the push (the token's actor bypasses the rule).
+    r = job({"STUB_RULES": PR_RULE})
+    assert r["outputs"]["mode"] != "blocked"
+    assert r["outputs"]["pull_request"] == "ruleset"
+    assert r["refresh"].returncode == 0, r["refresh"].stdout + r["refresh"].stderr
+    assert r["refuse"] is None
+    assert r["master"] == repos["release"]
+    [push] = pushes(r["git"])
+    assert push == f"git push origin {repos['release']}:refs/heads/master"
+    assert "(fast-forwarded) |" in r["summary"]
+    assert ("  pull request required: yes, by a `pull_request` ruleset rule; the write is attempted and succeeds "
+            "only if this token's actor may bypass it" in r["strategy"].stdout.splitlines())
+
+
+def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, repos):
+    # Criterion 2 (rewrites test_a_pull_request_rule_blocks_even_the_fast_forward).
+    repos["reject_pushes"]()
+    r = job({"STUB_RULES": PR_RULE})
+    assert len(pushes(r["git"])) == 1, "the fast-forward is attempted"
+    assert r["master"] == repos["base"], "nothing is written"
+    assert r["refresh"].returncode == 0, "no raw git failure ends the run"
+    assert commands(r["refresh"]) == []
+    assert set(r["refresh_outputs"]) == {"rejected", "rejection"}
+    assert r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
-    assert r["master"] == repos["base"]
     [line] = commands(r["refuse"])
-    assert "neither a fast-forward, a merge nor a reset may be pushed directly" in line
-    assert "Grant the release App a bypass actor" in line
-    assert line.count("diverged") == 0
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: GitHub rejected the fast-forward push, so "
+                           "nothing was written. The target carries a `pull_request` ruleset rule, which requires "
+                           "every change to arrive through a pull request")
+    assert "bypass list of the target's ruleset" in line and "relax the rule" in line
+    assert "stop refreshing this branch" in line
+    assert "GH013: Repository rule violations found" in line and "#?[warning]injected" in line
+    assert "diverged" not in line
+    # Classic protection is unreadable here: a requirement there may be the
+    # cause instead, and the ruleset remedy would not lift it.
+    assert "Part of the target's protection could not be read with this token" in line
+    assert "### Presentation branch NOT refreshed" in r["summary"]
+    assert "GH013" in r["summary"] and "##[" not in r["summary"]
+
+
+def test_classic_required_reviews_without_a_bypass_fails_naming_them(job, repos):
+    # Criterion 3: classic protection is readable and requires reviews.
+    repos["reject_pushes"]()
+    r = job({"STUB_PROT": REVIEWS, "STUB_PROT_EXIT": "0"})
+    assert len(pushes(r["git"])) == 1
+    assert r["master"] == repos["base"]
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == [], "no raw git failure ends the run"
+    assert r["refuse"].returncode == 1
+    assert r["outputs"]["pull_request"] == "classic"
+    [line] = commands(r["refuse"])
+    assert ("The target's classic branch protection requires pull request reviews (`required_pull_request_reviews`)"
+            in line)
+    assert "bypass required pull requests" in line and "stop refreshing this branch" in line
+    assert "ruleset rule" not in line and "could not be read" not in line
+    assert "GH013" in line
+
+
+def test_a_rejected_fast_forward_without_a_known_requirement_names_the_unread_protection(job, repos):
+    # Criterion 4: classic protection unreadable, no pull_request rule read.
+    repos["reject_pushes"]()
+    r = job({})
+    assert r["master"] == repos["base"]
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == [], "no raw git failure ends the run"
+    assert r["refuse"].returncode == 1
+    assert "pull_request" not in r["outputs"]
+    assert r["outputs"]["unread"] == "classic"
+    [line] = commands(r["refuse"])
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: GitHub rejected the fast-forward push, so "
+                           "nothing was written. The strategy step read no pull-request requirement, but the target's "
+                           "branch protection could not be read with this token, so a requirement it holds may be "
+                           "the cause")
+    assert "`app-id`" in line
+    # git's response, every line kept on one masked line, git's padding trimmed.
+    assert ("Response: remote: error: GH013: Repository rule violations found for refs/heads/master. | remote: - "
+            "Changes must be made through a pull request. #?[warning]injected | To ") in line
+    assert "(pre-receive hook declined) | error: failed to push some refs to" in line
+    assert "<code>" in r["summary"] and "GH013" in r["summary"]
+
+
+def test_a_rejected_fast_forward_with_everything_read_says_so(job, repos):
+    repos["reject_pushes"]()
+    r = job({"STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0"})
+    assert r["refresh"].returncode == 0, "no raw git failure ends the run"
+    assert r["refuse"].returncode == 1
+    assert "pull_request" not in r["outputs"] and "unread" not in r["outputs"]
+    [line] = commands(r["refuse"])
+    assert "The strategy step read no requirement that forbids this write" in line
+    assert "app-id" not in line
+
+
+@pytest.mark.parametrize("env, mode, what", [
+    # Merge commits permitted: the merge is chosen as today, through /merges.
+    ({"STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0", "STUB_MERGE_EXIT": "1",
+      # A response line break must not add an output entry.
+      "STUB_MERGE_BODY": '{"message":"Changes must be made through a pull request. ##[warning]x"}\nrefused=true'},
+     "merge", "the merge"),
+    # Linear history, force pushes permitted: the reset is chosen as today.
+    ({"STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0"}, "reset", "the reset push"),
+])
+def test_a_diverged_target_under_a_pull_request_rule_attempts_the_fallback(job, repos, env, mode, what):
+    # Criterion 5.
+    side = repos["diverge"]()
+    repos["reject_pushes"]()
+    r = job({"STUB_RULES": PR_RULE, **env})
+    assert r["outputs"]["mode"] == mode and r["outputs"]["pull_request"] == "ruleset"
+    if mode == "merge":
+        assert "gh api repos/owner/repo/merges -f base=master -f head=" + repos["release"] in r["gh"]
+        assert pushes(r["git"]) == []
+    else:
+        [push] = pushes(r["git"])
+        assert push == f"git push --force-with-lease=master:{side} origin {repos['release']}:refs/heads/master"
+    assert r["master"] == side, "nothing is written"
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
+    assert set(r["refresh_outputs"]) == {"rejected", "rejection"} and r["refresh_outputs"]["rejected"] == mode
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: GitHub rejected {what}")
+    assert "a `pull_request` ruleset rule" in line and "bypass list" in line
+    assert "#?[warning]" in line
+    assert "could not be read" not in line, "both protections were read"
+
+
+def test_a_diverged_target_under_a_pull_request_rule_with_a_bypass_is_reset(job, repos):
+    repos["diverge"]()
+    r = job({"STUB_RULES": PR_RULE, "STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0"})
+    assert r["outputs"]["mode"] == "reset"
+    assert r["refresh"].returncode == 0 and r["refuse"] is None
+    assert r["master"] == repos["release"]
+    assert "(reset) |" in r["summary"]
+
+
+def test_a_rejected_create_is_diagnosed(job, repos):
+    git(repos["origin"], "update-ref", "-d", "refs/heads/master")
+    repos["reject_pushes"]()
+    r = job({"STUB_RULES": PR_RULE})
+    assert r["refresh"].returncode == 0 and r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert "GitHub rejected the push that creates the target" in line
+
+
+# --- a target that already contains the release (#525, G3) -------------------
+
+
+@pytest.mark.parametrize("mode, env", [
+    ("merge", {"STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0"}),
+    ("reset", {"STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0"}),
+    ("refuse", {"STUB_PROT": LINEAR_NO_FORCE, "STUB_PROT_EXIT": "0"}),
+])
+def test_a_target_that_contains_the_release_is_not_moved(job, repos, mode, env):
+    # Criterion 6: an older tag re-run must not rewind the target, nor merge.
+    later = repos["ahead"]()
+    r = job(env)
+    assert r["outputs"]["mode"] == mode
+    assert r["refresh"].returncode == 0, r["refresh"].stdout + r["refresh"].stderr
+    assert r["refuse"] is None
+    assert pushes(r["git"]) == [] and "/merges" not in r["gh"]
+    assert r["master"] == later
+    assert (f"Target branch 'master' at {later} already contains {repos['release']}; it is not moved."
+            in r["refresh"].stdout.splitlines())
+    assert "### Presentation branch left unchanged" in r["summary"]
+    assert "| Strategy | <code>none</code> (already contains the release) |" in r["summary"]
+
+
+# --- the rules read is paginated (#525, G2) ----------------------------------
+
+
+def test_rules_on_a_second_page_are_seen(job, repos):
+    # Criterion 7: classic unreadable; without page 2 the merge would be tried.
+    repos["diverge"]()
+    r = job({"STUB_RULES": '[{"type":"deletion"}]', "STUB_RULES_PAGE2": '[{"type":"required_linear_history"}]'})
+    assert r["outputs"]["mode"] == "refuse" and r["outputs"]["cause"] == "unreadable"
+    assert "--paginate" in r["gh"]
+    assert "  ruleset rules: deletion,required_linear_history" in r["strategy"].stdout.splitlines()
+    assert "/merges" not in r["gh"]
+
+
+def test_a_pull_request_rule_on_a_second_page_is_seen(run):  # noqa: F811
+    proc, out, _ = run(WORKFLOW, STRATEGY, {
+        "TARGET": "master", "NOT_FOUND": NOT_FOUND, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0",
+        "STUB_RULES": "[]", "STUB_RULES_PAGE2": "\n" + PR_RULE}, stubs_extra={"gh": GH_STUB})
+    assert proc.returncode == 0, proc.stderr
+    assert outputs(out)["pull_request"] == "ruleset"
+
+
+@pytest.mark.parametrize("page2", [NOT_FOUND, "not json", '"x"'])
+def test_a_second_page_that_is_not_an_array_makes_the_rules_unreadable(run, page2):  # noqa: F811
+    proc, out, _ = run(WORKFLOW, STRATEGY, {
+        "TARGET": "master", "NOT_FOUND": NOT_FOUND, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0",
+        "STUB_RULES": "[]", "STUB_RULES_PAGE2": page2}, stubs_extra={"gh": GH_STUB})
+    assert proc.returncode == 0, proc.stderr
+    o = outputs(out)
+    assert o["mode"] == "refuse" and o["cause"] == "rules_unreadable"
+    assert o["unread"] == "rules"
 
 
 def test_hostile_target_in_strategy_and_refusal_lines_is_masked(run):  # noqa: F811

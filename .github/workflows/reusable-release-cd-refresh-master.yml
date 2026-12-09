@@ -103,8 +103,15 @@ jobs:
       # commit is moved with a plain, non-force push: no merge commit, no
       # rewrite. That is permitted under linear history and under "no force
       # pushes" alike, so it needs nothing from the target's protection and
-      # is tried whatever this step reads. Only a `pull_request` ruleset rule
-      # blocks it, as it blocks every direct write.
+      # is tried whatever this step reads. A target that already contains the
+      # release commit (a re-run of an older tag) is not moved at all (#525).
+      #
+      # A pull-request requirement -- a `pull_request` ruleset rule or classic
+      # required pull request reviews -- does not skip the write (#525).
+      # GitHub accepts a direct push under it from an actor that may bypass
+      # it, and this step cannot see bypass actors, so the write is attempted.
+      # A rejection fails the job through the refusal step, which names the
+      # requirement this step read; it is passed on as `pull_request`.
       #
       # A target that has diverged from the release commit needs a merge or a
       # reset, and no single one of those serves every presentation branch,
@@ -174,11 +181,16 @@ jobs:
           fi
           # Ruleset rules. Unreadable means unknown here too: merge commits and
           # force pushes count as forbidden, so only the fast-forward remains.
-          # A `pull_request` rule this step cannot see is not assumed: the
-          # fast-forward push is then rejected by GitHub, which fails the run
-          # as loudly as a refusal would.
-          if rules=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${TARGET}" 2>/dev/null) &&
-             echo "$rules" | jq -e 'type == "array"' > /dev/null 2>&1; then
+          # A `pull_request` rule this step cannot see is not assumed: a push
+          # it rejects fails the job through the refusal step (#525).
+          #
+          # Paginated (#525): the endpoint returns one JSON array per page and
+          # `--paginate` prints the pages one after another, so `jq -s` reads
+          # them all and joins them. A rule on a later page counts like one on
+          # the first. A page that is not an array, or no page at all, makes
+          # the whole read unreadable: a partial read must not permit anything.
+          if rules=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${TARGET}" --paginate 2>/dev/null) &&
+             rules=$(printf '%s' "$rules" | jq -sc 'if length > 0 and all(.[]; type == "array") then add else error("not an array") end' 2>/dev/null); then
             rules_state=readable
           else
             rules_state=unreadable
@@ -187,9 +199,12 @@ jobs:
 
           rule_types=$(echo "$rules" | jq -r '[.[]?.type] | unique | join(",")')
 
-          # `pull_request` blocks every direct write: fast-forward, merge and
-          # reset alike.
-          blocks_direct=$(echo "$rules" | jq -r 'any(.[]?; .type == "pull_request")')
+          # Pull-request requirements (#525): the `pull_request` rule, and the
+          # classic `required_pull_request_reviews`, which GitHub reports only
+          # when it is on. Neither skips the write; both name the likely cause
+          # when GitHub rejects it.
+          rule_pr=$(echo "$rules" | jq -r 'any(.[]?; .type == "pull_request")')
+          classic_pr=$(echo "$classic" | jq -r 'if type == "object" and (.required_pull_request_reviews | type) == "object" then "true" else "false" end')
           # Force push: classic `allow_force_pushes`, and the `non_fast_forward`
           # rule which forbids any history rewrite.
           rule_no_force=$(echo "$rules" | jq -r 'any(.[]?; .type == "non_fast_forward")')
@@ -223,16 +238,36 @@ jobs:
           classic_unknown=false
           { [ "$classic_linear" = "unknown" ] || [ "$classic_force" = "unknown" ]; } && classic_unknown=true
 
+          # pull_request: which pull-request requirement this step read
+          # (ruleset, classic or both; empty when none). unread: which of the
+          # two mechanisms it could not read or read only in part (classic,
+          # rules or both; empty when it read both). Fixed tokens, written
+          # only when set, so the refusal step can name the likely cause of a
+          # rejected write without carrying API text between steps (#525).
+          pull_request=""
+          if [ "$rule_pr" = "true" ] && [ "$classic_pr" = "true" ]; then
+            pull_request=both
+          elif [ "$rule_pr" = "true" ]; then
+            pull_request=ruleset
+          elif [ "$classic_pr" = "true" ]; then
+            pull_request=classic
+          fi
+          unread=""
+          if [ "$classic_unknown" = "true" ] && [ "$rules_state" = "unreadable" ]; then
+            unread=both
+          elif [ "$classic_unknown" = "true" ]; then
+            unread=classic
+          elif [ "$rules_state" = "unreadable" ]; then
+            unread=rules
+          fi
+
           # mode: what the refresh step does when the fast-forward is
-          # impossible (merge, reset or refuse), or blocked when no direct
-          # write is permitted at all. cause tells the refresh step how to
-          # report a failed merge and the refusal step which remedy to give.
+          # impossible (merge, reset or refuse). A pull-request requirement
+          # does not change it (#525): the fallback is chosen from the other
+          # rules and attempted. cause tells the refresh step how to report a
+          # failed merge and the refusal step which remedy to give.
           cause=""
-          if [ "$blocks_direct" = "true" ]; then
-            mode=blocked
-            cause=pull_request
-            reason="a \`pull_request\` ruleset rule requires every change to arrive through a pull request, so neither a fast-forward, a merge nor a reset may be pushed directly"
-          elif [ "$merge_ok" = "true" ]; then
+          if [ "$merge_ok" = "true" ]; then
             # Preferred over the reset when both are available: it adds to the
             # branch instead of rewriting it, so a consumer holding anything on
             # the presentation branch does not lose it.
@@ -272,16 +307,19 @@ jobs:
             echo "mode=$mode"
             echo "reason=$reason"
             echo "cause=$cause"
+            if [ -n "$pull_request" ]; then echo "pull_request=$pull_request"; fi
+            if [ -n "$unread" ]; then echo "unread=$unread"; fi
           } >> "$GITHUB_OUTPUT"
           # target_branch and from_branch are caller input. This job's own log
           # messages print them through shown() (#492), the step summaries
-          # below through md_code() (#506); git's own output prints them as
-          # they are.
-          if [ "$mode" = "blocked" ]; then
-            echo "Strategy for '$(shown "$TARGET")': ${mode} -- ${reason}"
-          else
-            echo "Strategy for '$(shown "$TARGET")': fast-forward, else ${mode} -- ${reason}"
-          fi
+          # below through md_code() (#506). git's push output is relayed
+          # through shown() too (#525); the fetch prints them as they are.
+          echo "Strategy for '$(shown "$TARGET")': fast-forward, else ${mode} -- ${reason}"
+          case "$pull_request" in
+            ruleset) echo "  pull request required: yes, by a \`pull_request\` ruleset rule; the write is attempted and succeeds only if this token's actor may bypass it" ;;
+            classic) echo "  pull request required: yes, by the classic branch protection; the write is attempted and succeeds only if this token's actor may bypass it" ;;
+            both) echo "  pull request required: yes, by a \`pull_request\` ruleset rule and the classic branch protection; the write is attempted and succeeds only if this token's actor may bypass both" ;;
+          esac
           case "$classic_state" in
             readable)
               if [ "$classic_unknown" = "true" ]; then
@@ -300,13 +338,13 @@ jobs:
 
       - name: Refresh the presentation branch
         id: refresh
-        if: steps.strategy.outputs.mode != 'blocked'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.token }}
           FROM_REF: ${{ inputs.from_branch }}
           TARGET: ${{ inputs.target_branch }}
           MODE: ${{ steps.strategy.outputs.mode }}
           CAUSE: ${{ steps.strategy.outputs.cause }}
+          PULL_REQUEST: ${{ steps.strategy.outputs.pull_request }}
         run: |
           set -euo pipefail
           # Masks $1 for a log line (#492): control characters become '?' and
@@ -322,6 +360,37 @@ jobs:
           md_enc() { local LC_ALL=C; local s="${1//[[:cntrl:]]/?}" c n x; s="${s//$'\xc2'[$'\x80'-$'\x9f']/?}"; s="${s//$'\xe2\x80'[$'\xa8\xa9']/?}"; for n in {33..47} {58..64} {91..96} {123..126}; do printf -v x '%x' "$n"; printf -v c '%b' "\\x$x"; s=${s//"$c"/$'\x01'$n$'\x02'}; done; s=${s//$'\x01'64$'\x02'/$'\x01'64$'\x02\x03'}; s=${s//$'\x01'/'&#'}; s=${s//$'\x02'/';'}; s=${s//$'\x03'/'<!-- -->'}; printf '%s' "$s"; }
           md_code() { printf '<code>%s</code>' "$(md_enc "$1")"; }
           md_pre() { local line; printf '<pre>'; while IFS= read -r line; do md_enc "${line%$'\r'}"; printf '\n'; done <<< "$1"; printf '</pre>\n'; }
+          # A write GitHub rejects is not a raw failure (#525): under a
+          # pull-request requirement the write is attempted, and a rejection
+          # is the expected outcome when this token's actor may not bypass it.
+          # $1 names the write; only one of four literals reaches the output,
+          # so the refusal step gets a fixed token. $2 is the response, remote
+          # text: its lines are trimmed of trailing blanks (git pads `remote:`
+          # lines), empty ones are dropped, the rest joined with ' | ', capped
+          # at 2000 characters and masked by shown(). It is then one line
+          # without control characters and cannot add an output entry. The
+          # refusal step reports it; nothing was written.
+          rejected() {
+            local text="" line
+            while IFS= read -r line; do
+              line="${line%"${line##*[![:space:]]}"}"
+              if [ -n "$line" ]; then text="${text:+$text | }$line"; fi
+            done <<< "${2//$'\r'/$'\n'}"
+            text="${text:0:2000}"
+            case "$1" in
+              create) echo "rejected=create" >> "$GITHUB_OUTPUT" ;;
+              fast-forward) echo "rejected=fast-forward" >> "$GITHUB_OUTPUT" ;;
+              reset) echo "rejected=reset" >> "$GITHUB_OUTPUT" ;;
+              *) echo "rejected=merge" >> "$GITHUB_OUTPUT" ;;
+            esac
+            echo "rejection=$(shown "$text")" >> "$GITHUB_OUTPUT"
+            echo "GitHub rejected the write to '$(shown "$TARGET")'; nothing was written. The next step reports why."
+            exit 0
+          }
+          # git's push output, printed after a write that succeeded. It
+          # quotes the target branch, caller input; masked line by line (#492)
+          # behind a literal, since no mask touches a leading '::'.
+          relay() { local line; [ -n "$1" ] || return 0; while IFS= read -r line; do echo "git: $(shown "$line")"; done <<< "$1"; }
 
           # Fail loudly rather than defaulting. An empty ref is what made the
           # old behaviour wrong-but-green for every release so far.
@@ -369,15 +438,36 @@ jobs:
             fi
           fi
 
+          # Not an ancestor: the target may instead already contain the
+          # release commit, as when an older tag's release is re-run (#525).
+          # Then a reset would move the target backwards and a merge has
+          # nothing to add, so it is left where it is, in every mode. Both
+          # commits are here once the check above answered; anything but 0 or
+          # 1 is still not an answer, and nothing is written on it.
+          contains=""
+          if [ "${ancestry}" = "1" ]; then
+            contains=0
+            git merge-base --is-ancestor "${SOURCE_SHA}" "${EXPECTED}" 2>/dev/null || contains=$?
+            if [ "${contains}" != "0" ] && [ "${contains}" != "1" ]; then
+              echo "::error::Could not tell whether '$(shown "$TARGET")' at $(shown "$EXPECTED") already contains ${SOURCE_SHA}. Nothing was written; re-run the job." >&2
+              exit 1
+            fi
+          fi
+
           if [ -z "${EXPECTED}" ]; then
             echo "Target branch '$(shown "$TARGET")' does not exist yet; creating it."
-            git push origin "${SOURCE_SHA}:refs/heads/${TARGET}"
+            out=$(git push origin "${SOURCE_SHA}:refs/heads/${TARGET}" 2>&1) || rejected create "$out"
+            relay "$out"
             strategy="create"
             action="created"
           elif [ "${EXPECTED}" = "${SOURCE_SHA}" ]; then
             echo "Target branch '$(shown "$TARGET")' already points at ${SOURCE_SHA}; nothing to do."
             strategy="none"
             action="already current"
+          elif [ "${contains}" = "0" ]; then
+            echo "Target branch '$(shown "$TARGET")' at $(shown "$EXPECTED") already contains ${SOURCE_SHA}; it is not moved."
+            strategy="none"
+            action="already contains the release"
           elif [ "${ancestry}" = "0" ]; then
             # Fast-forward first (#524): a plain push, no --force and no merge
             # commit, so linear history and "no force pushes" both allow it,
@@ -385,7 +475,8 @@ jobs:
             # itself refuses the push if another run moved the target off
             # this ancestor in the meantime.
             echo "Target branch '$(shown "$TARGET")' is an ancestor of ${SOURCE_SHA}; fast-forwarding it."
-            git push origin "${SOURCE_SHA}:refs/heads/${TARGET}"
+            out=$(git push origin "${SOURCE_SHA}:refs/heads/${TARGET}" 2>&1) || rejected fast-forward "$out"
+            relay "$out"
             strategy="fast-forward"
             action="fast-forwarded"
           elif [ "${MODE}" = "merge" ]; then
@@ -395,6 +486,12 @@ jobs:
             if ! out=$(gh api "repos/${GITHUB_REPOSITORY}/merges" \
                          -f base="${TARGET}" -f head="${SOURCE_SHA}" \
                          -f commit_message="chore(release): refresh ${TARGET} to ${FROM_REF}" 2>&1); then
+              # Under a pull-request requirement the merge was attempted
+              # though GitHub may reject it (#525); the refusal step names the
+              # requirement.
+              if [ -n "${PULL_REQUEST:-}" ]; then
+                rejected merge "$out"
+              fi
               # The response is API text and the refs are caller input; all
               # three are masked (#492).
               if [ "${CAUSE:-}" = "unverified" ]; then
@@ -414,8 +511,9 @@ jobs:
             # target between the read above and this push, the push aborts
             # instead of discarding that run's work. The concurrency group on
             # this workflow makes that unlikely; the lease makes it safe.
-            git push --force-with-lease="${TARGET}:${EXPECTED}" \
-              origin "${SOURCE_SHA}:refs/heads/${TARGET}"
+            out=$(git push --force-with-lease="${TARGET}:${EXPECTED}" \
+                    origin "${SOURCE_SHA}:refs/heads/${TARGET}" 2>&1) || rejected reset "$out"
+            relay "$out"
             strategy="reset"
             action="reset"
           else
@@ -427,8 +525,13 @@ jobs:
           fi
 
           previous="${EXPECTED:-<branch did not exist>}"
+          # A target left where it was is not reported as refreshed (#525).
+          heading="Presentation branch refreshed"
+          if [ "${strategy}" = "none" ]; then
+            heading="Presentation branch left unchanged"
+          fi
           {
-            echo "### Presentation branch refreshed"
+            echo "### ${heading}"
             echo
             echo "| Field | Value |"
             echo "|---|---|"
@@ -443,17 +546,21 @@ jobs:
       # presentation branch behind a green release, which is how v2.0.0 went
       # unnoticed for six weeks. A target this workflow cannot write to is a
       # configuration decision the operator has to make, not something to
-      # paper over. Runs when a `pull_request` rule blocks every direct write,
-      # or when the refresh step found the target diverged and no merge or
-      # reset permitted; neither case writes anything.
+      # paper over. Runs when the refresh step found the target diverged and
+      # no merge or reset permitted, or when GitHub rejected the write it
+      # attempted (#525); neither case writes anything.
       - name: "Refuse: no permitted write path"
-        if: steps.strategy.outputs.mode == 'blocked' || steps.refresh.outputs.refused == 'true'
+        if: steps.refresh.outputs.refused == 'true' || steps.refresh.outputs.rejected != ''
         env:
           TARGET: ${{ inputs.target_branch }}
           FROM_REF: ${{ inputs.from_branch }}
           REASON: ${{ steps.strategy.outputs.reason }}
           CAUSE: ${{ steps.strategy.outputs.cause }}
+          PULL_REQUEST: ${{ steps.strategy.outputs.pull_request }}
+          UNREAD: ${{ steps.strategy.outputs.unread }}
           DIVERGED: ${{ steps.refresh.outputs.refused }}
+          REJECTED: ${{ steps.refresh.outputs.rejected }}
+          REJECTION: ${{ steps.refresh.outputs.rejection }}
         run: |
           set -euo pipefail
           # Masks $1 for a log line (#492): control characters become '?' and
@@ -470,6 +577,8 @@ jobs:
           md_code() { printf '<code>%s</code>' "$(md_enc "$1")"; }
           md_pre() { local line; printf '<pre>'; while IFS= read -r line; do md_enc "${line%$'\r'}"; printf '\n'; done <<< "$1"; printf '</pre>\n'; }
           lead=""
+          note=""
+          reason="${REASON}"
           if [ "${DIVERGED:-}" = "true" ]; then
             lead="the target has diverged from the release commit, so it cannot be fast-forwarded, and "
           fi
@@ -483,24 +592,82 @@ jobs:
             forbidden)
               remedy="Allow merge commits or force pushes on the target, bring the target back onto the release history so it can be fast-forwarded, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
             *)
-              remedy="Grant the release App a bypass actor on the target's ruleset, relax the rule, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
+              remedy="Bring the target back onto the release history so it can be fast-forwarded, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
           esac
-          msg="Cannot refresh '${TARGET}' to ${FROM_REF}: ${lead}${REASON}. ${remedy}"
-          # msg quotes the caller's target_branch and from_branch; masked so
-          # neither can start a workflow command on a new line (#492).
+          # A write GitHub rejected (#525). The cause is the pull-request
+          # requirement the strategy step read, if any; otherwise what it
+          # could not read may hold one, and a network error or a target that
+          # moved during the run looks the same, so the response is quoted.
+          # REJECTED, PULL_REQUEST and UNREAD are fixed tokens; each maps to
+          # a literal here, and only REJECTION, the response, is printed.
+          if [ -n "${REJECTED:-}" ]; then
+            case "${REJECTED}" in
+              create) what="the push that creates the target" ;;
+              fast-forward) what="the fast-forward push" ;;
+              reset) what="the reset push" ;;
+              merge) what="the merge" ;;
+              *) what="the write" ;;
+            esac
+            lead="GitHub rejected ${what}, so nothing was written. "
+            stop="or stop refreshing this branch and point consumers at the release tag instead (issue #525, ADR-001)."
+            case "${PULL_REQUEST:-}" in
+              ruleset)
+                reason="The target carries a \`pull_request\` ruleset rule, which requires every change to arrive through a pull request, and GitHub accepts a direct write under it only from an actor on the ruleset's bypass list"
+                remedy="Add the actor behind this workflow's token (the release App, when \`app-id\` is set) to the bypass list of the target's ruleset, relax the rule, ${stop}" ;;
+              classic)
+                reason="The target's classic branch protection requires pull request reviews (\`required_pull_request_reviews\`), and GitHub accepts a direct write under it only from an actor allowed to bypass required pull requests"
+                remedy="Allow the actor behind this workflow's token (the release App, when \`app-id\` is set) to bypass required pull requests in the target's branch protection, relax the requirement, ${stop}" ;;
+              both)
+                reason="The target carries a \`pull_request\` ruleset rule and its classic branch protection requires pull request reviews (\`required_pull_request_reviews\`), so GitHub accepts a direct write only from an actor that may bypass both"
+                remedy="Add the actor behind this workflow's token (the release App, when \`app-id\` is set) to the bypass list of the target's ruleset and allow it to bypass required pull requests in the branch protection, relax both requirements, ${stop}" ;;
+              *)
+                case "${UNREAD:-}" in
+                  classic)
+                    reason="The strategy step read no pull-request requirement, but the target's branch protection could not be read with this token, so a requirement it holds may be the cause"
+                    remedy="Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection (administration: read), is used and the next run names the requirement, or check the target's branch protection against this token's actor (issue #525)." ;;
+                  rules)
+                    reason="The strategy step read no pull-request requirement, but the target's ruleset rules could not be read, so a rule may be the cause"
+                    remedy="The rulesets endpoint needs only read access: check that the token has \`contents: read\` and re-run the job, then check the target's rulesets against this token's actor (issue #525)." ;;
+                  both)
+                    reason="The strategy step read no pull-request requirement, but neither the target's branch protection nor its ruleset rules could be read with this token, so a requirement in either may be the cause"
+                    remedy="Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection (administration: read), is used, check that the token has \`contents: read\` for the rulesets endpoint, and re-run the job (issue #525)." ;;
+                  *)
+                    reason="The strategy step read no requirement that forbids this write, so the protection may have changed since that read, a push restriction may exclude this token's actor, the target may have moved during the run, or the token may lack write access"
+                    remedy="Check the target's rulesets, branch protection and push restrictions against this token's actor, then re-run the job (issue #525)." ;;
+                esac ;;
+            esac
+            # A requirement was read, but part of the protection was not: a
+            # requirement there may be the cause instead, and the remedy above
+            # would not lift it (#525).
+            if [ -n "${PULL_REQUEST:-}" ] && [ -n "${UNREAD:-}" ]; then
+              note=" Part of the target's protection could not be read with this token, so a requirement there may be the cause instead."
+            fi
+          fi
+          response="${REJECTION:-(none)}"
+          msg="Cannot refresh '${TARGET}' to ${FROM_REF}: ${lead}${reason}. ${remedy}${note}"
+          if [ -n "${REJECTED:-}" ]; then
+            msg="${msg} Response: ${response}"
+          fi
+          # msg quotes the caller's target_branch and from_branch, and
+          # GitHub's response to a rejected write; masked so none can start a
+          # workflow command on a new line (#492).
           echo "::error::$(shown "$msg")" >&2
-          # The summary repeats msg with both refs encoded (#506); REASON is
-          # one of the strategy step's literals and keeps its Markdown, as do
-          # lead and remedy, literals of this step.
+          # The summary repeats msg with both refs and the response encoded
+          # (#506); REASON is one of the strategy step's literals and keeps
+          # its Markdown, as do lead, reason, remedy and note, literals of this
+          # step.
           {
             echo "### Presentation branch NOT refreshed"
             echo
-            echo "Cannot refresh $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${lead}${REASON}. ${remedy}"
+            echo "Cannot refresh $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${lead}${reason}. ${remedy}${note}"
             echo
             echo "| Field | Value |"
             echo "|---|---|"
             echo "| Target branch | $(md_code "$TARGET") |"
             echo "| Source ref | $(md_code "$FROM_REF") |"
-            echo "| Reason | ${lead}${REASON} |"
+            echo "| Reason | ${lead}${reason} |"
+            if [ -n "${REJECTED:-}" ]; then
+              echo "| Response | $(md_code "$response") |"
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
           exit 1
