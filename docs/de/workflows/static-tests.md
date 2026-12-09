@@ -179,12 +179,12 @@ jobs:
 | Input | Standard | Zweck |
 | --- | --- | --- |
 | `working_directory` | erforderlich | Verzeichnis des Moduls, relativ zur Wurzel des Repositorys. Ein Verzeichnis, das es nicht gibt oder das keine `*.tf`- oder `*.tf.json`-Datei enthält, lässt den Job fehlschlagen. |
-| `terraform_version` | `1.17.3` | Zu installierendes Terraform-Release. Der Standard ändert sich nur mit einem Release dieses Repositorys. |
+| `terraform_version` | `1.17.3` | Zu installierendes Terraform-Release. Der Standard ist eine feste Version, die dieses Repository von Hand anhebt. Wer auf einen Tag pinnt, bekommt einen neuen Standard erst mit einem neuen Tag. |
 
 !!! info "`mock_provider` braucht Terraform 1.7"
     `terraform test` mit einem `mock_provider`-Block braucht Terraform 1.7 oder neuer, ebenso `init` und `validate` in einem Verzeichnis, das einen solchen Test enthält. Wer `terraform_version` setzt, wählt 1.7 oder neuer. Das `required_version` des Moduls selbst darf niedriger bleiben: Es gilt für die Nutzer des Moduls, die seine Tests nicht ausführen.
 
-In diesem Repository prüft der Job `terraform/portfolio-app` bei jedem Pull-Request und jedem Push auf `develop` und `master`. Er ist kein Required Check. Ein Ausfall der Registry während `init` färbt ihn rot, blockiert aber keinen Merge.
+In diesem Repository prüft der Job `terraform/portfolio-app` beim Öffnen, Aktualisieren und Wiedereröffnen eines Pull-Requests, bei jedem Push auf `develop` und `master` und bei einem manuellen Lauf. Er ist kein Required Check. Ein Ausfall der Registry während `init` färbt ihn rot, blockiert aber keinen Merge.
 
 ---
 

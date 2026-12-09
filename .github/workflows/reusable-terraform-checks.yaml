@@ -84,8 +84,15 @@ jobs:
             echo "::error title=Terraform Checks::Input 'working_directory' is not a directory in the checkout."
             exit 2
           fi
-          files=("$WORKING_DIRECTORY"/*.tf "$WORKING_DIRECTORY"/*.tf.json)
-          if (( ${#files[@]} == 0 )); then
+          # Count regular files only: the glob also matches a directory
+          # named `x.tf`, which is no configuration file.
+          files=0
+          for candidate in "$WORKING_DIRECTORY"/*.tf "$WORKING_DIRECTORY"/*.tf.json; do
+            if [[ -f "$candidate" ]]; then
+              files=$((files + 1))
+            fi
+          done
+          if (( files == 0 )); then
             echo "::error title=Terraform Checks::Input 'working_directory' holds no *.tf or *.tf.json file."
             exit 2
           fi
