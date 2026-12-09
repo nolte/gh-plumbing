@@ -40,9 +40,12 @@ REFUSE = "Refuse: no permitted write path"
 NOT_FOUND = '{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}'
 
 # Like the real gh, a failed call prints the error body to STDOUT and exits
-# non-zero. Each endpoint's body and exit status are set per test. With
-# `--paginate`, gh prints each page's body after the previous one; the stub's
-# rules endpoint has a second page (STUB_RULES_PAGE2) only then.
+# non-zero. Each endpoint's body and exit status are set per test. The stub's
+# rules endpoint has a second page (STUB_RULES_PAGE2) only under `--paginate`.
+# Real gh joins array pages into ONE array (cli/cli pkg/cmd/api/pagination.go,
+# paginatedArrayReader), so that is the stub's default; STUB_PAGINATE=concat
+# prints the pages one after another instead, a form the step tolerates.
+# STUB_RULES_SILENT=1: the rules call prints nothing and exits 0.
 GH_STUB = r"""#!/usr/bin/env bash
 echo "gh $*" >> "$STUB_LOG"
 reply() { printf '%s\n' "$1"; exit "$2"; }
@@ -50,8 +53,13 @@ case "$2" in
   */merges) reply "${STUB_MERGE_BODY:-{\"sha\":\"0000000000000000000000000000000000000000\"\}}" "${STUB_MERGE_EXIT:-0}" ;;
   */protection) reply "${STUB_PROT:-$NOT_FOUND}" "${STUB_PROT_EXIT:-1}" ;;
   */rules/branches/*)
+    [ -z "${STUB_RULES_SILENT:-}" ] || exit "${STUB_RULES_EXIT:-0}"
     case " $* " in
-      *" --paginate "*) reply "${STUB_RULES:-[]}${STUB_RULES_PAGE2:-}" "${STUB_RULES_EXIT:-0}" ;;
+      *" --paginate "*)
+        if [ -n "${STUB_RULES_PAGE2:-}" ] && [ "${STUB_PAGINATE:-join}" = join ]; then
+          reply "$(jq -cn --argjson a "${STUB_RULES:-[]}" --argjson b "$STUB_RULES_PAGE2" '$a + $b')" "${STUB_RULES_EXIT:-0}"
+        fi
+        reply "${STUB_RULES:-[]}${STUB_RULES_PAGE2:-}" "${STUB_RULES_EXIT:-0}" ;;
       *) reply "${STUB_RULES:-[]}" "${STUB_RULES_EXIT:-0}" ;;
     esac ;;
   */branches/*) reply "${STUB_BRANCH:-{\"protected\":true\}}" "${STUB_BRANCH_EXIT:-0}" ;;
@@ -181,16 +189,24 @@ def job(run, repos, tmp_path):  # noqa: F811 -- the imported fixture
     real_git = shutil.which("git")
     # STUB_MB_FAILS=n: the first n `git merge-base` calls exit 128, as when
     # the target's commit is not in the clone (#524 review, N1).
+    # STUB_PUSH_FAIL=text: every push prints text and exits 128 without
+    # reaching origin, as git does when the network fails.
+    # STUB_MOVE_BEFORE_PUSH=sha: origin's master is moved to sha just before
+    # the push, as another writer would, so a lease goes stale.
     git_stub = ('#!/usr/bin/env bash\necho "git $*" >> "$GIT_LOG"\n'
                 'if [ "$1" = merge-base ] && [ -n "${STUB_MB_FAILS:-}" ]; then\n'
                 '  n=$(cat "$GIT_LOG.mb" 2>/dev/null || echo 0)\n'
                 '  if [ "$n" -lt "$STUB_MB_FAILS" ]; then echo $((n + 1)) > "$GIT_LOG.mb"; exit 128; fi\n'
+                'fi\n'
+                'if [ "$1" = push ] && [ -n "${STUB_PUSH_FAIL:-}" ]; then printf \'%s\\n\' "$STUB_PUSH_FAIL" >&2; exit 128; fi\n'
+                'if [ "$1" = push ] && [ -n "${STUB_MOVE_BEFORE_PUSH:-}" ]; then\n'
+                f'  {real_git} --git-dir="$STUB_ORIGIN" update-ref refs/heads/master "$STUB_MOVE_BEFORE_PUSH"\n'
                 f'fi\nexec {real_git} "$@"\n')
     gh_log = tmp_path / "gh.log"
 
     def _job(env: dict[str, str]):
         base_env = {"TARGET": "master", "FROM_REF": "v1.0.0", "NOT_FOUND": NOT_FOUND, "GIT_LOG": str(git_log),
-                    "GIT_TERMINAL_PROMPT": "0", **env}
+                    "GIT_TERMINAL_PROMPT": "0", "STUB_ORIGIN": str(repos["origin"]), **env}
         stubs = {"gh": GH_STUB, "git": git_stub}
         # The expression context: the job's inputs and each step's outputs,
         # as the runner exposes them to the later steps' `if:` and `env:`.
@@ -309,7 +325,8 @@ def test_a_rejected_unverified_merge_names_the_unreadable_protection(job, repos)
     assert r["master"] == side and pushes(r["git"]) == []
     [line] = commands(r["refresh"])
     assert line.startswith("::error::Merging v1.0.0 into 'master' failed. The target's classic branch protection "
-                           "could not be read with this token, so a linear-history requirement may be the cause. "
+                           "could not be read with this token, so a linear-history requirement or required pull "
+                           "request reviews it holds may be the cause. "
                            'Response: {"sha":')
     assert "`app-id` and `app-private-key`" in line and "(issue #524)." in line
 
@@ -488,9 +505,9 @@ def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, rep
     assert r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: GitHub rejected the fast-forward push, so "
-                           "nothing was written. The target carries a `pull_request` ruleset rule, which requires "
-                           "every change to arrive through a pull request")
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed, so nothing "
+                           "was written. The likely cause is the target's `pull_request` ruleset rule, which "
+                           "requires every change to arrive through a pull request")
     assert "bypass list of the target's ruleset" in line and "relax the rule" in line
     assert "stop refreshing this branch" in line
     assert "GH013: Repository rule violations found" in line and "#?[warning]injected" in line
@@ -512,8 +529,8 @@ def test_classic_required_reviews_without_a_bypass_fails_naming_them(job, repos)
     assert r["refuse"].returncode == 1
     assert r["outputs"]["pull_request"] == "classic"
     [line] = commands(r["refuse"])
-    assert ("The target's classic branch protection requires pull request reviews (`required_pull_request_reviews`)"
-            in line)
+    assert ("The likely cause is the target's classic branch protection, which requires pull request reviews "
+            "(`required_pull_request_reviews`)" in line)
     assert "bypass required pull requests" in line and "stop refreshing this branch" in line
     assert "ruleset rule" not in line and "could not be read" not in line
     assert "GH013" in line
@@ -529,7 +546,7 @@ def test_a_rejected_fast_forward_without_a_known_requirement_names_the_unread_pr
     assert "pull_request" not in r["outputs"]
     assert r["outputs"]["unread"] == "classic"
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: GitHub rejected the fast-forward push, so "
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed, so "
                            "nothing was written. The strategy step read no pull-request requirement, but the target's "
                            "branch protection could not be read with this token, so a requirement it holds may be "
                            "the cause")
@@ -578,8 +595,8 @@ def test_a_diverged_target_under_a_pull_request_rule_attempts_the_fallback(job, 
     assert set(r["refresh_outputs"]) == {"rejected", "rejection"} and r["refresh_outputs"]["rejected"] == mode
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: GitHub rejected {what}")
-    assert "a `pull_request` ruleset rule" in line and "bypass list" in line
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed, so nothing was written.")
+    assert "the target's `pull_request` ruleset rule" in line and "bypass list" in line
     assert "#?[warning]" in line
     assert "could not be read" not in line, "both protections were read"
 
@@ -599,7 +616,71 @@ def test_a_rejected_create_is_diagnosed(job, repos):
     r = job({"STUB_RULES": PR_RULE})
     assert r["refresh"].returncode == 0 and r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert "GitHub rejected the push that creates the target" in line
+    assert "the push that creates the target failed, so nothing was written." in line
+
+
+def test_a_merge_conflict_under_a_pull_request_rule_is_not_blamed_on_the_rule(job, repos):
+    # #525 review F1: a merge that fails for its own reason, not the rule.
+    side = repos["diverge"]()
+    r = job({"STUB_RULES": PR_RULE, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0", "STUB_MERGE_EXIT": "1",
+             "STUB_MERGE_BODY": '{"message":"Merge conflict","status":"409"}'})
+    assert r["outputs"]["mode"] == "merge" and r["outputs"]["pull_request"] == "ruleset"
+    assert r["master"] == side
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
+    assert "GitHub rejected" not in r["refresh"].stdout
+    assert "The write to 'master' failed; nothing was written. The next step reports why." in r["refresh"].stdout
+    [line] = commands(r["refuse"])
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the merge failed, so nothing was written. "
+                           "The likely cause is the target's `pull_request` ruleset rule")
+    assert "GitHub rejected" not in line
+    assert "If the requirement is the cause, add the actor" in line
+    assert ("Otherwise see the response: a merge conflict, a moved target or a transient error needs a re-run or "
+            "a manual fix.") in line
+    assert line.endswith('Response: {"message":"Merge conflict","status":"409"}')
+
+
+@pytest.mark.parametrize("env, what, says", [
+    # Network failure: the push never reaches GitHub.
+    ({"STUB_PUSH_FAIL": "fatal: unable to access 'https://github.com/owner/repo/': Could not resolve host: "
+                        "github.com"},
+     "the fast-forward push", "Could not resolve host: github.com"),
+    # git's own lease refusal: another writer moved the target.
+    ({"STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0", "STUB_MOVE_BEFORE_PUSH": "base", "DIVERGE": "1"},
+     "the reset push", "(stale info)"),
+])
+def test_a_push_that_fails_for_another_reason_is_not_reported_as_rejected(job, repos, env, what, says):
+    # #525 review F2: not every failed push is GitHub's rejection under the rule.
+    env = dict(env)
+    if env.pop("DIVERGE", None):
+        repos["diverge"]()
+    if env.get("STUB_MOVE_BEFORE_PUSH") == "base":
+        env["STUB_MOVE_BEFORE_PUSH"] = repos["base"]
+    r = job({"STUB_RULES": PR_RULE, **env})
+    assert r["outputs"]["pull_request"] == "ruleset"
+    assert len(pushes(r["git"])) == 1
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
+    assert "GitHub rejected" not in r["refresh"].stdout
+    [line] = commands(r["refuse"])
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed, so nothing was written. "
+                           "The likely cause is the target's `pull_request` ruleset rule")
+    assert "GitHub rejected" not in line
+    assert "Otherwise see the response:" in line
+    assert says in line
+
+
+def test_the_quoted_response_is_capped_and_stays_one_masked_line(job, repos):
+    # #525 review F8: 400 lines of 12 characters joined with ' | ' run far
+    # past the cap; what is kept is 2000 characters on one masked line.
+    repos["diverge"]()
+    r = job({"STUB_RULES": PR_RULE, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0", "STUB_MERGE_EXIT": "1",
+             "STUB_MERGE_BODY": "\n".join(["##[warning]z"] * 400)})
+    rejection = r["refresh_outputs"]["rejection"]
+    assert len(rejection) == 2000
+    assert rejection.startswith("#?[warning]z | #?[warning]z | ")
+    assert "##[" not in rejection and "\n" not in rejection and "\r" not in rejection
+    assert commands(r["refresh"]) == []
+    [line] = commands(r["refuse"])
+    assert line.endswith("Response: " + rejection)
 
 
 # --- a target that already contains the release (#525, G3) -------------------
@@ -628,33 +709,63 @@ def test_a_target_that_contains_the_release_is_not_moved(job, repos, mode, env):
 # --- the rules read is paginated (#525, G2) ----------------------------------
 
 
-def test_rules_on_a_second_page_are_seen(job, repos):
+# "join": gh's own form, every page in one array. "concat": the pages one
+# after another, tolerated.
+@pytest.mark.parametrize("paginate", ["join", "concat"])
+def test_rules_on_a_second_page_are_seen(job, repos, paginate):
     # Criterion 7: classic unreadable; without page 2 the merge would be tried.
     repos["diverge"]()
-    r = job({"STUB_RULES": '[{"type":"deletion"}]', "STUB_RULES_PAGE2": '[{"type":"required_linear_history"}]'})
+    r = job({"STUB_RULES": '[{"type":"deletion"}]', "STUB_RULES_PAGE2": '[{"type":"required_linear_history"}]',
+             "STUB_PAGINATE": paginate})
     assert r["outputs"]["mode"] == "refuse" and r["outputs"]["cause"] == "unreadable"
     assert "--paginate" in r["gh"]
     assert "  ruleset rules: deletion,required_linear_history" in r["strategy"].stdout.splitlines()
     assert "/merges" not in r["gh"]
 
 
-def test_a_pull_request_rule_on_a_second_page_is_seen(run):  # noqa: F811
+@pytest.mark.parametrize("paginate", ["join", "concat"])
+def test_a_pull_request_rule_on_a_second_page_is_seen(run, paginate):  # noqa: F811
     proc, out, _ = run(WORKFLOW, STRATEGY, {
         "TARGET": "master", "NOT_FOUND": NOT_FOUND, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0",
-        "STUB_RULES": "[]", "STUB_RULES_PAGE2": "\n" + PR_RULE}, stubs_extra={"gh": GH_STUB})
+        "STUB_RULES": "[]", "STUB_RULES_PAGE2": "\n" + PR_RULE, "STUB_PAGINATE": paginate},
+        stubs_extra={"gh": GH_STUB})
     assert proc.returncode == 0, proc.stderr
     assert outputs(out)["pull_request"] == "ruleset"
 
 
 @pytest.mark.parametrize("page2", [NOT_FOUND, "not json", '"x"'])
 def test_a_second_page_that_is_not_an_array_makes_the_rules_unreadable(run, page2):  # noqa: F811
+    # Only the tolerated concatenated form can carry a page like this; gh
+    # itself fails the call instead.
     proc, out, _ = run(WORKFLOW, STRATEGY, {
         "TARGET": "master", "NOT_FOUND": NOT_FOUND, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0",
-        "STUB_RULES": "[]", "STUB_RULES_PAGE2": page2}, stubs_extra={"gh": GH_STUB})
+        "STUB_RULES": "[]", "STUB_RULES_PAGE2": page2, "STUB_PAGINATE": "concat"}, stubs_extra={"gh": GH_STUB})
     assert proc.returncode == 0, proc.stderr
     o = outputs(out)
     assert o["mode"] == "refuse" and o["cause"] == "rules_unreadable"
     assert o["unread"] == "rules"
+
+
+def test_a_rules_read_that_prints_nothing_counts_as_unreadable(run):  # noqa: F811
+    # #525 review F4: no page at all is no read, though gh exited 0.
+    proc, out, _ = run(WORKFLOW, STRATEGY, {
+        "TARGET": "master", "NOT_FOUND": NOT_FOUND, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0",
+        "STUB_RULES_SILENT": "1"}, stubs_extra={"gh": GH_STUB})
+    assert proc.returncode == 0, proc.stderr
+    o = outputs(out)
+    assert o["mode"] == "refuse" and o["cause"] == "rules_unreadable"
+    assert o["unread"] == "rules"
+
+
+def test_rule_types_are_masked_in_the_strategy_log(run):  # noqa: F811
+    # #525 review F7: `.type` is API text and reaches the log.
+    proc, out, _ = run(WORKFLOW, STRATEGY, {
+        "TARGET": "master", "NOT_FOUND": NOT_FOUND, "STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0",
+        "STUB_RULES": '[{"type":"deletion\\n::error::pwn ##[warning]x"}]'}, stubs_extra={"gh": GH_STUB})
+    assert proc.returncode == 0, proc.stderr
+    assert commands(proc) == []
+    assert "  ruleset rules: deletion?::error::pwn #?[warning]x" in proc.stdout.splitlines()
+    assert outputs(out)["mode"] == "merge"
 
 
 def test_hostile_target_in_strategy_and_refusal_lines_is_masked(run):  # noqa: F811
