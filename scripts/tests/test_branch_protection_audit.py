@@ -529,37 +529,49 @@ def test_classic_refused_everywhere_is_reported_not_failed(portfolio):
     assert len(rows) == 2 and all(row.endswith("| unreadable |") for row in rows)
 
 
-def refuse(code, **headers):
-    """An urlopen that answers every request with `code` and `headers`."""
+SECONDARY_LIMIT = b'{"message":"You have exceeded a secondary rate limit."}'
+NOT_ACCESSIBLE = b'{"message":"Resource not accessible by integration"}'
+
+
+def refuse(code, body=None, **headers):
+    """An urlopen that answers every request with `code`, `headers` and `body`."""
     message = email.message.Message()
     for name, value in headers.items():
         message[name.replace("_", "-")] = value
 
     def answer(req):
-        raise audit.urllib.error.HTTPError(req.full_url, code, "refused", message, None)
+        fp = None if body is None else io.BytesIO(body)
+        raise audit.urllib.error.HTTPError(req.full_url, code, "refused", message, fp)
 
     return answer
 
 
-@pytest.mark.parametrize("code, headers", [
-    (403, {"x_ratelimit_remaining": "0"}),
-    (403, {"retry_after": "60"}),
-    (429, {"retry_after": "60"}),
-    (429, {"X_RateLimit_Remaining": "0"}),
-], ids=["403-remaining-0", "403-retry-after", "429-retry-after", "429-remaining-0"])
-def test_a_rate_limit_fails_the_run(monkeypatch, code, headers):
+@pytest.mark.parametrize("code, body, headers", [
+    (403, None, {"x_ratelimit_remaining": "0"}),
+    (403, None, {"retry_after": "60"}),
+    (429, None, {"retry_after": "60"}),
+    (429, None, {"X_RateLimit_Remaining": "0"}),
+    (403, SECONDARY_LIMIT, {"x_ratelimit_remaining": "4000"}),
+    (429, None, {}),
+], ids=[
+    "403-remaining-0", "403-retry-after", "429-retry-after", "429-remaining-0",
+    "403-secondary-limit-body", "429-bare",
+])
+def test_a_rate_limit_fails_the_run(monkeypatch, code, body, headers):
     """A rate limit isn't a permission gap; as Forbidden it ended a cut-short run green."""
-    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(code, **headers))
-    with pytest.raises(SystemExit, match=r"^::error::the API rate limit was hit\. "):
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(code, body, **headers))
+    with pytest.raises(SystemExit, match=r"^::error::the API rate limit was hit\. ") as caught:
         audit.api("repos/nolte/example/branches/develop/protection", "t")
+    assert "secondary" not in str(caught.value)
 
 
-def test_a_plain_403_is_still_unreadable(monkeypatch):
+@pytest.mark.parametrize("body", [None, NOT_ACCESSIBLE], ids=["no-body", "permission-body"])
+def test_a_plain_403_is_still_unreadable(monkeypatch, body):
     """With rate limit left, a 403 is the permission gap it always was."""
     def urlopen(req):
         if "/rules/branches/" in req.full_url:
             return io.BytesIO(json.dumps(ruleset_payload("docs / MkDocs Build")).encode())
-        return refuse(403, x_ratelimit_remaining="4999")(req)
+        return refuse(403, body, x_ratelimit_remaining="4999")(req)
 
     monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(audit, "read_yaml_file", lambda *a, **k: DECLARES_THREE)

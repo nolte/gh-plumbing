@@ -120,13 +120,33 @@ class Forbidden(Exception):
         self.read = list(read or [])
 
 
+def is_rate_limited(exc: urllib.error.HTTPError) -> bool:
+    """Whether a 403 is a rate limit rather than a permission gap.
+
+    The primary limit says so in its headers (`x-ratelimit-remaining: 0` or a
+    `retry-after`). A secondary limit may carry neither -- remaining stays
+    above zero -- and only says "rate limit" in its body, so the body is read
+    (once) as well. A body that can't be read counts as no evidence.
+    """
+    headers = exc.headers or {}
+    if headers.get("x-ratelimit-remaining") == "0" or headers.get("retry-after") is not None:
+        return True
+    try:
+        body = exc.read() or b""
+    except Exception:  # an unreadable body is no evidence either way
+        return False
+    return "rate limit" in body.decode("utf-8", errors="replace").lower()
+
+
 def api(path: str, token: str):
     """GET a JSON endpoint.
 
     Returns None on 404. Raises Forbidden on 403 so a permission gap is never
     mistaken for an absent protection rule -- with a token that cannot read
     administration, every repository would otherwise look unprotected, which is
-    the most dangerous possible false negative for this script.
+    the most dangerous possible false negative for this script. A rate limit
+    ends the run instead: every 429, and a 403 that is_rate_limited() says is
+    one.
     """
     req = urllib.request.Request(
         f"{API}/{path}",
@@ -143,13 +163,11 @@ def api(path: str, token: str):
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
-        headers = exc.headers or {}
-        if exc.code in (403, 429) and (
-            headers.get("x-ratelimit-remaining") == "0" or headers.get("retry-after") is not None
-        ):
+        if exc.code == 429 or (exc.code == 403 and is_rate_limited(exc)):
             # A rate limit is not a permission gap. Read as Forbidden, it made
             # every later repository `unreadable` -- a warning, not a failure
-            # (#490) -- so a run cut short by the limit ended green.
+            # (#490) -- so a run cut short by the limit ended green. The
+            # message stays fixed: the response body is never echoed.
             raise SystemExit(
                 "::error::the API rate limit was hit. An audit that stopped "
                 "reading part-way must fail loudly, not report the rest of the "
