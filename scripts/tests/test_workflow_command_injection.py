@@ -658,11 +658,13 @@ def test_archive_matched_line_masks_the_directory(run, tmp_path):
                                            ("main\r::warning::x", "main?::warning::x")])
 def test_refresh_strategy_line_masks_the_target(run, target, shown):
     proc, output, _ = run("reusable-release-cd-refresh-master.yml",
-                          "Determine the write strategy from the target's protection", {"TARGET": target})
+                          "Determine the write strategy from the target's protection",
+                          {"TARGET": target, "STUB_PROTECTION": "{}"})
     assert proc.returncode == 0, proc.stderr
     assert commands(proc) == []
-    assert proc.stdout.splitlines()[0] == f"Strategy for '{shown}': merge -- merge commits are permitted"
-    assert output == "mode=merge\nreason=merge commits are permitted\n"
+    assert proc.stdout.splitlines()[0] == (f"Strategy for '{shown}': fast-forward, else merge -- "
+                                           "merge commits are permitted")
+    assert output == "mode=merge\nreason=merge commits are permitted\ncause=\n"
 
 
 GIT_STUB = """#!/usr/bin/env bash

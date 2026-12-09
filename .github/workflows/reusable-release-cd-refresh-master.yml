@@ -99,8 +99,16 @@ jobs:
           # `git fetch`, `git ls-remote` and `git push` against origin.
           persist-credentials: true
 
-      # A single write strategy cannot serve every presentation branch, because
-      # real consumer configurations forbid opposite things (issue #414):
+      # Fast-forward first (#524). A target that is an ancestor of the release
+      # commit is moved with a plain, non-force push: no merge commit, no
+      # rewrite. That is permitted under linear history and under "no force
+      # pushes" alike, so it needs nothing from the target's protection and
+      # is tried whatever this step reads. Only a `pull_request` ruleset rule
+      # blocks it, as it blocks every direct write.
+      #
+      # A target that has diverged from the release commit needs a merge or a
+      # reset, and no single one of those serves every presentation branch,
+      # because real consumer configurations forbid opposite things (#414):
       #
       #   linear history  -> no merge commits  -> the merge is rejected
       #   no force pushes -> no rewrite        -> the reset is rejected
@@ -109,9 +117,15 @@ jobs:
       # second. `gh-plumbing`'s own master is the second case, which is why
       # v2.0.0 and v2.0.1 both published green while master stayed on v1.1.26.
       #
-      # So the strategy is read from the target rather than assumed. Both
-      # mechanisms have to be consulted -- classic protection and rulesets are
-      # independent, and either can forbid either operation.
+      # So this step reads, from the target, which of the two is permitted --
+      # the merge preferred, because it adds to the branch instead of
+      # rewriting it -- and the refresh step falls back to it only when the
+      # fast-forward is impossible. Both mechanisms have to be consulted:
+      # classic protection and rulesets are independent, and either can
+      # forbid either operation. What this step cannot read counts as
+      # forbidden (#421): with GITHUB_TOKEN, classic protection is typically
+      # unreadable, and #524 ran a merge into a linear-history master because
+      # an unread restriction was taken as absent.
       - name: Determine the write strategy from the target's protection
         id: strategy
         env:
@@ -124,33 +138,80 @@ jobs:
           # the runner's older '##[command]' syntax in the middle of one.
           shown() { local v="${1//[[:cntrl:]]/?}"; printf '%s' "${v//\#\#\[/#?[}"; }
 
-          # An unreadable endpoint must not read as "unrestricted": that is the
-          # mistake the branch-protection audit made (#421). Unknown means the
-          # restriction is assumed to be present, so the run degrades to a
-          # refusal with a diagnosis rather than a rejected push.
-          classic=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}/protection" 2>/dev/null || echo '')
-          rules=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${TARGET}" 2>/dev/null || echo '[]')
+          # A read counts as successful by gh's exit status, never by what it
+          # printed: on an HTTP error gh prints the error body to stdout, and
+          # #524 took `{"message":"Not Found"}` for readable protection with
+          # every restriction off.
+          #
+          # Classic protection: a branch reporting `protected: false` (readable
+          # with contents: read) has none. Otherwise the protection endpoint
+          # needs administration: read, which GITHUB_TOKEN lacks; unreadable
+          # means unknown, and unknown is restricted (#421).
+          classic='{}'
+          if branch=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}" 2>/dev/null) &&
+             [ "$(echo "$branch" | jq -r '.protected' 2>/dev/null)" = "false" ]; then
+            classic_state=absent
+          elif classic=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}/protection" 2>/dev/null) &&
+               echo "$classic" | jq -e 'type == "object"' > /dev/null 2>&1; then
+            classic_state=readable
+          else
+            classic_state=unreadable
+            classic='{}'
+          fi
+          # Ruleset rules. Unreadable means unknown here too: merge commits and
+          # force pushes count as forbidden, so only the fast-forward remains.
+          # A `pull_request` rule this step cannot see is not assumed: the
+          # fast-forward push is then rejected by GitHub, which fails the run
+          # as loudly as a refusal would.
+          if rules=$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${TARGET}" 2>/dev/null) &&
+             echo "$rules" | jq -e 'type == "array"' > /dev/null 2>&1; then
+            rules_state=readable
+          else
+            rules_state=unreadable
+            rules='[]'
+          fi
 
           rule_types=$(echo "$rules" | jq -r '[.[]?.type] | unique | join(",")')
 
-          # `pull_request` blocks every direct write, merge and reset alike.
+          # `pull_request` blocks every direct write: fast-forward, merge and
+          # reset alike.
           blocks_direct=$(echo "$rules" | jq -r 'any(.[]?; .type == "pull_request")')
           # Force push: classic `allow_force_pushes`, and the `non_fast_forward`
           # rule which forbids any history rewrite.
           rule_no_force=$(echo "$rules" | jq -r 'any(.[]?; .type == "non_fast_forward")')
-          classic_force=$(echo "${classic:-{\}}" | jq -r '.allow_force_pushes.enabled // false')
+          classic_force=$(echo "$classic" | jq -r '.allow_force_pushes.enabled // false')
           # Merge commits: classic and ruleset linear-history both forbid them.
           rule_linear=$(echo "$rules" | jq -r 'any(.[]?; .type == "required_linear_history")')
-          classic_linear=$(echo "${classic:-{\}}" | jq -r '.required_linear_history.enabled // false')
+          classic_linear=$(echo "$classic" | jq -r '.required_linear_history.enabled // false')
+
+          # Unknown is neither "true" nor "false": it permits nothing and
+          # forbids nothing for certain.
+          case "$classic_state" in
+            absent) classic_force=true; classic_linear=false ;;
+            unreadable) classic_force=unknown; classic_linear=unknown ;;
+          esac
+          if [ "$rules_state" = "unreadable" ]; then
+            rule_no_force=unknown
+            rule_linear=unknown
+          fi
 
           force_ok=false
-          [ "$classic_force" = "true" ] && [ "$rule_no_force" != "true" ] && force_ok=true
+          [ "$classic_force" = "true" ] && [ "$rule_no_force" = "false" ] && force_ok=true
           merge_ok=false
-          [ "$classic_linear" != "true" ] && [ "$rule_linear" != "true" ] && merge_ok=true
+          [ "$classic_linear" = "false" ] && [ "$rule_linear" = "false" ] && merge_ok=true
+          merge_forbidden=false
+          { [ "$classic_linear" = "true" ] || [ "$rule_linear" = "true" ]; } && merge_forbidden=true
+          force_forbidden=false
+          { [ "$classic_force" = "false" ] || [ "$rule_no_force" = "true" ]; } && force_forbidden=true
 
+          # mode: what the refresh step does when the fast-forward is
+          # impossible (merge, reset or refuse), or blocked when no direct
+          # write is permitted at all. cause selects the refusal's remedy.
+          cause=""
           if [ "$blocks_direct" = "true" ]; then
             mode=blocked
-            reason="a \`pull_request\` ruleset rule requires every change to arrive through a pull request, so neither a merge nor a reset may be pushed directly"
+            cause=pull_request
+            reason="a \`pull_request\` ruleset rule requires every change to arrive through a pull request, so neither a fast-forward, a merge nor a reset may be pushed directly"
           elif [ "$merge_ok" = "true" ]; then
             # Preferred over the reset when both are available: it adds to the
             # branch instead of rewriting it, so a consumer holding anything on
@@ -160,22 +221,44 @@ jobs:
           elif [ "$force_ok" = "true" ]; then
             mode=reset
             reason="merge commits are forbidden, force pushes are permitted"
-          else
-            mode=blocked
+          elif [ "$merge_forbidden" = "true" ] && [ "$force_forbidden" = "true" ]; then
+            mode=refuse
+            cause=forbidden
             reason="the target forbids merge commits and force pushes alike"
+          elif [ "$classic_state" = "unreadable" ]; then
+            mode=refuse
+            cause=unreadable
+            reason="the target's branch protection could not be read with this token, so merge commits and force pushes are both treated as forbidden"
+          else
+            mode=refuse
+            cause=unreadable
+            reason="the target's ruleset rules could not be read with this token, so merge commits and force pushes are both treated as forbidden"
           fi
 
           {
             echo "mode=$mode"
             echo "reason=$reason"
+            echo "cause=$cause"
           } >> "$GITHUB_OUTPUT"
           # target_branch and from_branch are caller input. This job's own log
           # messages print them through shown() (#492), the step summaries
           # below through md_code() (#506); git's own output prints them as
           # they are.
-          echo "Strategy for '$(shown "$TARGET")': ${mode} -- ${reason}"
-          echo "  classic protection readable: $([ -n "$classic" ] && echo yes || echo 'no (absent or unreadable)')"
-          echo "  ruleset rules: ${rule_types:-(none)}"
+          if [ "$mode" = "blocked" ]; then
+            echo "Strategy for '$(shown "$TARGET")': ${mode} -- ${reason}"
+          else
+            echo "Strategy for '$(shown "$TARGET")': fast-forward, else ${mode} -- ${reason}"
+          fi
+          case "$classic_state" in
+            readable) echo "  classic protection readable: yes" ;;
+            absent) echo "  classic protection readable: yes (none: the branch reports protected=false)" ;;
+            *) echo "  classic protection readable: no (absent or unreadable)" ;;
+          esac
+          if [ "$rules_state" = "readable" ]; then
+            echo "  ruleset rules: ${rule_types:-(none)}"
+          else
+            echo "  ruleset rules: unreadable (merge commits and force pushes treated as forbidden)"
+          fi
 
       - name: Refresh the presentation branch
         id: refresh
@@ -229,10 +312,22 @@ jobs:
           if [ -z "${EXPECTED}" ]; then
             echo "Target branch '$(shown "$TARGET")' does not exist yet; creating it."
             git push origin "${SOURCE_SHA}:refs/heads/${TARGET}"
+            strategy="create"
             action="created"
           elif [ "${EXPECTED}" = "${SOURCE_SHA}" ]; then
             echo "Target branch '$(shown "$TARGET")' already points at ${SOURCE_SHA}; nothing to do."
+            strategy="none"
             action="already current"
+          elif git merge-base --is-ancestor "${EXPECTED}" "${SOURCE_SHA}" 2>/dev/null; then
+            # Fast-forward first (#524): a plain push, no --force and no merge
+            # commit, so linear history and "no force pushes" both allow it,
+            # whatever the strategy step could read. Without --force, git
+            # itself refuses the push if another run moved the target off
+            # this ancestor in the meantime.
+            echo "Target branch '$(shown "$TARGET")' is an ancestor of ${SOURCE_SHA}; fast-forwarding it."
+            git push origin "${SOURCE_SHA}:refs/heads/${TARGET}"
+            strategy="fast-forward"
+            action="fast-forwarded"
           elif [ "${MODE}" = "merge" ]; then
             # The /merges API, the mechanism that worked before #404 and still
             # works wherever merge commits are allowed. It is additive, so the
@@ -242,18 +337,26 @@ jobs:
                          -f commit_message="chore(release): refresh ${TARGET} to ${FROM_REF}" 2>&1); then
               # The response is API text and the refs are caller input; all
               # three are masked (#492).
-              echo "::error::Merging $(shown "$FROM_REF") into '$(shown "$TARGET")' failed even though the target reports that merge commits are permitted. The protection may have changed since the check, or the token may lack write access. Response: $(shown "$out")" >&2
+              echo "::error::Merging $(shown "$FROM_REF") into '$(shown "$TARGET")' failed. The strategy step read no rule against merge commits on the target, but the protection may have changed since that read, a restriction this token cannot see may forbid them, or the token may lack write access. Response: $(shown "$out")" >&2
               exit 1
             fi
+            strategy="merge"
             action="merged"
-          else
+          elif [ "${MODE}" = "reset" ]; then
             # --force-with-lease, not --force: if another run advanced the
             # target between the read above and this push, the push aborts
             # instead of discarding that run's work. The concurrency group on
             # this workflow makes that unlikely; the lease makes it safe.
             git push --force-with-lease="${TARGET}:${EXPECTED}" \
               origin "${SOURCE_SHA}:refs/heads/${TARGET}"
+            strategy="reset"
             action="reset"
+          else
+            # No write path is known to be permitted. Nothing is written; the
+            # refusal step below reports why and what fixes it.
+            echo "Target branch '$(shown "$TARGET")' has diverged from ${SOURCE_SHA}, so it cannot be fast-forwarded, and neither a merge nor a reset is known to be permitted; refusing."
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           previous="${EXPECTED:-<branch did not exist>}"
@@ -262,7 +365,7 @@ jobs:
             echo
             echo "| Field | Value |"
             echo "|---|---|"
-            echo "| Strategy | $(md_code "$MODE") (${action}) |"
+            echo "| Strategy | $(md_code "$strategy") (${action}) |"
             echo "| Source ref | $(md_code "$FROM_REF") |"
             echo "| Source commit | $(md_code "$SOURCE_SHA") |"
             echo "| Target branch | $(md_code "$TARGET") |"
@@ -273,13 +376,17 @@ jobs:
       # presentation branch behind a green release, which is how v2.0.0 went
       # unnoticed for six weeks. A target this workflow cannot write to is a
       # configuration decision the operator has to make, not something to
-      # paper over.
+      # paper over. Runs when a `pull_request` rule blocks every direct write,
+      # or when the refresh step found the target diverged and no merge or
+      # reset permitted; neither case writes anything.
       - name: "Refuse: no permitted write path"
-        if: steps.strategy.outputs.mode == 'blocked'
+        if: steps.strategy.outputs.mode == 'blocked' || steps.refresh.outputs.refused == 'true'
         env:
           TARGET: ${{ inputs.target_branch }}
           FROM_REF: ${{ inputs.from_branch }}
           REASON: ${{ steps.strategy.outputs.reason }}
+          CAUSE: ${{ steps.strategy.outputs.cause }}
+          DIVERGED: ${{ steps.refresh.outputs.refused }}
         run: |
           set -euo pipefail
           # Masks $1 for a log line (#492): control characters become '?' and
@@ -295,21 +402,34 @@ jobs:
           md_enc() { local LC_ALL=C; local s="${1//[[:cntrl:]]/?}" c n x; s="${s//$'\xc2'[$'\x80'-$'\x9f']/?}"; s="${s//$'\xe2\x80'[$'\xa8\xa9']/?}"; for n in {33..47} {58..64} {91..96} {123..126}; do printf -v x '%x' "$n"; printf -v c '%b' "\\x$x"; s=${s//"$c"/$'\x01'$n$'\x02'}; done; s=${s//$'\x01'64$'\x02'/$'\x01'64$'\x02\x03'}; s=${s//$'\x01'/'&#'}; s=${s//$'\x02'/';'}; s=${s//$'\x03'/'<!-- -->'}; printf '%s' "$s"; }
           md_code() { printf '<code>%s</code>' "$(md_enc "$1")"; }
           md_pre() { local line; printf '<pre>'; while IFS= read -r line; do md_enc "${line%$'\r'}"; printf '\n'; done <<< "$1"; printf '</pre>\n'; }
-          msg="Cannot refresh '${TARGET}' to ${FROM_REF}: ${REASON}. Grant the release App a bypass actor on the target's ruleset, relax the rule, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)."
+          lead=""
+          if [ "${DIVERGED:-}" = "true" ]; then
+            lead="the target has diverged from the release commit, so it cannot be fast-forwarded, and "
+          fi
+          case "${CAUSE:-}" in
+            unreadable)
+              remedy="Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection (administration: read), is used, or bring the target back onto the release history so it can be fast-forwarded (issue #524)." ;;
+            forbidden)
+              remedy="Allow merge commits or force pushes on the target, bring the target back onto the release history so it can be fast-forwarded, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
+            *)
+              remedy="Grant the release App a bypass actor on the target's ruleset, relax the rule, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
+          esac
+          msg="Cannot refresh '${TARGET}' to ${FROM_REF}: ${lead}${REASON}. ${remedy}"
           # msg quotes the caller's target_branch and from_branch; masked so
           # neither can start a workflow command on a new line (#492).
           echo "::error::$(shown "$msg")" >&2
           # The summary repeats msg with both refs encoded (#506); REASON is
-          # one of the strategy step's literals and keeps its Markdown.
+          # one of the strategy step's literals and keeps its Markdown, as do
+          # lead and remedy, literals of this step.
           {
             echo "### Presentation branch NOT refreshed"
             echo
-            echo "Cannot refresh $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${REASON}. Grant the release App a bypass actor on the target's ruleset, relax the rule, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)."
+            echo "Cannot refresh $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${lead}${REASON}. ${remedy}"
             echo
             echo "| Field | Value |"
             echo "|---|---|"
             echo "| Target branch | $(md_code "$TARGET") |"
             echo "| Source ref | $(md_code "$FROM_REF") |"
-            echo "| Reason | ${REASON} |"
+            echo "| Reason | ${lead}${REASON} |"
           } >> "${GITHUB_STEP_SUMMARY}"
           exit 1

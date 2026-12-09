@@ -1624,8 +1624,6 @@ ALLOWED: tuple[Allowed, ...] = (
     # reusable-release-cd-refresh-master.yml
     Allowed(REFRESH, "rule_types", step="Determine the write strategy from the target's protection",
             reason="ruleset rule types, GitHub's own enum words joined by `jq join(\",\")`"),
-    Allowed(REFRESH, "classic", step="Determine the write strategy from the target's protection",
-            reason="only tested with `[ -n ]`; the substitution prints yes or no"),
     Allowed(REFRESH, "SOURCE_SHA", step="Refresh the presentation branch",
             reason="`git rev-parse --verify` output, a commit SHA"),
     # reusable-nodejs-coverage.yaml
