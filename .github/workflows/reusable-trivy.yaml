@@ -31,6 +31,11 @@ jobs:
           format: 'sarif'
           output: 'trivy-results.sarif'
           severity: 'CRITICAL'
+          # The action's cache saves the vulnerability database in its post
+          # step, after the scan of the caller's tree, and on a default-branch
+          # run into the default branch's cache scope (#504). Off, so every
+          # run downloads the database again.
+          cache: false
 
       # A fork pull request's GITHUB_TOKEN is capped at read, so the upload
       # would fail with "Resource not accessible by integration" and redden the

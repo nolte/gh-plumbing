@@ -28,6 +28,7 @@ _spec.loader.exec_module(guard)
 NODE = "actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0"
 PYTHON = "actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0"
 TFLINT = "terraform-linters/setup-tflint@6e1e0642c0289bd619021bf6b34e3c08ed1e005a # v6.3.0"
+TRIVY = "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0"
 
 
 def workflow(uses: str, with_block: str = "") -> str:
@@ -143,6 +144,44 @@ def test_setup_tflint_cache_false_is_clean(tmp_path):
 @pytest.mark.parametrize("value", ["true", "${{ inputs.cache }}"])
 def test_setup_tflint_cache_on_is_a_finding(tmp_path, value):
     write(tmp_path, "w.yaml", workflow(TFLINT, f"        with:\n          cache: {value}\n"))
+    assert len(messages(tmp_path)) == 1
+
+
+# --- aquasecurity/trivy-action (#504) ---------------------------------------
+
+@pytest.mark.parametrize("value", ["false", "'false'"])
+def test_trivy_with_cache_false_is_clean(tmp_path, value):
+    write(tmp_path, "w.yaml", workflow(
+        TRIVY, f"        with:\n          scan-type: 'fs'\n          cache: {value}\n"))
+    assert messages(tmp_path) == []
+
+
+def test_trivy_without_the_key_is_a_finding(tmp_path):
+    # The action's `cache` input defaults to true: a combined actions/cache
+    # step inside the action saves the database after the scan.
+    write(tmp_path, "w.yaml", workflow(TRIVY, "        with:\n          scan-type: 'fs'\n"))
+    findings = guard.audit(tmp_path)
+    assert len(findings) == 1
+    assert findings[0]["line"] == 8  # the step
+    assert "`aquasecurity/trivy-action` without `with.cache: false`" in findings[0]["message"]
+    assert guard.main(["--root", str(tmp_path)]) == 1
+
+
+def test_trivy_without_a_with_block_is_a_finding(tmp_path):
+    write(tmp_path, "w.yaml", workflow(TRIVY))
+    assert len(messages(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("value", ["true", "'true'", "${{ inputs.cache }}"])
+def test_trivy_cache_on_is_a_finding(tmp_path, value):
+    write(tmp_path, "w.yaml", workflow(TRIVY, f"        with:\n          cache: {value}\n"))
+    found = messages(tmp_path)
+    assert len(found) == 1
+    assert "not a literal `false`" in found[0]
+
+
+def test_trivy_selector_is_case_insensitive(tmp_path):
+    write(tmp_path, "w.yaml", workflow("AquaSecurity/Trivy-Action@v0.36.0"))
     assert len(messages(tmp_path)) == 1
 
 
