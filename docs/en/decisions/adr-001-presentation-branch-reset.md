@@ -1,6 +1,6 @@
 # ADR-001: Choose the presentation-branch write strategy from the target
 
-**Status:** Revised (2026-09-14) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414)
+**Status:** Revised (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524)
 
 !!! warning "What this revision changes"
     The original decision—always reset with a force-with-lease push—held
@@ -11,6 +11,21 @@
     `v1.1.26`. The decision below now selects per target. A quoted section at
     the end preserves the original text, because its reasoning still explains
     why the merge alone isn't enough either.
+
+!!! warning "What the #524 revision changes (2026-12-09)"
+    The workflow now tries a fast-forward before anything else. A target that
+    is an ancestor of the release commit moves with a plain push: no force, no
+    merge commit. Linear history and a ban on force pushes both permit that
+    push, so the strategy no longer depends on what the step can read about
+    the target. The step judges each protection read by the exit status of
+    `gh api`, not by its output. Before, an unreadable classic protection
+    looked like it had no restrictions. The workflow then tried a merge on a
+    linear-history branch, and GitHub rejected it with 409, although a
+    fast-forward would have moved it. That happened on the `v0.1.0` release
+    of `kamerplanter-appliance` on 2026-12-07. This doesn't reverse the
+    rejected "Fast-forward only" alternative below: the fast-forward is now
+    the first choice, and merge and reset remain the fallbacks for a target
+    that has diverged.
 
 ## Context
 
@@ -48,20 +63,28 @@ No credential this workflow can hold will write to them.
 
 ## Decision
 
-Read the target's protection and pick the strategy from it:
+Fast-forward first. When the target is an ancestor of the release commit, push
+the release commit without `--force`. That needs no merge commit and no
+rewrite, so it doesn't depend on the target's protection. Only a
+`pull_request` ruleset rule blocks it, as it blocks every direct write.
+
+When the target has diverged, read its protection and pick the fallback from it:
 
 - **merge commits permitted** → the `/merges` API. Preferred when both work,
   because it adds to the branch instead of rewriting it.
 - **merge forbidden, force push permitted** → force-with-lease push of the
   release tag, the strategy this record originally chose.
-- **neither** → refuse, with a diagnosis naming the rule that blocked it, and
+- **neither, or not known to be permitted** → refuse without writing, with a
+  diagnosis naming the rule or the unreadable endpoint that blocked it, and
   fail the run.
 
 The step consults both mechanisms. Classic branch protection and rulesets work
 independently, and either can forbid either operation. An unreadable endpoint
 counts as restrictive rather than permissive: assuming "unprotected" from a
 failed read is the mistake [#421](https://github.com/nolte/gh-plumbing/issues/421)
-found in the branch-protection audit.
+found in the branch-protection audit. A read counts as successful by the exit
+status of `gh api`, because on an HTTP error `gh` prints the error body to
+standard output ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
 
 ## Alternatives considered
 
@@ -81,7 +104,9 @@ record governs.
 
 **Fast-forward only.** Rejected. It works only if the presentation branch never
 diverges, and this repository's `master` already carries synthetic merge commits
-that `develop` never had.
+that `develop` never had. The #524 revision makes the fast-forward the first
+choice, not the only one: a diverged target still falls back to the merge or
+the reset, so this rejection stands.
 
 ## Consequences
 
@@ -93,6 +118,14 @@ weeks.
 Consumers whose presentation branch permits merge commits stop seeing a history
 rewrite at each release. They get a merge commit again, as before #404. Only the
 branches that forbid merges keep the rewrite.
+
+A caller that passes only `GITHUB_TOKEN` usually can't read classic branch
+protection, because that endpoint needs `administration: read`. For a target
+that can still fast-forward, that doesn't matter. For a diverged target, the
+run now refuses instead of attempting a merge that GitHub may reject. The
+refusal points at two fixes: pass `app-id` and `app-private-key` so the
+portfolio App token reads the protection, or bring the target back onto the
+release history so it can fast-forward again.
 
 Dropping `devmasx/merge-branch` survives the revision: the merge path calls the
 `/merges` API directly, so the third-party action stays out of a step that holds

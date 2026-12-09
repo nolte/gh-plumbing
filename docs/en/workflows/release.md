@@ -5,7 +5,7 @@ Release handling spans four workflows and one Probot configuration.
 - **`reusable-release-drafter.yml`** maintains the draft release with a generated changelog as PRs land.
 - **`reusable-release-drafter-autolabel.yml`** applies the type label from each pull request's title and removes the type labels the title no longer implies, so the changelog files it under one category.
 - **`reusable-release-publish.yml`** promotes the open draft to a published release for a given tag, with an optional dry-run validation gate.
-- **`reusable-release-cd-refresh-master.yml`** points the presentation branch at the published release tag, so it always tracks the latest release. It reads the target's protection and picks the write strategy from it: a merge commit where merge commits are permitted, a force-with-lease reset where they aren't, and a loud refusal where the target permits neither. See [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
+- **`reusable-release-cd-refresh-master.yml`** points the presentation branch at the published release tag, so it always tracks the latest release. It fast-forwards the branch first: a plain push, with no force and no merge commit, whenever the branch is an ancestor of the release commit. That works under linear history and under a ban on force pushes, and only a `pull_request` ruleset rule blocks it. Only when the branch has diverged does it read the target's protection: a merge commit where it knows merge commits are allowed, else a force-with-lease reset where it knows force pushes are, else a loud refusal with a diagnosis. Protection it can't read counts as restrictive. See [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
 - **`_extends: gh-plumbing:.github/commons-release-drafter.yml`** provides shared release-drafter categorization.
 
 ---
@@ -147,8 +147,16 @@ jobs:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+!!! note "`GITHUB_TOKEN` and a diverged target"
+    `GITHUB_TOKEN` usually can't read classic branch protection, so the
+    workflow treats it as restrictive. A fast-forward still succeeds. A
+    diverged target gets a refusal instead of a merge attempt. To let the
+    workflow merge or reset there, pass `app-id` and `app-private-key` so it
+    uses the portfolio App token, or bring the target back onto the release
+    history so it can fast-forward again.
+
 !!! warning "Direct commits to master"
-    Don't commit to `master` directly—the workflow will overwrite your changes on the next release.
+    Don't commit to `master` directly. A commit there diverges the branch from the release, so the next refresh can't fast-forward it: the workflow then merges, resets and discards the commit, or refuses, depending on the branch's protection.
 
 ---
 

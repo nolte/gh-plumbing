@@ -1,6 +1,6 @@
 # ADR-001: Die Schreibstrategie für den Präsentationsbranch aus dem Ziel ableiten
 
-**Status:** Überarbeitet (2026-09-14) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414)
+**Status:** Überarbeitet (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524)
 
 !!! warning "Was diese Überarbeitung ändert"
     Die ursprüngliche Entscheidung — immer mit `force-with-lease` zurücksetzen —
@@ -12,6 +12,22 @@
     Entscheidung unten wählt jetzt je Ziel; der ursprüngliche Text bleibt unter
     „Abgelöste Entscheidung" erhalten, weil seine Begründung weiterhin erklärt,
     warum auch der Merge allein nicht ausreicht.
+
+!!! warning "Was die Überarbeitung zu #524 ändert (2026-12-09)"
+    Der Workflow versucht jetzt zuerst einen Fast-Forward. Ein Ziel, das ein
+    Vorfahre des Release-Commits ist, wird mit einem einfachen Push bewegt:
+    ohne Force, ohne Merge-Commit. Linear History und ein Verbot von
+    Force-Pushes erlauben diesen Push beide, die Strategie hängt also nicht
+    mehr davon ab, was der Schritt über das Ziel lesen kann. Der Schritt
+    beurteilt jedes Lesen der Protection am Exit-Status von `gh api`, nicht an
+    dessen Ausgabe. Vorher sah eine nicht lesbare klassische Protection wie
+    „keine Einschränkungen" aus. Der Workflow versuchte dann einen Merge auf
+    einem Linear-History-Branch, und GitHub lehnte ihn mit 409 ab, obwohl ein
+    Fast-Forward ihn bewegt hätte. So geschehen beim Release `v0.1.0` von
+    `kamerplanter-appliance` am 2026-12-07. Das kehrt die unten verworfene
+    Alternative „Nur Fast-Forward" nicht um: Der Fast-Forward ist jetzt die
+    erste Wahl, Merge und Reset bleiben die Rückfallebenen für ein Ziel, das
+    divergiert ist.
 
 ## Kontext
 
@@ -49,21 +65,31 @@ kein Credential, das dieser Workflow halten kann.
 
 ## Entscheidung
 
-Die Protection des Ziels lesen und die Strategie daraus wählen:
+Zuerst Fast-Forward. Ist das Ziel ein Vorfahre des Release-Commits, wird der
+Release-Commit ohne `--force` gepusht. Das braucht weder einen Merge-Commit noch
+einen Rewrite und hängt daher nicht von der Protection des Ziels ab. Nur eine
+`pull_request`-Ruleset-Regel blockiert ihn, so wie sie jeden direkten
+Schreibzugriff blockiert.
+
+Ist das Ziel divergiert, seine Protection lesen und die Rückfallebene daraus
+wählen:
 
 - **Merge-Commits erlaubt** → die `/merges`-API. Bevorzugt, wenn beides ginge,
   weil sie den Branch ergänzt statt ihn umzuschreiben.
 - **Merge verboten, Force-Push erlaubt** → `force-with-lease`-Push des
   Release-Tags, die Strategie dieser ADR in ihrer ursprünglichen Fassung.
-- **weder noch** → verweigern, mit einer Diagnose, die die blockierende Regel
-  benennt, und den Lauf scheitern lassen.
+- **weder noch, oder nicht als erlaubt bekannt** → verweigern, ohne zu
+  schreiben, mit einer Diagnose, die die blockierende Regel oder den nicht
+  lesbaren Endpunkt benennt, und den Lauf scheitern lassen.
 
 Beide Mechanismen werden konsultiert, denn klassische Branch-Protection und
 Rulesets sind unabhängig voneinander und jeder kann jede Operation verbieten.
 Ein nicht lesbarer Endpunkt gilt als restriktiv, nicht als erlaubend: aus einem
 fehlgeschlagenen Lesen auf „ungeschützt" zu schließen ist genau der Fehler, den
 [#421](https://github.com/nolte/gh-plumbing/issues/421) im Branch-Protection-Audit
-gefunden hat.
+gefunden hat. Ein Lesen gilt nach dem Exit-Status von `gh api` als erfolgreich,
+denn bei einem HTTP-Fehler schreibt `gh` den Fehler-Body auf die
+Standardausgabe ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
 
 ## Erwogene Alternativen
 
@@ -85,7 +111,10 @@ die, die diese ADR trifft.
 
 **Nur Fast-Forward.** Verworfen. Das funktioniert nur, wenn der
 Präsentationsbranch nie divergiert, und der `master` dieses Repositories trägt
-bereits synthetische Merge-Commits, die es auf `develop` nie gab.
+bereits synthetische Merge-Commits, die es auf `develop` nie gab. Die
+Überarbeitung zu #524 macht den Fast-Forward zur ersten Wahl, nicht zur
+einzigen: Ein divergiertes Ziel fällt weiterhin auf Merge oder Reset zurück,
+diese Ablehnung bleibt also bestehen.
 
 ## Folgen
 
@@ -98,6 +127,15 @@ unbemerkt blieb.
 Consumer, deren Präsentationsbranch Merge-Commits erlaubt, sehen bei jedem
 Release keinen History-Rewrite mehr, sondern wieder einen Merge-Commit wie vor
 #404. Nur die Branches, die Merges verbieten, behalten das Zurücksetzen.
+
+Ein Aufrufer, der nur `GITHUB_TOKEN` übergibt, kann die klassische
+Branch-Protection meist nicht lesen, denn dieser Endpunkt verlangt
+`administration: read`. Für ein Ziel, das sich noch per Fast-Forward bewegen
+lässt, spielt das keine Rolle. Für ein divergiertes Ziel verweigert der Lauf
+jetzt, statt einen Merge zu versuchen, den GitHub womöglich ablehnt. Die
+Verweigerung nennt zwei Abhilfen: `app-id` und `app-private-key` übergeben,
+damit das Token der Portfolio-App die Protection liest, oder das Ziel zurück
+auf die Release-History bringen, damit es wieder per Fast-Forward vorankommt.
 
 Der Verzicht auf `devmasx/merge-branch` übersteht die Überarbeitung: Der
 Merge-Pfad ruft die `/merges`-API direkt auf, die Third-Party-Action bleibt also

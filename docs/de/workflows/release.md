@@ -5,7 +5,7 @@ Das Release-Handling erstreckt sich über vier Workflows und eine Probot-Konfigu
 - **`reusable-release-drafter.yml`** pflegt den Release-Entwurf mit generiertem Changelog, sobald Pull Requests gemerged werden.
 - **`reusable-release-drafter-autolabel.yml`** setzt das Typ-Label aus dem Titel jedes Pull Requests und entfernt Typ-Labels, die der Titel nicht mehr ergibt, damit der Changelog ihn unter genau einer Kategorie führt.
 - **`reusable-release-publish.yml`** befördert den offenen Entwurf zu einem veröffentlichten Release für einen bestimmten Tag, mit optionalem Dry-Run-Validierungs-Gate.
-- **`reusable-release-cd-refresh-master.yml`** richtet den Präsentationsbranch auf den veröffentlichten Release-Tag aus, damit er immer dem aktuellen Release entspricht. Er liest die Protection des Ziels und wählt die Schreibstrategie daraus: einen Merge-Commit, wo Merge-Commits erlaubt sind, einen `force-with-lease`-Reset, wo sie es nicht sind, und eine laute Verweigerung, wo das Ziel beides verbietet. Siehe [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
+- **`reusable-release-cd-refresh-master.yml`** richtet den Präsentationsbranch auf den veröffentlichten Release-Tag aus, damit er immer dem aktuellen Release entspricht. Er spult den Branch zuerst per Fast-Forward vor: ein einfacher Push ohne Force und ohne Merge-Commit, sobald der Branch ein Vorfahre des Release-Commits ist. Das funktioniert unter Linear History und unter einem Verbot von Force-Pushes; nur eine `pull_request`-Ruleset-Regel blockiert es. Erst wenn der Branch divergiert ist, liest er die Protection des Ziels: einen Merge-Commit, wo Merge-Commits nachweislich erlaubt sind, sonst einen `force-with-lease`-Reset, wo Force-Pushes erlaubt sind, sonst eine laute Verweigerung mit Diagnose. Eine Protection, die er nicht lesen kann, gilt als restriktiv. Siehe [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
 - **`_extends: gh-plumbing:.github/commons-release-drafter.yml`** liefert die geteilte Release-Drafter-Kategorisierung.
 
 ---
@@ -149,8 +149,17 @@ jobs:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+!!! note "`GITHUB_TOKEN` und ein divergiertes Ziel"
+    `GITHUB_TOKEN` kann die klassische Branch-Protection meist nicht lesen,
+    deshalb behandelt der Workflow sie als restriktiv. Ein Fast-Forward
+    gelingt trotzdem. Ein divergiertes Ziel bekommt eine Verweigerung statt
+    eines Merge-Versuchs. Damit der Workflow dort mergen oder zurücksetzen
+    kann, `app-id` und `app-private-key` übergeben, sodass er das Token der
+    Portfolio-App nutzt, oder das Ziel zurück auf die Release-History bringen,
+    damit es wieder per Fast-Forward vorankommt.
+
 !!! warning "Direkte Commits auf master"
-    Nicht direkt auf `master` committen — der Workflow überschreibt lokale Änderungen beim nächsten Release.
+    Nicht direkt auf `master` committen. Ein Commit dort lässt den Branch vom Release abweichen, sodass der nächste Refresh nicht vorspulen kann: Der Workflow mergt dann, setzt zurück und verwirft den Commit, oder verweigert, je nach Protection des Branches.
 
 ---
 
