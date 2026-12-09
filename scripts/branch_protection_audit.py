@@ -25,10 +25,13 @@ Reading only the first is how the initial version of this script reported
 `docs / MkDocs Build` as unenforced on `gh-plumbing` when a ruleset had been
 enforcing it all along.
 
-Reads only. Requires a token with `repo` scope (administration read) for every
-repository surveyed; repositories it cannot read are reported as such rather
-than skipped, since an unreadable repository is indistinguishable from an
-unprotected one otherwise.
+Reads only. Classic branch protection needs `administration: read`; contents and
+rulesets don't. The portfolio App holds no administration permission on purpose,
+so with its token the classic half stays unknown. Repositories it cannot read
+are reported as `unreadable` rather than skipped, since an unreadable repository
+is indistinguishable from an unprotected one otherwise -- but reported, with a
+warning, not failed (#490): the run fails on `drift` and `unprotected`, and
+when the token could not read a single repository's `.github/settings.yml`.
 """
 
 from __future__ import annotations
@@ -68,6 +71,16 @@ def md_pre(value):
     return "<pre>" + "\n".join(md_enc(line) for line in lines) + "\n</pre>"
 
 
+def log_text(value) -> str:
+    """A value for the plain report, which is printed to the job log.
+
+    A line break in a context name or `_extends` value would start a new log
+    line, and a log line that starts with `::` is a workflow command. Control
+    characters become a question mark, as in md_enc(); nothing else changes.
+    """
+    return re.sub(r"[\x00-\x1f\x7f-\x9f  ]", "?", str(value))
+
+
 class Note(str):
     """A detail line: the str is the plain text, `markdown` the same line for the step summary."""
 
@@ -85,7 +98,7 @@ def note(template: str, *values) -> Note:
     plain, markdown = pieces[0], pieces[0]
     for i, value in enumerate(values):
         quoted = pieces[i].endswith("`") and pieces[i + 1].startswith("`")
-        plain += str(value) + pieces[i + 1]
+        plain += log_text(value) + pieces[i + 1]
         markdown = (markdown[:-1] if quoted else markdown) + md_code(value) \
             + (pieces[i + 1][1:] if quoted else pieces[i + 1])
     result = Note(plain)
@@ -94,7 +107,15 @@ def note(template: str, *values) -> Note:
 
 
 class Forbidden(Exception):
-    """The token may not read this resource."""
+    """The token may not read this resource.
+
+    `read` holds what earlier pages of a paginated read returned before the
+    refusal (see api_list); empty for a single read.
+    """
+
+    def __init__(self, path: str, read=None):
+        super().__init__(path)
+        self.read = list(read or [])
 
 
 def api(path: str, token: str):
@@ -129,6 +150,35 @@ def api(path: str, token: str):
                 "portfolio as healthy."
             )
         raise
+
+
+PER_PAGE = 100
+
+
+def api_list(path: str, token: str) -> list:
+    """GET every page of a list endpoint, `PER_PAGE` items at a time.
+
+    A single GET returns the first page only, so items beyond it were never
+    seen -- a `required_status_checks` rule there was reported as missing
+    enforcement. Pages are read until one comes back short or empty, as the
+    repository listing in main() does. A 404 ends the list (on the first page
+    it means "nothing here", as with api()). A 403 on any page raises
+    Forbidden carrying the items the earlier pages returned.
+    """
+    items: list = []
+    separator = "&" if "?" in path else "?"
+    page = 1
+    while True:
+        try:
+            batch = api(f"{path}{separator}per_page={PER_PAGE}&page={page}", token)
+        except Forbidden as exc:
+            raise Forbidden(path, items) from exc
+        if not isinstance(batch, list) or not batch:
+            return items
+        items += batch
+        if len(batch) < PER_PAGE:
+            return items
+        page += 1
 
 
 def read_yaml_file(repo: str, path: str, token: str):
@@ -227,6 +277,9 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
         settings = read_yaml_file(repo, ".github/settings.yml", token)
     except Forbidden:
         result["status"] = "unreadable"
+        # Not rendered: verdict() needs to tell "nothing at all was read" from
+        # "the classic half was refused", which share the status.
+        result["settings_refused"] = True
         result["notes"].append(note("the token may not read this repository's contents"))
         return result
     if settings is None:
@@ -246,9 +299,10 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
     # that is correctly configured. nolte/claude-home-assistant is exactly that
     # case, and the first version of this script got it wrong.
     try:
-        rules = api(f"repos/{repo}/rules/branches/{branch}", token) or []
-    except Forbidden:
-        rules = []
+        rules = api_list(f"repos/{repo}/rules/branches/{branch}", token)
+    except Forbidden as exc:
+        # A rule read before the refusal does gate a merge; keep it (#421).
+        rules = exc.read
         result["notes"].append(note(
             "the token may not read rulesets here; enforcement may be "
             "under-reported"
@@ -373,6 +427,48 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
     return result
 
 
+# The statuses that fail the run. `unreadable` isn't one (#490): the portfolio
+# App holds no administration permission on purpose, so classic protection is
+# refused on every run, and a check that is red every time teaches nobody
+# anything. It is reported in the headline and with a warning instead.
+FAILING = ("drift", "unprotected")
+
+
+def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str]]:
+    """The exit status and the workflow commands that announce it.
+
+    The messages carry counts only, never a repository-supplied value, so none
+    of them can be made to start another workflow command.
+    """
+    messages = []
+    unreadable = [r for r in results if r["status"] == "unreadable"]
+    if unreadable:
+        messages.append(
+            f"::warning::{len(unreadable)} of {len(results)} repositories could not "
+            "be read completely; their status is unreadable, which is unknown "
+            "rather than proven drift, and doesn't fail the run"
+        )
+    # The floor under the rule above: a token that read no repository's
+    # settings has audited nothing, and must not produce a green run. Like a
+    # 401, this isn't drift, so --exit-zero doesn't silence it. An empty
+    # survey (no repository at all) is not caught here and passes as before.
+    if results and all(r.get("settings_refused") for r in results):
+        messages.append(
+            f"::error::the token could not read .github/settings.yml in any of the "
+            f"{len(results)} surveyed repositories. An audit that reads nothing "
+            "must fail loudly, not report the portfolio as healthy."
+        )
+        return 1, messages
+    failing = [r for r in results if r["status"] in FAILING]
+    if failing and not exit_zero:
+        messages.append(
+            f"::error::{len(failing)} repositories do not enforce their declared "
+            "branch protection"
+        )
+        return 1, messages
+    return 0, messages
+
+
 def render(results: list[dict], markdown: bool = True) -> str:
     """The report: for the step summary (`markdown`), or as plain text for the log.
 
@@ -383,22 +479,28 @@ def render(results: list[dict], markdown: bool = True) -> str:
     results = sorted(results, key=lambda r: (order.get(r["status"], 9), r["repo"]))
 
     def code(value) -> str:
-        return md_code(value) if markdown else f"`{value}`"
+        return md_code(value) if markdown else f"`{log_text(value)}`"
 
     def codes(values) -> str:
         return ", ".join(code(v) for v in values)
 
     def text(item) -> str:
         if not markdown:
-            return str(item)
+            return log_text(item)
         # A note built without note() carries no Markdown form: encoded whole.
         return item.markdown if isinstance(item, Note) else md_code(item)
 
     lines = ["# Branch protection: declared versus enforced", ""]
-    drift = [r for r in results if r["status"] in ("drift", "unprotected", "unreadable")]
+    failing = [r for r in results if r["status"] in FAILING]
+    unreadable = [r for r in results if r["status"] == "unreadable"]
     lines.append(
-        f"**{len(drift)} of {len(results)}** surveyed repositories do not enforce "
-        "what they declare, or could not be read."
+        f"**{len(failing)} of {len(results)}** surveyed repositories do not enforce "
+        "what they declare."
+    )
+    lines.append("")
+    lines.append(
+        f"**{len(unreadable)} of {len(results)}** could not be read completely, so "
+        "part of their protection is unknown. That is reported, not failed."
     )
     lines.append("")
     lines.append("| Repository | Branch | Declared | Enforced | Status |")
@@ -439,8 +541,8 @@ def render(results: list[dict], markdown: bool = True) -> str:
             if r.get("restrictions"):
                 # restrictions is one of two literals; the other two are what
                 # the API returned.
-                admins = md_code(r.get("enforce_admins")) if markdown else r.get("enforce_admins")
-                strict = md_code(r.get("strict")) if markdown else r.get("strict")
+                admins = md_code(r.get("enforce_admins")) if markdown else log_text(r.get("enforce_admins"))
+                strict = md_code(r.get("strict")) if markdown else log_text(r.get("strict"))
                 lines.append(
                     f"- `restrictions`: {r['restrictions']}, "
                     f"`enforce_admins`: {admins}, "
@@ -495,15 +597,10 @@ def main() -> int:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(render(results) + "\n")
 
-    drift = [r for r in results if r["status"] in ("drift", "unprotected", "unreadable")]
-    if drift and not args.exit_zero:
-        print(
-            f"::error::{len(drift)} repositories do not enforce their declared "
-            "branch protection",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    status, messages = verdict(results, args.exit_zero)
+    for message in messages:
+        print(message, file=sys.stderr)
+    return status
 
 
 if __name__ == "__main__":
