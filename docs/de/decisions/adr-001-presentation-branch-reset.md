@@ -1,6 +1,6 @@
 # ADR-001: Die Schreibstrategie für den Präsentationsbranch aus dem Ziel ableiten
 
-**Status:** Überarbeitet (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524)
+**Status:** Überarbeitet (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525)
 
 !!! warning "Was diese Überarbeitung ändert"
     Die ursprüngliche Entscheidung — immer mit `force-with-lease` zurücksetzen —
@@ -28,6 +28,20 @@
     Alternative „Nur Fast-Forward" nicht um: Der Fast-Forward ist jetzt die
     erste Wahl, Merge und Reset bleiben die Rückfallebenen für ein Ziel, das
     divergiert ist.
+
+!!! warning "Was die Überarbeitung zu #525 ändert (2026-12-09)"
+    Eine Pull-Request-Pflicht hält den Workflow nicht mehr vor dem Schreiben
+    an. Das gilt für eine `pull_request`-Ruleset-Regel und für klassisch
+    verlangte Pull-Request-Reviews. GitHub nimmt unter beiden einen direkten
+    Push von einem Actor an, der sie umgehen darf. Der Workflow sieht keine
+    Bypass-Actors, also versucht er den Schreibzugriff und lässt GitHub
+    entscheiden. Lehnt GitHub ihn ab, scheitert der Lauf mit einer Diagnose.
+    Sie nennt die gelesene Pflicht und eine Abhilfe, die sie aufheben kann.
+    Vorher verweigerte der Lauf sofort und empfahl einen Bypass-Actor, der
+    dann nichts bewirkte. Ein Ziel, das den Release-Commit schon enthält,
+    bleibt jetzt, wo es ist. Vorher setzte der erneute Lauf eines älteren
+    Tags ein solches Ziel zurück oder rief `/merges` ohne etwas zu mergen auf.
+    Die Ruleset-Regeln werden jetzt über alle Seiten gelesen.
 
 ## Kontext
 
@@ -57,7 +71,7 @@ Zwei reale Consumer-Konfigurationen verbieten Gegensätzliches:
 |---|---|---|
 | Linear History | Merge-Commits | den `/merges`-API-Aufruf |
 | keine Force-Pushes | History-Rewrites | den `force-with-lease`-Push |
-| `pull_request`-Ruleset-Regel | jeden direkten Schreibzugriff | beides |
+| `pull_request`-Ruleset-Regel oder klassisch verlangte Reviews | direkte Schreibzugriffe eines Actors ohne Bypass | alle drei Schreibwege, auch den Fast-Forward |
 
 Eine Erhebung der vier Präsentationsbranches im Portfolio fand drei mit einer
 `pull_request`-Regel, davon zwei **ganz ohne Bypass-Actor** — dorthin schreibt
@@ -67,9 +81,21 @@ kein Credential, das dieser Workflow halten kann.
 
 Zuerst Fast-Forward. Ist das Ziel ein Vorfahre des Release-Commits, wird der
 Release-Commit ohne `--force` gepusht. Das braucht weder einen Merge-Commit noch
-einen Rewrite und hängt daher nicht von der Protection des Ziels ab. Nur eine
-`pull_request`-Ruleset-Regel blockiert ihn, so wie sie jeden direkten
-Schreibzugriff blockiert.
+einen Rewrite und hängt daher nicht von der Protection des Ziels ab. Ein Ziel,
+das den Release-Commit schon enthält, wird gar nicht bewegt. Das passiert, wenn
+das Release eines älteren Tags erneut läuft. Es zu bewegen, würde den Branch
+zurückspulen, und ein Merge hätte nichts hinzuzufügen.
+
+Eine Pull-Request-Pflicht überspringt den Schreibzugriff nicht. Gemeint ist eine
+`pull_request`-Ruleset-Regel oder klassisch verlangte Pull-Request-Reviews.
+GitHub nimmt darunter einen direkten Schreibzugriff von einem Actor auf ihrer
+Bypass-Liste an, und diese Liste kann der Workflow nicht lesen. Also versucht er
+den Fast-Forward oder die Rückfallebene unten, und GitHub entscheidet. Ein
+abgelehnter Schreibzugriff lässt den Lauf mit einer Diagnose scheitern, die die
+Pflicht und die Abhilfe nennt: den Actor des Tokens auf die Bypass-Liste setzen,
+die Pflicht lockern oder den Branch nicht mehr aktualisieren. Hat der Workflow
+keine solche Pflicht gelesen, zitiert die Diagnose GitHubs Antwort und nennt, was
+er nicht lesen konnte, als mögliche Ursache.
 
 Ist das Ziel divergiert, seine Protection lesen und die Rückfallebene daraus
 wählen:
@@ -97,6 +123,9 @@ fehlgeschlagenen Lesen auf „ungeschützt" zu schließen ist genau der Fehler, 
 gefunden hat. Ein Lesen gilt nach dem Exit-Status von `gh api` als erfolgreich,
 denn bei einem HTTP-Fehler schreibt `gh` den Fehler-Body auf die
 Standardausgabe ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
+Die Ruleset-Regeln werden über alle Seiten gelesen. Eine Seite, die keine Liste
+ist, macht das ganze Lesen unbekannt
+([#525](https://github.com/nolte/gh-plumbing/issues/525)).
 
 ## Erwogene Alternativen
 
@@ -104,7 +133,16 @@ Standardausgabe ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
 verworfen und als *alleinige* Antwort weiterhin verworfen — es höhlt eine Regel
 aus, die der Consumer bewusst gesetzt hat, und muss in jedem Repository
 wiederholt werden. Für ein einzelnes Ziel bleibt es die richtige
-Operator-Maßnahme, und die Fehlermeldung sagt das auch.
+Operator-Maßnahme, und die Fehlermeldung sagt das auch. Seit #525 versucht der
+Workflow den Schreibzugriff auch unter einer Pull-Request-Pflicht, eine solche
+Ausnahme wirkt also.
+
+**Die Bypass-Actors vor dem Schreiben lesen.** In #525 verworfen. GitHub zeigt
+die Bypass-Liste nur einem Token mit Administrationszugriff, den `GITHUB_TOKEN`
+nicht hat. Die Liste nennt Rollen, Teams und Apps und sagt daher nicht immer, ob
+der Actor dieses Tokens darunter fällt. Den Schreibzugriff zu versuchen, lässt
+GitHub seine eigenen Regeln anwenden, und eine Ablehnung lässt den Lauf weiterhin
+mit einer Diagnose scheitern.
 
 **Dokumentieren, dass Consumer kein Linear-History-Ruleset setzen dürfen.**
 Verworfen. Es verlagert eine Einschränkung auf den Consumer, statt das geteilte
@@ -130,6 +168,11 @@ kann, lässt den Lauf scheitern und benennt die blockierende Regel, statt einen
 veralteten Präsentationsbranch hinter einem grünen Release zurückzulassen — der
 Zustand, den `v2.0.0` und `v2.0.1` beide erreichten und der sechs Wochen
 unbemerkt blieb.
+
+Unter einer Pull-Request-Pflicht macht ein Lauf ohne Bypass einen abgelehnten
+Schreibversuch, bevor er scheitert; geschrieben wird nichts. Mit Bypass bewegt
+sich der Branch. Der erneute Lauf des Releases eines älteren Tags lässt den
+Branch, wo er ist, und bleibt grün.
 
 Consumer, deren Präsentationsbranch Merge-Commits erlaubt, sehen bei jedem
 Release keinen History-Rewrite mehr, sondern wieder einen Merge-Commit wie vor

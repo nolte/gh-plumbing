@@ -1,6 +1,6 @@
 # ADR-001: Choose the presentation-branch write strategy from the target
 
-**Status:** Revised (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524)
+**Status:** Revised (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525)
 
 !!! warning "What this revision changes"
     The original decision—always reset with a force-with-lease push—held
@@ -26,6 +26,19 @@
     rejected "Fast-forward only" alternative below: the fast-forward is now
     the first choice, and merge and reset remain the fallbacks for a target
     that has diverged.
+
+!!! warning "What the #525 revision changes (2026-12-09)"
+    A pull-request requirement no longer stops the workflow before it writes.
+    That covers a `pull_request` ruleset rule and classic required pull
+    request reviews. GitHub accepts a direct push under either from an actor
+    that may bypass it. The workflow can't see bypass actors, so it attempts
+    the write and lets GitHub decide. When GitHub rejects the write, the run
+    fails with a diagnosis. It names the requirement it read and a fix that
+    can lift it. Before, the run refused at once and recommended a bypass
+    actor, which then had no effect. A target that already contains the
+    release commit now stays put. Before, a re-run of an older
+    tag's release reset such a target backwards or called `/merges` with
+    nothing to merge. The ruleset rules are now read across all pages.
 
 ## Context
 
@@ -55,7 +68,7 @@ Two real consumer configurations forbid opposite things:
 |---|---|---|
 | linear history | merge commits | the `/merges` API call |
 | no force pushes | history rewrites | the force-with-lease push |
-| `pull_request` ruleset rule | every direct write | both |
+| `pull_request` ruleset rule or classic required reviews | direct writes from an actor without a bypass | all three writes, fast-forward included |
 
 A survey of the four presentation branches in the portfolio found three
 carrying a `pull_request` rule. Two of those have **no bypass actor at all**.
@@ -65,8 +78,20 @@ No credential this workflow can hold will write to them.
 
 Fast-forward first. When the target is an ancestor of the release commit, push
 the release commit without `--force`. That needs no merge commit and no
-rewrite, so it doesn't depend on the target's protection. Only a
-`pull_request` ruleset rule blocks it, as it blocks every direct write.
+rewrite, so it doesn't depend on the target's protection. A target that
+already contains the release commit isn't moved at all. That happens when an
+older tag's release runs again. Moving it would rewind the branch, and a merge
+would have nothing to add.
+
+A pull-request requirement doesn't skip the write. Such a requirement is a
+`pull_request` ruleset rule or classic required pull request reviews. GitHub
+accepts a direct write under it from an actor on its bypass list, and the
+workflow can't read that list. So it attempts the fast-forward, or the fallback below, and GitHub
+decides. A rejected write fails the run with a diagnosis that names the
+requirement and the fix: add the token's actor to the bypass list, relax the
+requirement, or stop refreshing the branch. When the workflow read no such
+requirement, the diagnosis quotes GitHub's answer and names what it couldn't
+read as a possible cause.
 
 When the target has diverged, read its protection and pick the fallback from it:
 
@@ -92,13 +117,24 @@ failed read is the mistake [#421](https://github.com/nolte/gh-plumbing/issues/42
 found in the branch-protection audit. A read counts as successful by the exit
 status of `gh api`, because on an HTTP error `gh` prints the error body to
 standard output ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
+The ruleset rules are read across all pages. A page that isn't a list makes the
+whole read unknown ([#525](https://github.com/nolte/gh-plumbing/issues/525)).
 
 ## Alternatives considered
 
 **Exempt the release App from the ruleset.** Rejected in the original decision,
 and still rejected as the *only* answer—it hollows out a rule the consumer
 chose, and every repository needs the same exemption. It remains the right
-operator action for a specific target, and the refusal message says so.
+operator action for a specific target, and the refusal message says so. Since
+#525 the workflow attempts the write under a pull-request requirement, so such
+an exemption takes effect.
+
+**Read the bypass actors before the write.** Rejected in #525. GitHub shows
+the bypass list only to a token with administration access, which
+`GITHUB_TOKEN` lacks. The list names roles, teams and apps, so it doesn't
+always tell whether this token's actor matches. Attempting the write lets
+GitHub apply its own rules, and a rejection still fails the run with a
+diagnosis.
 
 **Document that consumers must not apply a linear-history ruleset.** Rejected.
 It moves a constraint onto the consumer instead of repairing the shared tool.
@@ -121,6 +157,11 @@ The failure is now loud. A target the workflow can't write to fails the run and
 names the blocking rule. Before, it left a stale presentation branch behind a
 green release—the state `v2.0.0` and `v2.0.1` both reached, unnoticed for six
 weeks.
+
+Under a pull-request requirement, a run without a bypass makes one rejected
+write attempt before it fails. Nothing is written. With a bypass, the branch
+moves. A re-run of an older tag's release doesn't move the branch and stays
+green.
 
 Consumers whose presentation branch permits merge commits stop seeing a history
 rewrite at each release. They get a merge commit again, as before #404. Only the
