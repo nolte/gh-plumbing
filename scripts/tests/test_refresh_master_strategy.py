@@ -75,6 +75,10 @@ MERGE_OK = '{"required_linear_history":{"enabled":false},"allow_force_pushes":{"
 REVIEWS = ('{"required_linear_history":{"enabled":true},"allow_force_pushes":{"enabled":false},'
            '"required_pull_request_reviews":{"required_approving_review_count":1}}')
 PR_RULE = '[{"type":"pull_request","parameters":{"required_approving_review_count":1}}]'
+# The fixed sentence after any failed write (#525 re-review, N1): the write may
+# have landed, so the target's state is not claimed.
+RERUN = ("It may have reached the target anyway; a re-run is safe, since it leaves a target that already has "
+         "the release where it is. ")
 
 # What GitHub answers a push that a ruleset or branch protection forbids,
 # shaped like GH013/GH006, with a line that would open a workflow command if
@@ -193,6 +197,9 @@ def job(run, repos, tmp_path):  # noqa: F811 -- the imported fixture
     # reaching origin, as git does when the network fails.
     # STUB_MOVE_BEFORE_PUSH=sha: origin's master is moved to sha just before
     # the push, as another writer would, so a lease goes stale.
+    # STUB_PUSH_LANDS_THEN_FAIL=text: the push really reaches origin, then
+    # text is printed and git exits 128, as when the connection drops after
+    # the remote accepted the update (#525 re-review, N1).
     git_stub = ('#!/usr/bin/env bash\necho "git $*" >> "$GIT_LOG"\n'
                 'if [ "$1" = merge-base ] && [ -n "${STUB_MB_FAILS:-}" ]; then\n'
                 '  n=$(cat "$GIT_LOG.mb" 2>/dev/null || echo 0)\n'
@@ -201,6 +208,10 @@ def job(run, repos, tmp_path):  # noqa: F811 -- the imported fixture
                 'if [ "$1" = push ] && [ -n "${STUB_PUSH_FAIL:-}" ]; then printf \'%s\\n\' "$STUB_PUSH_FAIL" >&2; exit 128; fi\n'
                 'if [ "$1" = push ] && [ -n "${STUB_MOVE_BEFORE_PUSH:-}" ]; then\n'
                 f'  {real_git} --git-dir="$STUB_ORIGIN" update-ref refs/heads/master "$STUB_MOVE_BEFORE_PUSH"\n'
+                'fi\n'
+                'if [ "$1" = push ] && [ -n "${STUB_PUSH_LANDS_THEN_FAIL:-}" ]; then\n'
+                f'  {real_git} "$@" >/dev/null 2>&1\n'
+                '  printf \'%s\\n\' "$STUB_PUSH_LANDS_THEN_FAIL" >&2; exit 128\n'
                 f'fi\nexec {real_git} "$@"\n')
     gh_log = tmp_path / "gh.log"
 
@@ -505,8 +516,8 @@ def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, rep
     assert r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed, so nothing "
-                           "was written. The likely cause is the target's `pull_request` ruleset rule, which "
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. "
+                           f"{RERUN}The likely cause is the target's `pull_request` ruleset rule, which "
                            "requires every change to arrive through a pull request")
     assert "bypass list of the target's ruleset" in line and "relax the rule" in line
     assert "stop refreshing this branch" in line
@@ -546,8 +557,8 @@ def test_a_rejected_fast_forward_without_a_known_requirement_names_the_unread_pr
     assert "pull_request" not in r["outputs"]
     assert r["outputs"]["unread"] == "classic"
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed, so "
-                           "nothing was written. The strategy step read no pull-request requirement, but the target's "
+    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. "
+                           f"{RERUN}The strategy step read no pull-request requirement, but the target's "
                            "branch protection could not be read with this token, so a requirement it holds may be "
                            "the cause")
     assert "`app-id`" in line
@@ -566,7 +577,51 @@ def test_a_rejected_fast_forward_with_everything_read_says_so(job, repos):
     assert "pull_request" not in r["outputs"] and "unread" not in r["outputs"]
     [line] = commands(r["refuse"])
     assert "The strategy step read no requirement that forbids this write" in line
+    assert ("the target may have moved during the run, the token may lack write access, or the error may be "
+            "transient") in line
     assert "app-id" not in line
+
+
+def test_classic_and_ruleset_requirements_together_are_both_named_as_the_likely_cause(job, repos):
+    # #525 re-review, N2: the `both` wording is hedged like the single ones.
+    repos["reject_pushes"]()
+    r = job({"STUB_RULES": PR_RULE, "STUB_PROT": REVIEWS, "STUB_PROT_EXIT": "0"})
+    assert r["outputs"]["pull_request"] == "both" and "unread" not in r["outputs"]
+    assert r["master"] == repos["base"]
+    assert r["refresh"].returncode == 0 and r["refresh_outputs"]["rejected"] == "fast-forward"
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. {RERUN}"
+                           "The likely cause is the target's `pull_request` ruleset rule together with its classic "
+                           "branch protection, which requires pull request reviews (`required_pull_request_reviews`)")
+    assert "If the requirements are the cause, add the actor" in line
+    assert "relax both requirements" in line
+    assert "Part of the target's protection could not be read" not in line
+    assert "merge conflict" not in line
+
+
+def test_a_push_that_lands_and_then_fails_does_not_claim_nothing_was_written(job, repos):
+    # #525 re-review, N1: the remote accepted the update, then the connection
+    # dropped. The write reports failure though the target moved.
+    r = job({"STUB_RULES": PR_RULE,
+             "STUB_PUSH_LANDS_THEN_FAIL": "fatal: the remote end hung up unexpectedly"})
+    assert len(pushes(r["git"])) == 1
+    assert r["master"] == repos["release"], "the push landed"
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
+    assert r["refresh_outputs"]["rejected"] == "fast-forward"
+    assert "nothing was written" not in r["refresh"].stdout
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert "nothing was written" not in line
+    assert "a re-run is safe" in line
+    assert "fatal: the remote end hung up unexpectedly" in line
+    assert "nothing was written" not in r["summary"] and "a re-run is safe" in r["summary"]
+    # The re-run the message promises is safe: it finds the target current.
+    again = job({"STUB_RULES": PR_RULE})
+    assert again["refresh"].returncode == 0 and again["refuse"] is None
+    assert len(pushes(again["git"])) == 1, "the re-run writes nothing"
+    assert "already points at" in again["refresh"].stdout
+    assert again["master"] == repos["release"]
 
 
 @pytest.mark.parametrize("env, mode, what", [
@@ -595,7 +650,7 @@ def test_a_diverged_target_under_a_pull_request_rule_attempts_the_fallback(job, 
     assert set(r["refresh_outputs"]) == {"rejected", "rejection"} and r["refresh_outputs"]["rejected"] == mode
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed, so nothing was written.")
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed. {RERUN}")
     assert "the target's `pull_request` ruleset rule" in line and "bypass list" in line
     assert "#?[warning]" in line
     assert "could not be read" not in line, "both protections were read"
@@ -616,7 +671,8 @@ def test_a_rejected_create_is_diagnosed(job, repos):
     r = job({"STUB_RULES": PR_RULE})
     assert r["refresh"].returncode == 0 and r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert "the push that creates the target failed, so nothing was written." in line
+    assert f"the push that creates the target failed. {RERUN}" in line
+    assert "merge conflict" not in line, "a create push cannot conflict"
 
 
 def test_a_merge_conflict_under_a_pull_request_rule_is_not_blamed_on_the_rule(job, repos):
@@ -628,9 +684,9 @@ def test_a_merge_conflict_under_a_pull_request_rule_is_not_blamed_on_the_rule(jo
     assert r["master"] == side
     assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
     assert "GitHub rejected" not in r["refresh"].stdout
-    assert "The write to 'master' failed; nothing was written. The next step reports why." in r["refresh"].stdout
+    assert "The write to 'master' failed. The next step reports why." in r["refresh"].stdout
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the merge failed, so nothing was written. "
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: the merge failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule")
     assert "GitHub rejected" not in line
     assert "If the requirement is the cause, add the actor" in line
@@ -661,10 +717,12 @@ def test_a_push_that_fails_for_another_reason_is_not_reported_as_rejected(job, r
     assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
     assert "GitHub rejected" not in r["refresh"].stdout
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed, so nothing was written. "
+    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule")
     assert "GitHub rejected" not in line
-    assert "Otherwise see the response:" in line
+    assert ("Otherwise see the response: a moved target or a transient error needs a re-run or a manual "
+            "fix.") in line
+    assert "merge conflict" not in line, "a push cannot conflict"
     assert says in line
 
 

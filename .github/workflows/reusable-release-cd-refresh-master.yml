@@ -375,7 +375,9 @@ jobs:
           # lines), empty ones are dropped, the rest joined with ' | ', capped
           # at 2000 characters and masked by shown(). It is then one line
           # without control characters and cannot add an output entry. The
-          # refusal step reports it; nothing was written.
+          # refusal step reports it. The write may still have landed, as when
+          # the connection drops after the push, so this claims nothing about
+          # the target; a re-run finds it current and writes nothing.
           rejected() {
             local text="" line
             while IFS= read -r line; do
@@ -390,7 +392,7 @@ jobs:
               *) echo "rejected=merge" >> "$GITHUB_OUTPUT" ;;
             esac
             echo "rejection=$(shown "$text")" >> "$GITHUB_OUTPUT"
-            echo "The write to '$(shown "$TARGET")' failed; nothing was written. The next step reports why."
+            echo "The write to '$(shown "$TARGET")' failed. The next step reports why."
             exit 0
           }
           # git's push output, printed after a write that succeeded. It
@@ -556,7 +558,8 @@ jobs:
       # configuration decision the operator has to make, not something to
       # paper over. Runs when the refresh step found the target diverged and
       # no merge or reset permitted, or when the write it attempted failed
-      # (#525); neither case writes anything.
+      # (#525). The first writes nothing; after the second the target may
+      # or may not have moved, and a re-run is safe either way.
       - name: "Refuse: no permitted write path"
         if: steps.refresh.outputs.refused == 'true' || steps.refresh.outputs.rejected != ''
         env:
@@ -606,7 +609,10 @@ jobs:
           # requirement the strategy step read, if any; otherwise what it
           # could not read may hold one. A merge conflict, a network error or
           # a target that moved during the run fails the write the same way,
-          # so no cause is stated as certain and the response is quoted.
+          # so no cause is stated as certain and the response is quoted. A
+          # write that reports failure may still have landed (a transient
+          # error after the push), so nothing is said about the target but
+          # that a re-run is safe: it leaves a target that has the release.
           # REJECTED, PULL_REQUEST and UNREAD are fixed tokens; each maps to
           # a literal here, and only REJECTION, the response, is printed.
           if [ -n "${REJECTED:-}" ]; then
@@ -617,9 +623,13 @@ jobs:
               merge) what="the merge" ;;
               *) what="the write" ;;
             esac
-            lead="${what} failed, so nothing was written. "
+            lead="${what} failed. It may have reached the target anyway; a re-run is safe, since it leaves a target that already has the release where it is. "
             stop="or stop refreshing this branch and point consumers at the release tag instead (issue #525, ADR-001)."
-            otherwise="Otherwise see the response: a merge conflict, a moved target or a transient error needs a re-run or a manual fix."
+            # Only the merge can conflict; a push fails for the other reasons.
+            case "${REJECTED}" in
+              merge) otherwise="Otherwise see the response: a merge conflict, a moved target or a transient error needs a re-run or a manual fix." ;;
+              *) otherwise="Otherwise see the response: a moved target or a transient error needs a re-run or a manual fix." ;;
+            esac
             case "${PULL_REQUEST:-}" in
               ruleset)
                 reason="The likely cause is the target's \`pull_request\` ruleset rule, which requires every change to arrive through a pull request; GitHub accepts a direct write under it only from an actor on the ruleset's bypass list"
