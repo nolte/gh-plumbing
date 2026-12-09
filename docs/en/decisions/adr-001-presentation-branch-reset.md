@@ -86,12 +86,14 @@ would have nothing to add.
 A pull-request requirement doesn't skip the write. Such a requirement is a
 `pull_request` ruleset rule or classic required pull request reviews. GitHub
 accepts a direct write under it from an actor on its bypass list, and the
-workflow can't read that list. So it attempts the fast-forward, or the fallback below, and GitHub
-decides. A rejected write fails the run with a diagnosis that names the
-requirement and the fix: add the token's actor to the bypass list, relax the
-requirement, or stop refreshing the branch. When the workflow read no such
-requirement, the diagnosis quotes GitHub's answer and names what it couldn't
-read as a possible cause.
+workflow doesn't read that list. So it attempts the fast-forward, or the
+fallback below, and GitHub decides. A failed write fails the run with a
+diagnosis. It names the requirement as the likely cause. If it's the cause,
+add the token's actor to the bypass list, relax the requirement, or stop
+refreshing the branch. The diagnosis also quotes the response, because a merge
+conflict, a moved target or a network error fails the write as well. When the
+workflow read no such requirement, the diagnosis names what it couldn't read
+as a possible cause.
 
 When the target has diverged, read its protection and pick the fallback from it:
 
@@ -129,12 +131,13 @@ operator action for a specific target, and the refusal message says so. Since
 #525 the workflow attempts the write under a pull-request requirement, so such
 an exemption takes effect.
 
-**Read the bypass actors before the write.** Rejected in #525. GitHub shows
-the bypass list only to a token with administration access, which
-`GITHUB_TOKEN` lacks. The list names roles, teams and apps, so it doesn't
-always tell whether this token's actor matches. Attempting the write lets
-GitHub apply its own rules, and a rejection still fails the run with a
-diagnosis.
+**Read the bypass actors before the write.** Rejected in #525. GitHub returns
+a ruleset's `bypass_actors` only to a caller with write access to that
+ruleset. The same response carries `current_user_can_bypass`, with the values
+`always`, `pull_requests_only`, `never` or `exempt`. Whether that field gives
+a usable answer for `GITHUB_TOKEN` or an App installation token wasn't
+verified. Attempting the write needs neither: GitHub applies its own rules,
+and a failed write still fails the run with a diagnosis.
 
 **Document that consumers must not apply a linear-history ruleset.** Rejected.
 It moves a constraint onto the consumer instead of repairing the shared tool.

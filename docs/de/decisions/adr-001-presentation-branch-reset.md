@@ -89,13 +89,15 @@ zurückspulen, und ein Merge hätte nichts hinzuzufügen.
 Eine Pull-Request-Pflicht überspringt den Schreibzugriff nicht. Gemeint ist eine
 `pull_request`-Ruleset-Regel oder klassisch verlangte Pull-Request-Reviews.
 GitHub nimmt darunter einen direkten Schreibzugriff von einem Actor auf ihrer
-Bypass-Liste an, und diese Liste kann der Workflow nicht lesen. Also versucht er
-den Fast-Forward oder die Rückfallebene unten, und GitHub entscheidet. Ein
-abgelehnter Schreibzugriff lässt den Lauf mit einer Diagnose scheitern, die die
-Pflicht und die Abhilfe nennt: den Actor des Tokens auf die Bypass-Liste setzen,
-die Pflicht lockern oder den Branch nicht mehr aktualisieren. Hat der Workflow
-keine solche Pflicht gelesen, zitiert die Diagnose GitHubs Antwort und nennt, was
-er nicht lesen konnte, als mögliche Ursache.
+Bypass-Liste an, und diese Liste liest der Workflow nicht. Also versucht er den
+Fast-Forward oder die Rückfallebene unten, und GitHub entscheidet. Ein
+gescheiterter Schreibzugriff lässt den Lauf mit einer Diagnose scheitern. Sie
+nennt die Pflicht als wahrscheinliche Ursache und die Abhilfe, falls sie die
+Ursache ist: den Actor des Tokens auf die Bypass-Liste setzen, die Pflicht
+lockern oder den Branch nicht mehr aktualisieren. Außerdem zitiert sie die
+Antwort, denn ein Merge-Konflikt, ein bewegtes Ziel oder ein Netzwerkfehler
+lässt den Schreibzugriff ebenso scheitern. Hat der Workflow keine solche Pflicht
+gelesen, nennt die Diagnose, was er nicht lesen konnte, als mögliche Ursache.
 
 Ist das Ziel divergiert, seine Protection lesen und die Rückfallebene daraus
 wählen:
@@ -137,12 +139,14 @@ Operator-Maßnahme, und die Fehlermeldung sagt das auch. Seit #525 versucht der
 Workflow den Schreibzugriff auch unter einer Pull-Request-Pflicht, eine solche
 Ausnahme wirkt also.
 
-**Die Bypass-Actors vor dem Schreiben lesen.** In #525 verworfen. GitHub zeigt
-die Bypass-Liste nur einem Token mit Administrationszugriff, den `GITHUB_TOKEN`
-nicht hat. Die Liste nennt Rollen, Teams und Apps und sagt daher nicht immer, ob
-der Actor dieses Tokens darunter fällt. Den Schreibzugriff zu versuchen, lässt
-GitHub seine eigenen Regeln anwenden, und eine Ablehnung lässt den Lauf weiterhin
-mit einer Diagnose scheitern.
+**Die Bypass-Actors vor dem Schreiben lesen.** In #525 verworfen. GitHub liefert
+die `bypass_actors` eines Rulesets nur einem Aufrufer mit Schreibzugriff auf
+dieses Ruleset. Dieselbe Antwort enthält `current_user_can_bypass` mit den
+Werten `always`, `pull_requests_only`, `never` oder `exempt`. Ob dieses Feld für
+`GITHUB_TOKEN` oder ein App-Installation-Token eine verwertbare Antwort gibt,
+wurde nicht geprüft. Den Schreibzugriff zu versuchen, braucht beides nicht:
+GitHub wendet seine eigenen Regeln an, und ein gescheiterter Schreibzugriff lässt
+den Lauf weiterhin mit einer Diagnose scheitern.
 
 **Dokumentieren, dass Consumer kein Linear-History-Ruleset setzen dürfen.**
 Verworfen. Es verlagert eine Einschränkung auf den Consumer, statt das geteilte
