@@ -155,6 +155,39 @@ jobs:
 
 ---
 
+## Terraform checks
+
+`reusable-terraform-checks.yaml` runs the checks built into Terraform on one module. It installs a fixed Terraform release with [hashicorp/setup-terraform](https://github.com/hashicorp/setup-terraform) and runs four steps in the module's directory, each of which fails the job on its own:
+
+1. `terraform fmt -check -recursive -diff` checks the formatting of the module and every directory below it.
+2. `terraform init -backend=false -input=false` installs the providers. It reads no state.
+3. `terraform validate` checks the configuration.
+4. `terraform test` runs the module's `*.tftest.hcl` files.
+
+The job passes no credentials to Terraform. A test that uses `mock_provider` runs without them; a test that calls a real provider fails. The workflow needs `contents: read` only. `reusable-tf-lint.yaml` runs `tflint` and doesn't cover these checks.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  terraform-checks:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-terraform-checks.yaml@<tag>
+    with:
+      working_directory: terraform/my-module
+```
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `working_directory` | required | Directory of the module, relative to the repository root. A directory that doesn't exist or has no `*.tf` or `*.tf.json` file fails the job. |
+| `terraform_version` | `1.17.3` | Terraform release to install. The default changes only with a release of this repository. |
+
+!!! info "`mock_provider` needs Terraform 1.7"
+    `terraform test` with a `mock_provider` block needs Terraform 1.7 or later, and so do `init` and `validate` in a directory that holds such a test. If you set `terraform_version`, pick 1.7 or later. The module's own `required_version` can stay lower: it applies to the module's consumers, who don't run its tests.
+
+In this repository the job checks `terraform/portfolio-app` on every pull request and every push to `develop` and `master`. It isn't a required check. A registry outage during `init` turns it red, but doesn't block a merge.
+
+---
+
 ## Central configuration
 
 ```yaml title=".github/workflows/reusable-pre-commit.yaml"
