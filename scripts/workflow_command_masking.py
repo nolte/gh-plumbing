@@ -395,17 +395,26 @@ after a `#` that starts a comment or inside an arithmetic `((` (`echo
 "use <<EOF"`, `echo ok # <<EOF`, `: $(( 1<<b ))`) opens no heredoc in
 bash, whose lines up to the delimiter are statements: since #520 such a
 body is read once more with that `<<` opening nothing (STRAY_SKIPPED), and
-what either reading refuses is refused. Not recognised so are a quote
-inside a backtick (``: `echo "<<true"` > /dev/null``) and an arithmetic
-`((` or `$((` opened on an earlier line (`(( 1 +`, then `1<<true )) ||
-:`): their `<<` is still read as an opener (see "Not covered", #520). And a
-heredoc opener's line that opens a quote, a `${`, a `$(`, a backtick or a
-`$'` after its `<<` and leaves it open over the line end (`cat <<EOF >
-/dev/null; : "`) is refused as `<open quote>`: bash reads the lines up to
-the close as that text and the heredoc's only after them, the guard the
-lines after the opener as the heredoc's. An arithmetic `((` is not among
-these contexts: one opened after the `<<` and left open (`cat <<EOF >
-/dev/null; (( 1 +`) is not refused (see "Not covered").
+what either reading refuses is refused. So is, each in a reading of its own
+taken in addition (STRAY_EXTENDED, STRAY_NESTED, #523), a body whose `<<`
+stands inside a `$[` (`: $[ 1<<true ]`), after an odd run of backslashes
+(`: \\<<true`: the word `<` and a redirect from the file `true`), inside a
+quote or a `${` within a backtick (``: `echo "<<true"` > /dev/null``),
+inside a backtick closed on the same line (``: `cat <<true` ``, whose
+heredoc bash ends at the backtick's end, delimited by end-of-file), or
+inside the array subscript of a name in a command's first position or of a
+word in a compound assignment (`a[1<<true]=x`, `a=([1<<true]=x)`, also
+with `+=`; `echo a[1<<true]` opens a heredoc, as in bash). A line whose `<<`
+stands inside an arithmetic `((`, `$((` or `$[` or an array subscript that
+a line before left open (`(( 1 +`, then `1<<true )) || :`; `a[1+`, then
+`1<<true]=x`) is refused as `<open quote>` (`heredoc_in_carried_arithmetic`,
+`heredoc_in_carried_subscript`). And a heredoc opener's line that opens a
+quote, a `${`, a `$(`, a backtick, a `$'`, an arithmetic `((`, `$((` or
+`$[` or an array subscript after its `<<` and leaves it open over the line
+end (`cat <<EOF > /dev/null; : "`, `cat <<EOF > /dev/null; (( 1 +`, `for ((
+i=0;`, `a[1+`) is refused as `<open quote>`: bash reads the lines up to the
+close as that text and the heredoc's only after them, the guard the lines
+after the opener as the heredoc's.
 
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
@@ -504,8 +513,11 @@ Not covered (each would need a parser this script doesn't have):
     pipeline doesn't redirect its stdout (`cat <<EOF | sed p`, #515, below);
   * a substitution inside a substitution's text that the guard doesn't
     find as one: in a `case` pattern inside a `$(...)` (`$(case x in a)
-    ...`), whose `)` ends the body early, the rest is read as the line's;
-    and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
+    ...`), whose `)` ends the body early, the rest is read as the line's
+    (`echo "$(case a in a) echo "$V" >&2;; esac)" > /dev/null`: the stderr
+    print is read as the line's text, which goes to a file) -- telling a
+    pattern's `)` from the substitution's close needs reading the `case`'s
+    words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
   * a leading value the line-start rule can't see: an `echo` whose first word
     is built by a command substitution or a variable holding the whole
@@ -558,13 +570,13 @@ Not covered (each would need a parser this script doesn't have):
     (Node) -- nor a rebinding of a helper the canonical `shown` calls
     (`re.sub = lambda a, b, c: c`, `String.prototype.replace = ...`): the
     guard reads the definition's text, not what its calls resolve to;
-  * on a log line, what block dominance doesn't read (#507): an assignment
-    the guard doesn't see as one -- through `eval`, `source`, a `trap`,
-    `printf -v`, `wait -p`, `coproc NAME`, `exec {fd}>...`, `: "${x:=$V}"`
-    or a nameref (`declare -n`) -- doesn't stop
-    the walk back from the print, and a command run between the mask and
-    the print that reassigns the name some other way (a script `source`d
-    from a file) isn't read. A loop that runs zero times, a branch that
+  * on a log line, what block dominance doesn't read (#507): a command run
+    between the mask and the print that reassigns the name in a way the
+    guard doesn't see as an assignment (a script `source`d from a file)
+    isn't read -- an assignment in an `eval`'s or a trap's text, `printf
+    -v`, `coproc NAME`, `: "${x:=$V}"` and one through a nameref
+    (`declare -n`) stop the walk back (#520), and `wait -p` and `exec
+    {fd}>...` assign a number. A loop that runs zero times, a branch that
     doesn't run or a function that is never called needs no path reading:
     a mask in one covers only prints in the same block, which then don't
     run either; but a mask that an `exit`, `return`, `break` or `continue`
@@ -740,70 +752,68 @@ Not covered (each would need a parser this script doesn't have):
     } < <(echo "$V")`, `( cat ) <<< "$V"`): read as before #517, unread,
     since `while read ...; done <<< "$V"` reads the same way (#517);
   * an env file or the summary named in a spelling ENV_FILE and
-    SUMMARY_FILE don't read (`>> ""$GITHUB_STEP_SUMMARY`, `2>>
-    ""$GITHUB_STEP_SUMMARY`, on a group's closer too): read as the log, not
-    as that file, so a masked but not encoded value passes into the summary
-    (#517);
+    SUMMARY_FILE don't read on a group's closer or a `tee` (`} >>
+    ""$GITHUB_STEP_SUMMARY`, `| tee -a ""$GITHUB_STEP_SUMMARY`): read as
+    the log, not as that file, so a masked but not encoded value passes into
+    the summary (#517); on a print's own redirect (`>>
+    ""$GITHUB_STEP_SUMMARY`, `2>> ""$GITHUB_STEP_SUMMARY`) it is a target
+    the guard can't read as a plain file, whose name is charged to the
+    print, and refused;
   * a masked or refused name rebound at run time (#520): a binder whose
     target or command word is built at run time (`declare -g "$n=$V"`,
     `$e -g x="$V"`) voids every constant and the redirect target trust
     (`Bindings.unknown`, `Bindings.rebound`), but not a mask or a refusal
-    before the print;
-  * a `)` of a `case` pattern on the line of a subshell's `(` (`( case a
-    in a) echo "$V";; esac`, then `) >> "$GITHUB_STEP_SUMMARY"`): it closes
-    the `(` for the summary group reading, so the lines after it are no
-    members (#520); and a `case` inside a `$(...)` over lines, whose
-    pattern's `)` reads as the substitution's close;
+    before the print: which name it sets is the value of `$n` or `$e` when
+    the line runs, and refusing it would mean refusing every such binder in
+    a body that masks;
   * a quoted `(`, `)` or `$(` inside a `$(...)`, or a `"` inside a
     backtick inside `"..."` (#520): the line's own reading takes the quote
     for the substitution's text, and the statement after it is read as
     part of it (`: $(: ")"); unset RUNNER_TEMP`, `: "`: "`"; unset
-    RUNNER_TEMP`), so a binding there is not read;
+    RUNNER_TEMP`, `: $(: ")"); echo "$V"`), so neither a binding nor a
+    print there is read: the line readings find a substitution's end
+    without reading its quotes as bash does;
   * the callback code of `mapfile` or `readarray` (`-C "f=/dev/stderr; :"`,
     #520): run per line read, like an `eval`'s, but not read as code --
-    neither its bindings nor its prints;
+    neither its bindings nor its prints; the callback is a string bash runs
+    as code, and only refusing every `-C` would close it;
   * the menu `select` prints to stderr (#520): its words (`select x in
-    "$V"`) reach the log whatever the loop's stdout redirect;
+    "$V"`) reach the log whatever the loop's stdout redirect -- they are
+    read as a loop's words, not as a print;
   * the `basename` of setup-vale's pinned `install_dir` assignment
     (SETUP_VALE_INSTALL_DIR): the pin holds the assignment's text, not
     what `basename` runs -- a function, `hash -p`, `BASH_CMDS` or a `PATH`
     set before the line could print any name (#520);
   * `source /dev/stdin <<< "$V"`, `. /dev/fd/0 <<< "$V"`: code read from
-    the input, like a sourced file;
+    the input, like a sourced file -- its bindings (`<<< 'f=/dev/stderr'`)
+    and its prints (`<<< 'echo "x $V"'`) both; what runs is the input's
+    text when the line runs;
+  * a variable listing: bare `env` and `printenv`, `printenv NAME`, and
+    `declare`, `typeset`, `export`, `readonly` and `set` without a name to
+    set (`-p`, `-x`, none; `local -p` too) print variables the line doesn't
+    name, so no name is there to check. `env` and `printenv` print a value
+    as it is, line ends included; the others quote it (`$'Z\\n::error::Q'`)
+    but keep a `##[` (`declare -p V` prints `declare -x V="a ##[error]x"`).
+    Written to the summary, `env` and `printenv` are `<command output>`,
+    the others pass; written to an env file (`env >> "$GITHUB_OUTPUT"`),
+    each value line becomes an entry;
   * a time bound for subshells over lines nested in one another: their
     summary group reading (#520) grows faster than linearly with the
     nesting depth;
-  * an arithmetic `((` opened after a heredoc's `<<` on the opener's line
-    and left open over the line end (`cat <<EOF >/dev/null; (( 1 +`, then
-    `0 )); ...`, also `for (( i=0;`; #520): bash reads the lines up to the
-    `))` as the arithmetic and the heredoc's only after them, the guard
-    the lines after the opener as the heredoc's -- `opens_after_heredoc`
-    tracks quotes, `${`, `$(` and backticks, not `((`;
-  * a `<<` bash reads as text in a context the guard doesn't track there,
-    read as a heredoc opener, so the lines after it are read as the
-    heredoc's, not as statements (#520): inside a quote that itself stands
-    inside a backtick (``: `echo "<<true"` > /dev/null``); inside a `((` or
-    `$((` opened on an earlier line (`(( 1 +`, then `1<<true )) || :`);
-    inside `$[ 1<<true ]`; in an array subscript (`a[1<<true]=x`,
-    `a=([1<<true]=x)`, also with `+=`); escaped (`\\<<true`); and inside a
-    backtick closed on the same line (``: `cat <<true` ``), whose heredoc
-    bash ends at the backtick's end (delimited by end-of-file), not on the
-    lines after it;
-  * summary code in an `eval` reached through a command word built at run
-    time where a backtick or a `${` stays open over the line end (`e=eval`,
-    then ``$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY ` ``, then `` ` ``; #520):
-    the joined reading splits the unit at the `;` inside the open context,
-    so the runtime command word and the summary name are not read in one
-    statement (`code_summary`);
   * an alias or a `BASH_ALIASES` name on the mask path spelled in ANSI-C
     quoting (`alias $'sh\\x6fwn=echo'`, `declare
     $'BASH_ALIAS\\x45S[shown]=echo'`, also through `read -r`, `printf -v`
     or `eval $'...'`; #520): it rebinds `shown` unseen, as the guard reads
-    the name only in its plain spelling;
-  * a time bound for a line with many quoted `<<` (#520): `echo "`, then
-    `<<a ` 2000 times, then `"` takes about 20 s, quadratic in the count,
-    as `stray_at` walks the line again from its start per match; the
-    quote-joined reading (`quote_joined`) has the same shape;
+    the name only in its plain spelling -- the name is what bash makes of
+    the `$'...'` escapes;
+  * a time bound for one constructed line: reading is linear in the number
+    of `<<` on a line (`echo "`, then `<<a ` 2000 times, then `"`: under a
+    second) and in the number of summary writes (2000 lines `echo a >>
+    "$GITHUB_STEP_SUMMARY"`: about a second), but a `<<` inside a backtick
+    followed by a comment and then only an escaped backtick (``: `cat <<a
+    <<a ... # \\` ``) is read in time quadratic in the `<<` count, as
+    `nested_stray` walks the rest of the line once per `<<`: about 35 s at
+    2000;
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -967,8 +977,8 @@ of an unquoted shell heredoc err towards a finding, #515):
     `$(( a<<b ))`) -- open one heredoc per line, as the only statement
     there; since #520 a heredoc opener's line that leaves a context it
     opened after the `<<` open, whatever the lines up to the close hold
-    (a quote, a `${`, a `$(`, a backtick or a `$'`; an arithmetic `((` is
-    not among them, see "Not covered");
+    (a quote, a `${`, a `$(`, a backtick or a `$'`; since #523 an
+    arithmetic `((`, `$((` or `$[` and an array subscript too);
     and, read as text (STRAY_SKIPPED, above), a quoted `<<` whose next
     lines read as statements: a multi-line env-file entry's opener `echo
     "name<<EOF"` reads its value lines as env-file lines, so a value at
@@ -1171,7 +1181,9 @@ Refused although harmless (the summary rule errs towards a finding):
     output>`, a `(` alone too, and the `)` line's) -- write a `{ ... }`
     group over lines instead (`{`, then `echo "x $(md_code "$V")"`, then `}
     >> "$GITHUB_STEP_SUMMARY"`); and a `)` the guard can't pair (a case
-    pattern's) closes the latest `(` left open;
+    pattern's) closes the latest `(` left open, so a `case` on the `(` line
+    (`( case a in a) echo ...;; esac`, then `) >> ...`) is refused by that
+    line's statement, read as a command, whatever the `)` closes;
   * an array assignment inside a group or compound redirected to the summary
     (`for n in a; do kw=(if for); echo "- $(md_code "$n")"; done >> ...`):
     the statement reads as a command and is refused as `<command output>`;
@@ -1220,6 +1232,22 @@ Refused although harmless (the summary rule errs towards a finding):
     `eval` or a trap whose code it doesn't find to name it, or a command
     word built at run time (`$e '...'`), is refused as `<command output>`
     -- write the summary outside `eval` and trap code.
+
+Refused although harmless (the additional readings of a `<<` as text and the
+summary rule's reading of a command word built at run time err towards a
+finding, #523):
+
+  * a `<<` after an odd run of backslashes (`: \\<<true > /dev/null`): the
+    lines up to `true` are read as statements as well, also where bash
+    never runs them -- no file `true` exists, the redirect fails and `bash
+    -e` ends the step there (with `|| :` after it, or a file of that name,
+    bash runs them) -- quote the `<<` where it is text (`'<<'`);
+  * a statement whose command word is built at run time, that names
+    `GITHUB_STEP_SUMMARY` and leaves a backtick or a `${` open over its line
+    end (`e=true`, then ``$e GITHUB_STEP_SUMMARY ` ``, then `` ` ``):
+    refused as `<command output>` whatever the word is when the line runs,
+    also where it writes nothing there -- close the context on the line, or
+    name the command literally.
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -3298,12 +3326,13 @@ def real_heredoc(piece: str, stack: tuple[str, ...]) -> re.Match | None:
     Inside a `$(` or a backtick left open over the line end a `<<` opens a
     heredoc (`x=$(cat <<EOF`); inside a quote it is text (`: "`, then `cat
     <<EOF`). Under STRAY_SKIPPED, one in a `${...}`, a comment or arithmetic
-    on the same line is text too (`stray_at`). Not so read (see "Not
-    covered" in the module docstring, #520): a `<<` inside a backtick closed
-    on the same line (``: `cat <<true` ``), whose heredoc bash ends at the
-    backtick's end, not on the lines after it; one inside a quote inside a
-    backtick (``: `echo "<<true"` ``); and one inside a `((` or `$((` opened
-    on an earlier line -- each is still taken for an opener here.
+    on the same line is text too (`stray_at`); under STRAY_EXTENDED one in a
+    `$[` or after an odd run of backslashes, and under STRAY_NESTED one in a
+    quote or `${` inside a backtick (``: `echo "<<true"` ``), in a backtick
+    closed on the same line (``: `cat <<true` ``) or in an array subscript
+    (#523). One inside a `((`, `$((`, `$[` or subscript opened on an earlier
+    line is still taken for an opener here; `_audit_body` refuses that line
+    (`heredoc_in_carried_arithmetic`, `heredoc_in_carried_subscript`).
     """
     skipped = STRAY_SKIPPED.get()
     # `context_scan(piece[:m.start()], stack)`, carried along the line from
@@ -3361,8 +3390,10 @@ def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) ->
     as `<open quote>` (`opens_after_heredoc`), not read on. A `<<` inside a
     quote is text: on a line joined on, the unit's heredoc opener is the
     first one outside a quote (`real_heredoc`) -- under STRAY_SKIPPED
-    outside a `${...}`, a comment and arithmetic too (`stray_at`), on the
-    unit's first line as well, where `match` is otherwise the first `<<` as
+    outside a `${...}`, a comment and arithmetic too, and under
+    STRAY_EXTENDED and STRAY_NESTED outside what they read as text (#523)
+    (`stray_at`), on the unit's first line as well, where `match` is
+    otherwise the first `<<` as
     the line's own reading takes it. A joined unit's `$'...'` strings are
     read with their escaped quotes blanked (`ansi_escapes_blanked`), so `:
     $'a\\'`, then `'; unset X` reads as bash reads it too. Each physical line is read once, carried
