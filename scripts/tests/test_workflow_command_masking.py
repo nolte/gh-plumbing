@@ -6039,3 +6039,146 @@ def test_issue_523_heredoc_ended_by_backtick_names_the_opener():
     assert guard.heredoc_ended_by_backtick(units) == [0]
     units = guard.logical_lines(["x=`cat <<EOF", "a", "EOF", "`"])
     assert guard.heredoc_ended_by_backtick(units) == []
+
+
+# --- #523 second review: coproc, a case in a substitution, a backtick's text, a joined word ---
+
+
+@pytest.mark.parametrize("first", [
+    "coproc : a[1<<'true']=x",
+    "coproc N b=1 a[1<<'true']=x",
+    "coproc -- a[1<<'true']",
+    "time coproc : a[1<<'true']+=x",
+    "if coproc : a[1<<'true']=x; then :; fi",
+    "coproc $(echo :) a[1<<'true']=x",
+])
+def test_issue_523_a_subscript_after_a_coprocess_name_is_read(first):
+    # bash reads the words after `coproc NAME` in a command's first
+    # position: `a[1<<true]` is a subscript, `echo` a statement.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("first", [
+    "coproc : >/dev/null a[1<<'true']=x",
+    "coproc : 2>/dev/null b=1 a[1<<'true']=x",
+    "coproc N >/dev/null a[1<<'true']",
+    "coproc cat : a[1<<'true']=x",
+    "coproc cat <<'true' >/dev/null",
+])
+def test_issue_523_a_heredoc_after_a_coprocess_redirect_or_argument_reads_as_before(first):
+    # A redirect ends what bash reads after `coproc NAME` as a command's
+    # first words, and a third word is an argument: the `<<` opens a
+    # heredoc, whose `echo` is data.
+    assert audit_lines([first, 'echo "x $VALUE"', "true"]) == []
+
+
+@pytest.mark.parametrize("wrap", [
+    ": $(%s\n)",
+    "cat <(%s\n) >/dev/null",
+    ": >(%s\n)",
+    "x=( $(%s\n) )",
+    ": `: $(%s\n)`",
+    ": $(: $(%s\n))",
+    ': "$(%s\n)"',
+])
+@pytest.mark.parametrize("arm", [
+    "case x in x) a[1<<'true']=x;; esac",
+    "case x in y|esac) a[1<<'true']=x;; esac",
+    "case x in y) :;; x) b=1 a[1<<'true']=x;; esac",
+])
+def test_issue_523_a_subscript_in_a_case_arm_inside_a_substitution_is_read(wrap, arm):
+    # The pattern's `)` is no close of the substitution: `a[1<<true]` stands
+    # in a command's first position, a subscript to bash, which runs the
+    # `echo` after it and prints the raw value to stderr.
+    lines = (wrap % (arm + '\necho "x $VALUE" >&2\ntrue')).split("\n")
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['x=$(case "$y" in a) echo 1;; *) echo 2;; esac)', "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['x=$(case "$y" in a) echo 1;; esac) && cat x[1] - <<EOF 2>/dev/null || true', "x", "EOF"],
+    ["echo $(case x in x) echo a;; esac) a[1<<EOF] >/dev/null", "x $VALUE", "EOF"],
+    ["( case x in x) :;; esac ) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_after_a_case_closed_in_a_substitution_reads_as_before(lines):
+    # `esac` closes the `case`, and the `)` after it the substitution.
+    assert "VALUE" not in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`: ${x:1 +", "1<<'true'}"],
+    ["x=`: ${y:-a", "<<'true' }"],
+    ['x=`: "$(echo "a', '<<"true" ")"'],
+    ["x=`: 'a", '<<"true" \''],
+    [': "`: ${y:-a', "<<'true' }"],
+    ["x=$(: `: ${y:-a", "<<'true' }"],
+])
+def test_issue_523_a_heredoc_operator_in_a_quote_left_open_in_a_backtick_is_refused(lines):
+    # bash reads the backtick's text as one: the `<<` stands in the quote or
+    # `${` the line before opened, text, and the `echo` after it runs.
+    end = "`" if lines[0].startswith("x=`") else ("`\"" if lines[0].startswith(':') else "`)")
+    assert guard.OPEN_QUOTE_NAME in audit_lines([*lines, 'echo "x $VALUE" >&2', "true", end])
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`: ${y:-a", "b}`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`echo 'a", "b'`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`: ${y:-a", "b}`; cat <<'EOF' >/dev/null", 'echo "x $VALUE"', "EOF"],
+    ['x=`echo "a', "b\"`", "cat <<'EOF' >/dev/null", 'echo "x $VALUE"', "EOF"],
+])
+def test_issue_523_a_heredoc_after_a_quote_closed_in_a_backtick_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_backtick_text_names_the_line():
+    units = guard.logical_lines(["x=`: ${y:-a", "<<'true' }", "true", "`"])
+    assert guard.heredoc_in_carried_backtick_text(units) == [1]
+    units = guard.logical_lines(["x=`: ${y:-a", "b }", "cat <<true", "true", "`"])
+    assert guard.heredoc_in_carried_backtick_text(units) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=\\", "1 a[1<<'true']=x"],
+    ["a\\", "[1<<'true']=x"],
+    [": $\\", "[ 1<<'true' ]"],
+    ["(\\", "( 1<<'true' )) || :"],
+    ["ti\\", "me a[1<<'true']=x"],
+    ["{fd}\\", ">/dev/null a[1<<'true']=x"],
+    ["  x=\\", "1 a[1<<'true']=x"],
+    ["(\\", "( 1 +", "1<<'true' )) || :"],
+])
+def test_issue_523_a_heredoc_operator_after_a_line_continuation_inside_a_word_is_read_as_bash_joins(lines):
+    # bash joins the lines with nothing (`x=1 a[1<<true]=x`, `$[`, `((`,
+    # `time`): the `<<` is text, a shift or a subscript's, and `echo` runs.
+    assert {"VALUE", guard.OPEN_QUOTE_NAME} & set(audit_lines([*lines, *HIDDEN_PRINT]))
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <\\", "<EOF", "x $VALUE", "EOF"],
+    ["cat <<E\\", "F", 'echo "x $VALUE"', "EF"],
+])
+def test_issue_523_a_heredoc_opener_a_line_continuation_splits_is_refused(lines):
+    # bash opens the heredoc the joined word spells: `<<EOF`, `<<EF`.
+    assert guard.HEREDOC_OPENER_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["docker run \\", "  --rm img sh <<'EOF' >/dev/null", "x $VALUE", "EOF"],
+    ["x=1 \\", "a[1]=2 cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["cat \\", "<<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["cmd --fla\\", "g x <<'EOF' >/dev/null", "x $VALUE", "EOF"],
+    ["cat <<EOF\\", ">/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_after_a_line_continuation_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_tight_lines_joins_a_word_as_bash_does():
+    joined = guard.tight_lines(["x=\\", "1 a[1<<b]=x"])
+    assert joined["x= 1 a[1<<b]=x"][0] == "x=1 a[1<<b]=x"
+    # Joined between two words, or not by bash (an even run, a trailing
+    # blank, a comment, a single quote): nothing to read otherwise.
+    assert guard.tight_lines(["x \\", "y"]) == {}
+    assert guard.tight_lines(["x\\\\", "y"]) == {}
+    assert guard.tight_lines(["x # a\\", "y"]) == {}
+    assert guard.tight_lines(["echo 'a\\", "b'"]) == {}
