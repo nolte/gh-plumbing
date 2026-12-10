@@ -5832,3 +5832,38 @@ def test_issue_523_heredoc_in_carried_subscript_names_the_line_with_the_heredoc_
 ])
 def test_issue_523_nested_walk_reads_subscripts_in_a_command_s_first_words(text, subscripts):
     assert tuple(c for c in guard.nested_walk(text)[0] if c in ("s[", "=(")) == subscripts
+
+
+
+
+# --- #523 runtime: summary lines and quoted `<<` on one line ----------------------
+
+
+@pytest.mark.parametrize(("lines", "n"), [
+    (lambda n: ['echo a >> "$GITHUB_STEP_SUMMARY"'] * n, 2000),
+    (lambda n: ['{ echo a; } >> "$GITHUB_STEP_SUMMARY"'] * n, 1000),
+    (lambda n: ["{", "echo a", '} >> "$GITHUB_STEP_SUMMARY"'] * n, 500),
+])
+def test_issue_523_many_summary_lines_are_read_in_linear_time(lines, n):
+    # Each summary line read the body's redirected groups again: quadratic,
+    # 47 s, 39 s and 87 s for these bodies; 2.4 s, 0.9 s and 2.2 s since
+    # they are read once per body.
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines(n), env={}) == []
+    assert time.monotonic() - start < 15
+
+
+@pytest.mark.parametrize(("text", "n"), [
+    (lambda n: 'echo "' + "<<a " * n + '"', 4000),
+    (lambda n: "echo " + " ".join(['"<<EOF"'] * n), 2000),
+])
+def test_issue_523_many_quoted_heredoc_operators_on_one_line_are_read_in_linear_time(text, n):
+    # Each `<<` read the line from its start for the contexts open before
+    # it: quadratic, 27 s and 16 s for these lines; 0.7 s and 0.8 s since
+    # the contexts are carried from one `<<` to the next. Refused as before:
+    # the guard reads more than one `<<` on the line.
+    import time
+    start = time.monotonic()
+    assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
+    assert time.monotonic() - start < 5

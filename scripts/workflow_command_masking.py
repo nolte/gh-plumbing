@@ -2449,7 +2449,8 @@ def ambiguous_heredoc_opener(text: str) -> bool:
     return bool(OWN_STDOUT_REDIRECT.search(bare, head, own_end)) and without({own}) != reading
 
 
-def stray_at(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
+def stray_at(text: str, at: int, stack: tuple[str, ...] = (),
+             scanned: tuple[tuple[str, ...], int | None] | None = None) -> bool:
     """A `<<` at text[at], read on from the contexts `stack`, is text to bash, no heredoc opener (#520).
 
     Inside a quote or a `${...}` (`echo "use <<EOF"`, `: ${x:-<<EOF}`),
@@ -2459,8 +2460,9 @@ def stray_at(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
     before it leaves open (`: $[ 1<<b ]`, read by `arithmetic_walk`), and
     after an odd run of backslashes, which escapes its first `<`: `: \\<<b`
     is the word `<` and a redirect from the file `b`, `\\\\<<b` a heredoc.
+    `scanned` is `context_scan(text[:at], stack)` where the caller has it.
     """
-    contexts, cut = context_scan(text[:at], stack)
+    contexts, cut = context_scan(text[:at], stack) if scanned is None else scanned
     if cut is not None or bool(contexts and contexts[-1] in STRAY_HEREDOC_CONTEXTS) \
             or text.count("((", 0, at) > text.count("))", 0, at):
         return True
@@ -3205,12 +3207,21 @@ def real_heredoc(piece: str, stack: tuple[str, ...]) -> re.Match | None:
     on an earlier line -- each is still taken for an opener here.
     """
     skipped = STRAY_SKIPPED.get()
+    # `context_scan(piece[:m.start()], stack)`, carried along the line from
+    # one `<<` to the next instead of read from the line start for each
+    # (#523): a `<<` is a no-op to the scan, so the text up to one and the
+    # text from it on read as the whole; after a comment nothing more is read.
+    scanned: tuple[tuple[str, ...], int | None] = (stack, None)
+    done = 0
     for m in HEREDOC.finditer(piece):
+        if scanned[1] is None:
+            scanned = context_scan(piece[done:m.start()], scanned[0])
+            done = m.start()
         if skipped:
-            if not stray_at(piece, m.start(), stack):
+            if not stray_at(piece, m.start(), stack, scanned):
                 return m
             continue
-        contexts = open_contexts(piece[:m.start()], stack)
+        contexts = scanned[0]
         if not contexts or contexts[-1] not in QUOTED_CONTEXTS:
             return m
     return None
@@ -5426,8 +5437,12 @@ class Checker:
         # the lines it goes on over (#520).
         self.continued = quote_continuations(self.units)
         self.continuation_of = {j: continued for continued in self.continued.values() for j, _ in continued.lines}
-        # Lines of a group or compound into an env file (`printed_segment`).
-        self.envfile_groups = redirected_groups(self.units)[1]
+        # `redirected_groups` of the units, read once: it reads only their
+        # text and language, which nothing changes after `inherit_group_dest`,
+        # and the file targets, which hold for the whole body (#523). Lines of
+        # a group or compound into an env file (`printed_segment`).
+        self.groups = redirected_groups(self.units)
+        self.envfile_groups = self.groups[1]
         self._consumed: dict[int, list[tuple[int, int]]] | None = None
         self._heredoc_ids = list(range(len(self.units)))
         for j in range(1, len(self.units)):
@@ -5955,7 +5970,7 @@ class Checker:
         line only; `summary_shell` then reads the statements that write there.
         A heredoc line likewise by its opener's line (#513).
         """
-        _, _, grouped, _ = redirected_groups(self.units)
+        _, _, grouped, _ = self.groups
         out = []
         for k, unit in enumerate(self.units):
             if is_comment_unit(unit) or not unit.text.strip() or self.helper_line(k):
@@ -5991,7 +6006,7 @@ class Checker:
         # A summary write inside a substitution: its body read as a line of
         # its own, outside any group (#515).
         names = [name for body in summary_substitutions(unit.text) for name in self.summary_text(body, k, False)]
-        _, _, grouped, _ = redirected_groups(self.units)
+        _, _, grouped, _ = self.groups
         names += self.summary_text(unit.text, k, k in grouped)
         names += self.code_summary(k)
         continued = self.continued.get(k)
@@ -7513,7 +7528,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
     checker = Checker(body, siblings if siblings is not None else [body], entries,
                       used if used is not None else set())
     findings = []
-    redirected, envfile, _, _ = redirected_groups(checker.units)
+    redirected, envfile, _, _ = checker.groups
     for k in sorted(sink_units(checker.units)):
         line = body.first_line + checker.units[k].index
         for name in dict.fromkeys(checker.names_on(k)):
