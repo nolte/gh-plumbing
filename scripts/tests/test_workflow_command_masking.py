@@ -5867,3 +5867,22 @@ def test_issue_523_many_quoted_heredoc_operators_on_one_line_are_read_in_linear_
     start = time.monotonic()
     assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(("text", "n"), [
+    (lambda n: ': `echo "' + "<<a " * n + '"`', 2000),
+    (lambda n: ": `cat " + "<<a " * n + "`", 2000),
+    (lambda n: "a[" + "1<<b" * n + "1]=x", 2000),
+    (lambda n: ": $[ " + "1<<b" * n + "1 ]", 2000),
+])
+def test_issue_523_many_heredoc_operators_in_a_backtick_subscript_or_arithmetic_are_read_in_linear_time(text, n):
+    # Each `<<` walked the line from its start again (`nested_walk`,
+    # `arithmetic_walk`), and in a backtick the rest of the line after it:
+    # quadratic, 11 s, 30 s, 13 s and 25 s for these lines; 0.4 to 0.6 s
+    # since the walks resume from a checkpoint (`walk_prefix`) and a
+    # backtick's close is found without a walk (`backtick_closes`). Refused
+    # as before: the guard reads more than one `<<` on the line.
+    import time
+    start = time.monotonic()
+    assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
+    assert time.monotonic() - start < 5

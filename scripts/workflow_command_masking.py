@@ -1231,7 +1231,7 @@ import argparse
 import re
 import sys
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -2471,7 +2471,7 @@ def stray_at(text: str, at: int, stack: tuple[str, ...] = (),
     if (at - len(text[:at].rstrip("\\"))) % 2 == 1:
         return True
     head = text[:at]
-    if ("$[" in head or "((" in head) and arithmetic_depth(arithmetic_walk(head, stack)[0]) > 0:
+    if ("$[" in head or "((" in head) and arithmetic_depth(walk_prefix(arithmetic_walk, text, at, stack)[0]) > 0:
         return True
     return STRAY_NESTED.get() and nested_stray(text, at, stack)
 
@@ -2490,11 +2490,13 @@ def nested_stray(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
     """
     if not stack and "`" not in text and "[" not in text:
         return False
-    opened = nested_walk(text[:at], stack)[0]
+    opened = walk_prefix(nested_walk, text, at, stack)[0]
     if opened and opened[-1] in NESTED_TEXT_CONTEXTS:
         return True
     if "`" not in opened:
         return False
+    if backtick_closes(text, at):
+        return True  # read without walking the rest of the line (`backtick_closes`)
     _, before, low = nested_walk(text[at:], opened, counted=BACKTICK_CONTEXTS)
     return low < before
 
@@ -2581,7 +2583,7 @@ def heredoc_in_carried_arithmetic(units: list[Logical]) -> list[int]:
             continue
         # The fewest arithmetic contexts open from the line's start to the
         # `<<`: one carried from a line before is open there still.
-        if arithmetic_depth(stack) and any(arithmetic_walk(unit.text[:m.start()], stack)[2] > 0
+        if arithmetic_depth(stack) and any(walk_prefix(arithmetic_walk, unit.text, m.start(), stack)[2] > 0
                                            for m in HEREDOC.finditer(unit.text)):
             out.append(k)
         stack = arithmetic_walk(unit.text, stack)[0]
@@ -2609,7 +2611,7 @@ def heredoc_in_carried_subscript(units: list[Logical]) -> list[int]:
         if unit.lang != "sh":
             continue
         if any(c in ("s[", "=(") for c in stack) \
-                and any(subscript_depth(nested_walk(unit.text[:m.start()], stack)[0])
+                and any(subscript_depth(walk_prefix(nested_walk, unit.text, m.start(), stack)[0])
                         for m in HEREDOC.finditer(unit.text)):
             out.append(k)
         stack = nested_walk(unit.text, stack)[0]
@@ -2748,8 +2750,91 @@ def arithmetic_depth(stack: tuple[str, ...]) -> int:
     return sum(1 for c in stack if c in ARITHMETIC_CONTEXTS)
 
 
+# How far past an index `arithmetic_walk` and `nested_walk` look to read
+# it (`>&-` and the character after it, at most five), with room to spare.
+WALK_LOOKAHEAD = 8
+
+
+class WalkCheckpoint:
+    """A walker's state at the start of a step, to read a longer prefix of the same text on from (#523).
+
+    Taken where every step before it looked only at characters inside the
+    prefix then read -- at least WALK_LOOKAHEAD before its end --, so each of
+    those steps reads a longer prefix the same: a walk resumed from it ends
+    as a walk from the text's start does. `state` is the one the walk starts
+    from (None: the text's start), `window` where it may take a new one,
+    `saved` the one it took.
+    """
+
+    __slots__ = ("state", "window", "saved")
+
+    def __init__(self, state: tuple | None, window: tuple[int, int]) -> None:
+        self.state = state
+        self.window = window
+        self.saved: tuple | None = None
+
+
+@lru_cache(maxsize=256)
+def _walk_checkpoints(walk: Callable, text: str, stack: tuple[str, ...]) -> tuple[list[int], list[tuple]]:
+    """The checkpoints taken on a text so far: the shortest prefix each holds for, ascending, and their states."""
+    return [], []
+
+
+def walk_prefix(walk: Callable, text: str, at: int, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int, int]:
+    """`walk(text[:at], stack)` for `arithmetic_walk` or `nested_walk`, resumed from an earlier call's checkpoint (#523).
+
+    A caller asks for the prefix up to each `<<` of a line in turn, and
+    once per reading: read from the line's start each time, that is
+    quadratic in the `<<` count. Each call resumes from the latest
+    checkpoint that holds for its prefix and keeps the one it takes.
+    """
+    lengths, states = _walk_checkpoints(walk, text, stack)
+    k = bisect_right(lengths, at)
+    checkpoint = WalkCheckpoint(states[k - 1] if k else None, (at - 2 * WALK_LOOKAHEAD, at - WALK_LOOKAHEAD))
+    out = walk(text[:at], stack, checkpoint=checkpoint)
+    if checkpoint.saved is not None and (not k or lengths[k - 1] != at):
+        lengths.insert(k, at)
+        states.insert(k, checkpoint.saved)
+    return out
+
+
+@lru_cache(maxsize=256)
+def _backticks(text: str) -> tuple[list[int], list[int], list[bool]]:
+    """The backticks of a text, where the run of backslashes before each starts, and whether one from each on is unescaped."""
+    ticks, starts = [], []
+    for q, c in enumerate(text):
+        if c == "`":
+            r = q
+            while r > 0 and text[r - 1] == "\\":
+                r -= 1
+            ticks.append(q)
+            starts.append(r)
+    unescaped = [False] * (len(ticks) + 1)
+    for k in range(len(ticks) - 1, -1, -1):
+        unescaped[k] = unescaped[k + 1] or (ticks[k] - starts[k]) % 2 == 0
+    return ticks, starts, unescaped
+
+
+def backtick_closes(text: str, at: int) -> bool:
+    """A backtick at or after text[at] that an even run of backslashes from `at` on precedes (#523).
+
+    Where one is, `nested_walk` from text[at] on, with a backtick open,
+    closes it: it steps over a backslash and the character after it, and
+    otherwise only over characters that are no backslash or backtick (`$(`,
+    `$((`, `>&-` ...) or up to a backtick (a comment's), so it reaches each
+    backtick but an escaped one, and the first it reaches closes the
+    backtick open. Where none is, `nested_stray` walks the rest of the line.
+    """
+    ticks, starts, unescaped = _backticks(text)
+    k = bisect_left(ticks, at)
+    if k == len(ticks):
+        return False
+    return (ticks[k] - max(starts[k], at)) % 2 == 0 or unescaped[k + 1]
+
+
 def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
-                    mark: int | None = None) -> tuple[tuple[str, ...], int, int]:
+                    mark: int | None = None,
+                    checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
     """The contexts a shell text leaves open, arithmetic among them, read on from `stack` (#523).
 
     Read as `context_walk` reads quotes and substitutions, and besides: a
@@ -2762,6 +2847,7 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
     Returns the contexts open at the end, the arithmetic depth (the count of
     ARITHMETIC_CONTEXTS open) at text[mark] (at the start without a mark),
     and the fewest arithmetic contexts open at any point from the mark on.
+    Without a mark, `checkpoint` resumes the walk (`walk_prefix`).
     """
     open_ = list(stack)
 
@@ -2772,7 +2858,12 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
     low = at_mark
     marked = mark is None or mark <= 0
     i = 0
+    if checkpoint is not None and checkpoint.state is not None:
+        i, saved, at_mark, low = checkpoint.state
+        open_[:] = saved
     while i < len(text):
+        if checkpoint is not None and checkpoint.window[0] <= i <= checkpoint.window[1]:
+            checkpoint.saved = (i, tuple(open_), at_mark, low)
         if not marked and i >= mark:
             marked = True
             at_mark = low = depth()
@@ -2886,7 +2977,8 @@ def subscript_depth(stack: tuple[str, ...]) -> int:
 
 
 def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
-                counted: frozenset[str] = SUBSCRIPT_CONTEXTS) -> tuple[tuple[str, ...], int, int]:
+                counted: frozenset[str] = SUBSCRIPT_CONTEXTS,
+                checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
     """The contexts a shell text leaves open, read inside backticks and array subscripts too, on from `stack` (#523).
 
     Read as `arithmetic_walk` reads quotes, substitutions and arithmetic,
@@ -2909,7 +3001,8 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
     Returns the contexts open at the end, the count of the contexts in
     `counted` (the subscripts by default) open at text[mark] (at the start
     without a mark), and the fewest of them open at any point from the mark
-    on.
+    on. Without a mark and with the subscripts counted, `checkpoint`
+    resumes the walk (`walk_prefix`).
     """
     open_ = list(stack)
     count = sum(1 for c in open_ if c in counted)
@@ -2957,7 +3050,13 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
     at_mark = low = count
     marked = mark is None or mark <= 0
     i = 0
+    if checkpoint is not None and checkpoint.state is not None:
+        i, saved, count, saved_levels, cmd, redirect, pending, last, word, at_mark, low = checkpoint.state
+        open_[:] = saved
+        levels.update(saved_levels)
     while i < len(text):
+        if checkpoint is not None and checkpoint.window[0] <= i <= checkpoint.window[1]:
+            checkpoint.saved = (i, tuple(open_), count, dict(levels), cmd, redirect, pending, last, word, at_mark, low)
         if not marked and i >= mark:
             marked = True
             at_mark = low = count
