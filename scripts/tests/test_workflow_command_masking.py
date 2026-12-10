@@ -5662,3 +5662,173 @@ def test_issue_523_a_run_time_command_word_naming_the_summary_with_a_context_lef
 ])
 def test_issue_523_the_rest_of_a_quote_naming_the_summary_still_reads_as_before(lines):
     assert audit_lines(lines) == []
+
+
+# --- #523 F2, F4d: a `<<` in a quote inside a backtick, or in a backtick closed on its line
+
+
+@pytest.mark.parametrize("first", [
+    ': `echo "<<true"` > /dev/null',
+    ': "`echo "<<true"`" > /dev/null',
+    ": `echo '<<true'` > /dev/null",
+    ': `echo ${x:-<<true}` > /dev/null',
+    ": `echo $'<<true'` > /dev/null",
+    ': `echo "<<true"` > /dev/null || :',
+    ': $(echo `echo "<<true"`) > /dev/null',
+    ': `cat <<true` > /dev/null',
+    ': "`cat <<true`" > /dev/null',
+    ': $(echo `cat <<true`) > /dev/null',
+    ': `cat <<-true` > /dev/null',
+    ": `cat <<'true'` > /dev/null",
+    ': `echo \\"<<true\\"` > /dev/null',
+    ': `cat <<true` `:` > /dev/null',
+])
+def test_issue_523_the_lines_after_a_heredoc_opener_in_a_backtick_are_read(first):
+    # A quote inside the backtick makes the `<<` text; a heredoc inside a
+    # backtick closed on the line ends at the backtick's end. Either way bash
+    # reads the `echo` as a statement and prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_heredoc_opener_in_a_backtick_hides_no_summary_write():
+    lines = [': `echo "<<true"` > /dev/null', 'echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"', "true"]
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    [": `echo a` ; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo '`' ; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo \\` ; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["cat <<'EOF' >/dev/null", "`x`", "EOF", "echo ok"],
+    ["cat <<EOF >/dev/null ; : `date`", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_beside_a_closed_backtick_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("line", [': `echo "<<b"`', ": `cat <<b`", ': "`cat <<b`"', ": `echo '<<b'`"])
+def test_issue_523_a_heredoc_opener_in_a_backtick_is_stray_only_in_the_nested_reading(line):
+    # The readings before are unchanged, STRAY_EXTENDED's too; STRAY_NESTED
+    # reads it as text.
+    tokens = guard.STRAY_EXTENDED.set(True), guard.STRAY_NESTED.set(False)
+    try:
+        assert not guard.stray_heredoc_opener(line)
+        guard.STRAY_NESTED.set(True)
+        assert guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_NESTED.reset(tokens[1])
+        guard.STRAY_EXTENDED.reset(tokens[0])
+
+
+@pytest.mark.parametrize("line", ["x=`cat <<EOF", ": `date`; cat <<EOF", "echo '`'; cat <<EOF", "cat <<EOF; : `date`"])
+def test_issue_523_a_heredoc_opener_outside_a_closed_backtick_is_not_stray_in_the_nested_reading(line):
+    # A backtick left open over the line end holds the heredoc, as before.
+    tokens = guard.STRAY_EXTENDED.set(True), guard.STRAY_NESTED.set(True)
+    try:
+        assert not guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_NESTED.reset(tokens[1])
+        guard.STRAY_EXTENDED.reset(tokens[0])
+
+
+# --- #523 F4b, F1l: a `<<` in an array subscript --------------------------------
+
+
+@pytest.mark.parametrize("first", [
+    "a[1<<true]=x > /dev/null",
+    "a=([1<<true]=x) > /dev/null",
+    "a[1<<true]+=x > /dev/null",
+    "a+=([1<<true]=x) > /dev/null",
+    "a[1<<true]=x : > /dev/null",
+    ": ; a[1<<true]=x > /dev/null",
+    "true && a[1<<true]=x > /dev/null",
+    "x=1 a[1<<true]=x > /dev/null",
+    'x="1 2" a[1<<true]=x > /dev/null',
+    "a[b[0]+1<<true]=x > /dev/null",
+    "a=(1 [1<<true]=x) > /dev/null",
+    "a=([1]=1 [2<<true]=x) > /dev/null",
+    "if a[1<<true]=x; then :; fi > /dev/null",
+    "a[1<<true] > /dev/null || :",
+    'a["k"<<true]=x > /dev/null',
+    "{ a[1<<true]=x; } > /dev/null",
+    "( a[1<<true]=x ) > /dev/null",
+    "time a[1<<true]=x > /dev/null",
+    ": $(a[1<<true]=x) > /dev/null",
+    "a[1<<-true]=x > /dev/null",
+    ': "`a[1<<true]=x`" > /dev/null',
+])
+def test_issue_523_the_lines_after_a_heredoc_opener_in_an_array_subscript_are_read(first):
+    # bash reads a name's subscript in a command's first words, and a word
+    # starting with `[` in a compound assignment, up to its `]` as one word:
+    # no heredoc, and the `echo` prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_heredoc_opener_in_an_array_subscript_joined_at_a_backslash_is_read():
+    assert "VALUE" in audit_lines(["a[1+\\", "1<<true]=x > /dev/null", *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF >/dev/null; a[1+", '0]=x; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; a=([1+", '0]=x); echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; a[1+", '0]=x; echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"', "EOF"],
+    ["cat <<EOF >/dev/null; x=1 a[1+", '0]=x; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null;a[1+", '0]=x; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; if a[1+", '0]=x; then echo "x $VALUE"; fi', "EOF"],
+])
+def test_issue_523_an_array_subscript_opened_after_a_heredoc_opener_is_refused(lines):
+    # bash reads the subscript on over the line end and the heredoc only
+    # after the statement: the `echo` runs.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("opened", [
+    ["a[1+", "1<<true]=x > /dev/null"],
+    ["a=([1+", "1<<true]=x) > /dev/null"],
+    ["a[1+", "1+", "1<<true]=x > /dev/null"],
+    ["a=(1", "[1<<true]=x) > /dev/null"],
+    ["a[`echo 1`+", "1<<true]=x > /dev/null"],
+])
+def test_issue_523_a_heredoc_opener_in_an_array_subscript_a_line_before_left_open_is_refused(opened):
+    assert guard.OPEN_QUOTE_NAME in audit_lines([*opened, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat<<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a[0]=1; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['[ -n "$x" ] || cat <<EOF >/dev/null', "x $VALUE", "EOF"],
+    ['[[ -n "$x" ]] || cat <<EOF >/dev/null', "x $VALUE", "EOF"],
+    ["a=(1 2); cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo x[ <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo a[1<<true] > /dev/null", "x $VALUE", "true"],
+    ['echo "a[" ; cat <<EOF >/dev/null', "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null # a[1+", "x $VALUE", "EOF"],
+    ["tr '[:upper:]' '[:lower:]' <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a=(", "$(cat <<EOF", "hi", "EOF", ")", ")", "echo ok"],
+    ["a[$(cat <<EOF", "1", "EOF", ")]=x", "echo ok"],
+    ["cat <<EOF >/dev/null; a[0]=1", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_beside_a_closed_or_argument_subscript_reads_as_before(lines):
+    # A subscript closed before the `<<`, a `[` in an argument (bash opens
+    # the heredoc there), in a quote or a comment: read as before.
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_subscript_names_the_line_with_the_heredoc_opener():
+    units = guard.logical_lines(["a[1+", "1<<true]=x", *HIDDEN_PRINT])
+    assert guard.heredoc_in_carried_subscript(units) == [1]
+
+
+@pytest.mark.parametrize(("text", "subscripts"), [
+    ("a[1<<b", ("s[",)),
+    ("x=1 a[1", ("s[",)),
+    ("a=([1", ("=(", "s[")),
+    ("echo a[1", ()),
+    ("a[1]=x; b[2", ("s[",)),
+    ("a[1] b[2", ()),
+    ("2>/dev/null a[1", ("s[",)),
+    ("cat <<EOF; a[1", ("s[",)),
+    (": `echo 'a`; b[1", ("s[",)),
+])
+def test_issue_523_nested_walk_reads_subscripts_in_a_command_s_first_words(text, subscripts):
+    assert tuple(c for c in guard.nested_walk(text)[0] if c in ("s[", "=(")) == subscripts

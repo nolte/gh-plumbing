@@ -2469,7 +2469,32 @@ def stray_at(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
     if (at - len(text[:at].rstrip("\\"))) % 2 == 1:
         return True
     head = text[:at]
-    return ("$[" in head or "((" in head) and arithmetic_depth(arithmetic_walk(head, stack)[0]) > 0
+    if ("$[" in head or "((" in head) and arithmetic_depth(arithmetic_walk(head, stack)[0]) > 0:
+        return True
+    return STRAY_NESTED.get() and nested_stray(text, at, stack)
+
+
+def nested_stray(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
+    """A `<<` at text[at] is text to bash in a way only `nested_walk` reads (#523, under STRAY_NESTED).
+
+    * Its innermost context is text: a quote or `${` inside a backtick
+      (``: `echo "<<true"` ``), an array subscript (`a[1<<true]=x`,
+      `a=([1<<true]=x)`).
+    * It stands in a backtick that closes later on the same text (``: `cat
+      <<true` ``): bash reads the backtick's text up to its close first and
+      ends the heredoc there, delimited by end-of-file, so the lines after
+      it are statements. A backtick left open over the line end goes on as
+      before (`x=\\`cat <<EOF`, the heredoc, then `` ` ``).
+    """
+    if not stack and "`" not in text and "[" not in text:
+        return False
+    opened = nested_walk(text[:at], stack)[0]
+    if opened and opened[-1] in NESTED_TEXT_CONTEXTS:
+        return True
+    if "`" not in opened:
+        return False
+    _, before, low = nested_walk(text[at:], opened, counted=BACKTICK_CONTEXTS)
+    return low < before
 
 
 def stray_heredoc_opener(text: str, match: re.Match | None = None) -> bool:
@@ -2495,6 +2520,11 @@ STRAY_TAKEN: ContextVar[list[int] | None] = ContextVar("STRAY_TAKEN", default=No
 # addition to the readings before (`extended_strays`), so none of theirs
 # changes; what any reading refuses is refused.
 STRAY_EXTENDED: ContextVar[bool] = ContextVar("STRAY_EXTENDED", default=False)
+# Whether `stray_at` reads the `<<` `nested_stray` tells as text too: one in
+# a quote inside a backtick, in a backtick closed on its line, or in an array
+# subscript (#523). A reading of its own, after STRAY_EXTENDED's
+# (`nested_strays`), so no reading before changes.
+STRAY_NESTED: ContextVar[bool] = ContextVar("STRAY_NESTED", default=False)
 
 
 def opens_after_heredoc(text: str) -> bool:
@@ -2508,7 +2538,10 @@ def opens_after_heredoc(text: str) -> bool:
     <<EOF`, the heredoc, then `)`). So too (#523) an arithmetic `((`,
     `$((` or `$[` opened after the `<<` and left open (`cat <<EOF
     >/dev/null; (( 1 +`, also `for (( i=0;`), read by `arithmetic_walk`:
-    bash reads the lines up to its close as the arithmetic's.
+    bash reads the lines up to its close as the arithmetic's. And an array
+    subscript opened after the `<<` and left open (`cat <<EOF >/dev/null;
+    a[1+`, also `a=([1+`), read by `nested_walk`: bash reads it on over the
+    line end as one word (#523).
     """
     match = HEREDOC.search(text)
     if match is None:
@@ -2516,10 +2549,14 @@ def opens_after_heredoc(text: str) -> bool:
     contexts, _, low = context_walk(text[match.start():], open_contexts(text[:match.start()]))
     if len(contexts) > low:
         return True
-    if "((" not in text and "$[" not in text:
+    if "((" in text or "$[" in text:
+        arithmetic, _, low = arithmetic_walk(text, (), match.start())
+        if arithmetic_depth(arithmetic) > low:
+            return True
+    if "[" not in text[match.start():]:
         return False
-    arithmetic, _, low = arithmetic_walk(text, (), match.start())
-    return arithmetic_depth(arithmetic) > low
+    subscripts, _, low = nested_walk(text, (), match.start())
+    return subscript_depth(subscripts) > low
 
 
 def heredoc_in_carried_arithmetic(units: list[Logical]) -> list[int]:
@@ -2546,6 +2583,34 @@ def heredoc_in_carried_arithmetic(units: list[Logical]) -> list[int]:
                                            for m in HEREDOC.finditer(unit.text)):
             out.append(k)
         stack = arithmetic_walk(unit.text, stack)[0]
+    return out
+
+
+def heredoc_in_carried_subscript(units: list[Logical]) -> list[int]:
+    """The shell units holding a `<<` inside an array subscript a line before left open (#523).
+
+    bash reads a subscript on over the line end as one word, and a `<<` in
+    it is text (`a[1+`, then `1<<true]=x`); the guard reads that line on its
+    own, takes the `<<` for a heredoc opener and the lines up to `true` for
+    the heredoc's. So too a subscript opened in a compound assignment a
+    line before left open (`a=(1`, then `[1<<true]=x)`). Refused as `<open
+    quote>`, failing closed, read as `heredoc_in_carried_arithmetic` reads
+    the arithmetic (`nested_walk`, quote-aware). A `<<` in a subscript
+    opened on a line of its own is `nested_stray`'s.
+    """
+    if not any("[" in unit.text for unit in units if unit.lang == "sh") \
+            or not any(HEREDOC.search(unit.text) for unit in units if unit.lang == "sh"):
+        return []
+    out: list[int] = []
+    stack: tuple[str, ...] = ()
+    for k, unit in enumerate(units):
+        if unit.lang != "sh":
+            continue
+        if any(c in ("s[", "=(") for c in stack) \
+                and any(subscript_depth(nested_walk(unit.text[:m.start()], stack)[0])
+                        for m in HEREDOC.finditer(unit.text)):
+            out.append(k)
+        stack = nested_walk(unit.text, stack)[0]
     return out
 
 
@@ -2791,6 +2856,229 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
             low = min(low, depth())
     if not marked:
         at_mark = low = depth()
+    return tuple(open_), at_mark, low
+
+
+# What `nested_walk` reads (#523): an array subscript, `s[`, and an array's
+# compound assignment, `=(` (`a=(`, `a+=(`, a `declare`'s argument too).
+SUBSCRIPT_CONTEXTS = frozenset({"s["})
+BACKTICK_CONTEXTS = frozenset({"`"})
+# The contexts `nested_walk` reads as text, in which a `<<` opens no heredoc:
+# quotes, `${`, arithmetic and an array subscript.
+NESTED_TEXT_CONTEXTS = frozenset({"'", '"', "$'", "{", "((", "$[", "a(", "a[", "s["})
+# The contexts it reads as code: a `$(`, `<(`, `>(` or subshell, a backtick
+# and a compound assignment's word list.
+NESTED_CODE_CONTEXTS = frozenset({"(", "`", "=("})
+# A word bash reads as an assignment (`a=x`, `a+=x`, `a[1]=x`), and the words
+# after which the next one is a command's first: an assignment keeps it so.
+ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=", re.S)
+NAME_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+COMMAND_STARTERS = frozenset({"!", "{", "coproc", "do", "elif", "else", "if", "then", "time", "until", "while"})
+# A redirect operator at a word's start (`>`, `>>`, `<<-`, `<&`, `>|`, ...).
+REDIRECT_OPERATOR = re.compile(r"<<<|<<-?|<>|<&-?|>&-?|>>|>\||<|>")
+
+
+def subscript_depth(stack: tuple[str, ...]) -> int:
+    """How many array subscripts (SUBSCRIPT_CONTEXTS) `stack` holds open (#523)."""
+    return sum(1 for c in stack if c in SUBSCRIPT_CONTEXTS)
+
+
+def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
+                counted: frozenset[str] = SUBSCRIPT_CONTEXTS) -> tuple[tuple[str, ...], int, int]:
+    """The contexts a shell text leaves open, read inside backticks and array subscripts too, on from `stack` (#523).
+
+    Read as `arithmetic_walk` reads quotes, substitutions and arithmetic,
+    and besides:
+
+    * a backtick's text is read as code -- its quotes, substitutions and
+      subscripts -- and the first backtick not escaped closes it, whatever
+      is open inside (bash finds a backtick's close before it reads its
+      text: ``: `echo 'a`' `` leaves a `'` open);
+    * a word that is a name in a command's first position -- at its start,
+      after `;`, `&`, `|`, `(`, a reserved word that starts one (`if`,
+      `then`, `do`, `!`, `{`, `time` ...) or an assignment, redirects skipped
+      -- opens an array subscript, `s[`, at its `[` (`a[1<<true]=x`, also
+      without `=`), bash reads up to the matching `]` as one word, over line
+      ends too; so does a word starting with `[` inside a compound
+      assignment's `(` (`a=([1<<true]=x)`, `declare a=(`). Inside a subscript
+      a `[` deepens it and a `#` is text. A name in another place is no
+      subscript: `echo a[1<<true]` opens a heredoc.
+
+    Returns the contexts open at the end, the count of the contexts in
+    `counted` (the subscripts by default) open at text[mark] (at the start
+    without a mark), and the fewest of them open at any point from the mark
+    on.
+    """
+    open_ = list(stack)
+    count = sum(1 for c in open_ if c in counted)
+    # Per code context opened: the state of the level it was opened in.
+    levels: dict[int, tuple[bool, int | None, bool]] = {}
+    # The command position, where the current word starts (-1: before the
+    # text) and whether it is a redirect's.
+    cmd, redirect, pending, last = True, False, False, ""
+    word: int | None = -1 if open_ and open_[-1] not in NESTED_CODE_CONTEXTS else None
+
+    def push(context: str) -> None:
+        nonlocal count, cmd, word, redirect, pending
+        if context in NESTED_CODE_CONTEXTS:
+            levels[len(open_)] = (cmd, word, redirect)
+            cmd, word, redirect, pending = True, None, False, False
+        open_.append(context)
+        count += context in counted
+
+    def pop(to: int) -> None:
+        nonlocal count, cmd, word, redirect
+        while len(open_) > to:
+            context = open_.pop()
+            count -= context in counted
+            if context in NESTED_CODE_CONTEXTS:
+                cmd, word, redirect = levels.pop(len(open_), (False, -1, False))
+
+    def start(i: int) -> None:
+        nonlocal word, redirect, pending
+        if word is None:
+            word, redirect, pending = i, pending, False
+
+    def end(i: int) -> None:
+        nonlocal cmd, word, redirect, last
+        if word is None:
+            return
+        spelled = text[max(word, 0):i]
+        if redirect or (word >= 0 and ASSIGNMENT_WORD.match(spelled)):
+            pass  # a redirect's word or an assignment: the next is in the same place
+        elif spelled in COMMAND_STARTERS or (spelled == "-p" and last == "time"):
+            cmd = True
+        else:
+            cmd = False
+        last, word, redirect = spelled, None, False
+
+    at_mark = low = count
+    marked = mark is None or mark <= 0
+    i = 0
+    while i < len(text):
+        if not marked and i >= mark:
+            marked = True
+            at_mark = low = count
+        c = text[i]
+        top = open_[-1] if open_ else None
+        step = 1
+        if c == "\\" and (top != "'" or "`" in open_):
+            if top is None or top in NESTED_CODE_CONTEXTS:
+                start(i)
+            step = 2
+        elif c == "`" and "`" in open_:
+            pop(len(open_) - 1 - open_[::-1].index("`"))  # the first backtick closes it
+        elif top in ("'", "$'"):
+            if c == "'":
+                pop(len(open_) - 1)
+        elif top is not None and top not in NESTED_CODE_CONTEXTS:
+            if top != '"' and c == "'":
+                push("'")
+            elif top != '"' and text.startswith("$'", i):
+                push("$'")
+                step = 2
+            elif c == '"' and top == '"':
+                pop(len(open_) - 1)
+            elif c == '"':
+                push('"')
+            elif c == "`":
+                push("`")
+            elif text.startswith(("$((", "$["), i):
+                push("((" if text[i + 1] == "(" else "$[")
+                step = 3 if text[i + 1] == "(" else 2
+            elif text.startswith(("$(", "${"), i):
+                push(text[i + 1])
+                step = 2
+            elif top == "{":
+                if c == "}":
+                    pop(len(open_) - 1)
+            elif top == "s[":
+                if c == "[":
+                    push("s[")
+                elif c == "]":
+                    pop(len(open_) - 1)
+            elif top != '"':  # arithmetic, read as `arithmetic_walk` reads it
+                if c == "(":
+                    push("a(")
+                elif c == ")" and top in ("a(", "(("):
+                    pop(len(open_) - 1)
+                    if top == "((":
+                        if text.startswith("))", i):
+                            step = 2
+                        else:
+                            push("(")  # `((cd a) )`: two subshells
+                elif c == "[":
+                    push("a[")
+                elif c == "]" and top in ("a[", "$["):
+                    pop(len(open_) - 1)
+        elif c in " \t":
+            end(i)
+        elif c == "#" and word is None:
+            if "`" not in open_:
+                break  # a comment to the line end: what is open stays open
+            close = text.find("`", i)  # in a backtick, a comment ends at its close
+            if close < 0:
+                break
+            step = close - i
+        elif text.startswith(("&>", "<(", ">("), i) or c in "<>":
+            if c in "<>" and text[i + 1:i + 2] == "(":
+                start(i)
+                push("(")  # a process substitution: a word
+                step = 2
+            else:
+                if word is not None and not (word >= 0 and text[word:i].isdigit()):
+                    end(i)  # a word before it, not its descriptor (`a<b`, not `2>`)
+                operator = REDIRECT_OPERATOR.match(text, i + (c == "&"))
+                step = (c == "&") + (len(operator.group()) if operator else 1)
+                word, last = None, ""
+                if i + step < len(text) and text[i + step] not in " \t":
+                    word, redirect, pending = i + step, True, False
+                else:
+                    pending = True
+        elif c in ";&|\n":
+            end(i)
+            cmd, pending = True, False
+        elif c == "(":
+            if word is not None and word >= 0 and ASSIGNMENT_WORD.fullmatch(text[word:i]):
+                push("=(")  # a compound assignment: the word goes on after its `)`
+            elif word is None and text.startswith("((", i):
+                start(i)
+                push("((")
+                step = 2
+            else:
+                end(i)
+                push("(")
+        elif c == ")":
+            end(i)
+            if top in ("(", "=("):
+                pop(len(open_) - 1)
+        elif text.startswith(("$((", "$["), i):
+            start(i)
+            push("((" if text[i + 1] == "(" else "$[")
+            step = 3 if text[i + 1] == "(" else 2
+        elif text.startswith(("$(", "${"), i):
+            start(i)
+            push(text[i + 1])
+            step = 2
+        elif text.startswith("$'", i):
+            start(i)
+            push("$'")
+            step = 2
+        elif c in "'\"`":
+            start(i)
+            push(c)
+        elif c == "[" and ((top == "=(" and word is None)
+                           or (top != "=(" and cmd and word is not None and word >= 0
+                               and not redirect and NAME_WORD.fullmatch(text[word:i]))):
+            start(i)
+            push("s[")
+        else:
+            start(i)
+        i += step
+        if marked:
+            low = min(low, count)
+    if not marked:
+        at_mark = low = count
     return tuple(open_), at_mark, low
 
 
@@ -7107,7 +7395,48 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
         finally:
             STRAY_EXTENDED.reset(tokens[1])
             STRAY_SKIPPED.reset(tokens[0])
+    if nested_strays(body.lines):
+        # A `<<` in a quote inside a backtick, in a backtick closed on its
+        # line or in an array subscript (#523): read once more with it
+        # opening nothing too, the readings above unchanged.
+        tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
+        try:
+            findings = _audit_readings(body, siblings, entries, used, findings)
+        finally:
+            STRAY_NESTED.reset(tokens[2])
+            STRAY_EXTENDED.reset(tokens[1])
+            STRAY_SKIPPED.reset(tokens[0])
     return findings
+
+
+def nested_strays(lines: list[str]) -> bool:
+    """A reading takes a `<<` for a heredoc opener that only STRAY_NESTED reads as text (#523).
+
+    ``: `echo "<<true"` ``, ``: `cat <<true` ``, `a[1<<true]=x`: bash reads
+    no heredoc there, and the lines up to `true` as statements. Told as
+    `extended_strays` tells its own, read under STRAY_EXTENDED with and
+    without STRAY_NESTED; only where the body holds a `<<` and a backtick,
+    or a `[` before a `<<` (on a line joined at a backslash too).
+    """
+    text = "\n".join(lines)
+    if "<<" not in text or ("`" not in text and "[" not in text[:text.rfind("<<")]):
+        return False
+    for flags in ((), (BASH_JOINS,), (BASH_JOINS, QUOTE_JOINS)):
+        taken: dict[bool, list[int]] = {False: [], True: []}
+        for nested, found in taken.items():
+            tokens = [flag.set(True) for flag in flags]
+            token, ext, nest = STRAY_TAKEN.set(found), STRAY_EXTENDED.set(True), STRAY_NESTED.set(nested)
+            try:
+                logical_lines(lines)
+            finally:
+                STRAY_NESTED.reset(nest)
+                STRAY_EXTENDED.reset(ext)
+                STRAY_TAKEN.reset(token)
+                for flag, t in reversed(list(zip(flags, tokens))):
+                    flag.reset(t)
+        if set(taken[True]) != set(taken[False]):
+            return True
+    return False
 
 
 def extended_strays(lines: list[str]) -> bool:
@@ -7246,10 +7575,10 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line opens a heredoc and then leaves a quote, '${{', '$(', a "
-                "backtick, a $'...' or an arithmetic '((' or '$[' open over its line end, so bash reads the lines "
-                "up to the close as that text and the heredoc only after them, while the guard would read them "
-                "as the heredoc's. Close it on the heredoc's line, or open the heredoc as the only statement "
-                "there."))
+                "backtick, a $'...', an arithmetic '((' or '$[' or an array subscript open over its line end, so "
+                "bash reads the lines up to the close as that text and the heredoc only after them, while the "
+                "guard would read them as the heredoc's. Close it on the heredoc's line, or open the heredoc as "
+                "the only statement there."))
         if unit.lang == "sh" and not is_comment(unit.text) and ambiguous_heredoc_opener(unit.text):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
@@ -7280,6 +7609,14 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "left open, so bash reads it as a shift and the lines after it as statements, while the guard "
                 "would read it as a heredoc opener and those lines as the heredoc's. Close the arithmetic on "
                 "the line it opens on."))
+    for k in heredoc_in_carried_subscript(checker.units) if not QUOTE_JOINS.get() else ():
+        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside an array subscript a line before left "
+                "open, so bash reads it as the subscript's text and the lines after it as statements, while the "
+                "guard would read it as a heredoc opener and those lines as the heredoc's. Close the subscript "
+                "on the line it opens on."))
     for k, unit in enumerate(checker.units):
         if unit.lang not in ("py", "js") or is_comment(unit.text):
             continue
