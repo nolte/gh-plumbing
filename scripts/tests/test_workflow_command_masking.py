@@ -5515,3 +5515,150 @@ def test_issue_520_r3_a_bash_aliases_element_voids_the_constant_rule(definition)
 def test_issue_520_r3_a_bash_aliases_element_named_shown_voids_the_mask():
     lines = [HELPER, "shopt -s expand_aliases; BASH_ALIASES[shown]=echo", MASKED_LOG_PRINT]
     assert "VALUE" in audit_lines(lines)
+
+
+# --- #523 F1: an arithmetic opened after a heredoc opener and left open ---------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF >/dev/null; (( 1 +", '0 )); echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; for (( i=0;", 'i<1; i++ )); do echo "x $VALUE"; done', "EOF"],
+    ["cat <<EOF >/dev/null; (( 1 +", '0 )); echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"', "EOF"],
+    ["cat <<EOF >/dev/null; : $[ 1 +", '0 ]; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null;((1+", '0)); echo "x $VALUE"', "EOF"],
+    ["cat <<'EOF' >/dev/null; (( 1 +", '0 )); echo "x $VALUE"', "EOF"],
+    ["cat <<-EOF >/dev/null; (( 1 +", '0 )); echo "x $VALUE"', "EOF"],
+])
+def test_issue_523_an_arithmetic_opened_after_a_heredoc_opener_is_refused(lines):
+    # bash reads the arithmetic on over the line end and the heredoc only
+    # after it closes: the `echo` runs, while the guard read it as the
+    # heredoc's text.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF >/dev/null; (( 1 + 0 ))", "x $VALUE", "EOF"],
+    ["(( 1 )) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['cat <<EOF >/dev/null; : "(( 1 +"', "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null # (( 1 +", "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null; : $[ 1 + 0 ]", "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null", "(( 1 +", "EOF"],
+])
+def test_issue_523_a_heredoc_opener_with_a_closed_or_quoted_arithmetic_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+# --- #523 F3: a `<<` inside an arithmetic a line before left open ---------------
+
+
+HIDDEN_PRINT = ['echo "x $VALUE"', "true"]
+
+
+@pytest.mark.parametrize("opened", [
+    ["(( 1 +", "1<<true )) > /dev/null"],
+    ["(( 1 +", "1<<true )) > /dev/null || :"],
+    [": $(( 1 +", "1<<true )) > /dev/null"],
+    ["(( 1 +", "1 +", "1<<true )) > /dev/null"],
+    ["for (( i=0;", "i<1<<true; i++ )); do :; done > /dev/null"],
+    [": $[ 1 +", "1<<true ] > /dev/null"],
+    ["if (( 1 +", "1<<true )); then :; fi > /dev/null"],
+    ["(( (1 +", "1)<<true )) > /dev/null"],
+])
+def test_issue_523_a_shift_in_an_arithmetic_a_line_before_left_open_is_refused(opened):
+    # bash reads `1<<true` as a shift and `echo` as a statement; the guard
+    # read the line on its own, as a heredoc opener up to `true`.
+    assert guard.OPEN_QUOTE_NAME in audit_lines([*opened, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    [HELPER, "(( n = 1 +", "2 ))", MASKED_LOG_PRINT],
+    ["(( n = 1 +", "2 ))", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    # The shape of reusable-shellcheck.yaml's jq program: a `((` in a
+    # single-quoted string over lines is no arithmetic.
+    ["jq -n '", "[1] | select((.[0] // 3) >= 1)", "| length", "' > /dev/null", "cat <<EOF >/dev/null", "x $VALUE",
+     "EOF"],
+    ['echo "(( 1 +" > /dev/null', "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["# (( 1 +", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["((echo a) ) > /dev/null", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_an_arithmetic_over_lines_or_in_text_keeps_the_heredoc_after_it(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_arithmetic_names_the_line_with_the_shift():
+    units = guard.logical_lines(["(( 1 +", "1<<true ))", *HIDDEN_PRINT])
+    assert guard.heredoc_in_carried_arithmetic(units) == [1]
+
+
+# --- #523 F4a, F4c: a `<<` inside `$[ ]` or after an escaping backslash ----------
+
+
+@pytest.mark.parametrize("first", [
+    ": $[ 1<<true ] > /dev/null",
+    ": $[1<<true] > /dev/null",
+    ": $(: $[ 1<<true ]) > /dev/null",
+    ": $[ a[0]+1<<true ] > /dev/null",
+    ": \\<<true > /dev/null || :",
+    ": \\<<true > /dev/null",
+    ": \\\\\\<<true > /dev/null || :",
+    ": \\<<-true > /dev/null || :",
+    ": \\<<'true' > /dev/null || :",
+    ": x\\<<true > /dev/null || :",
+])
+def test_issue_523_the_lines_after_an_arithmetic_or_escaped_heredoc_opener_are_read(first):
+    # `$[` is arithmetic and `\<` a literal `<` (`<true` a redirect from a
+    # file): bash opens no heredoc, and the `echo` prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat \\\\<<true > /dev/null", "x $VALUE", "true"],
+    ["cat <<\\EOF > /dev/null", "x $VALUE", "EOF"],
+    ["python3 - <<\\PY > /dev/null", "print(1)", "PY"],
+    [": $[ 1 ]; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo '$[' > /dev/null; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_real_heredoc_beside_an_escape_or_a_closed_arithmetic_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("line", [": $[ 1<<b ]", ": \\<<b", ": \\\\\\<<b", ": x\\<<b"])
+def test_issue_523_an_arithmetic_or_escaped_heredoc_opener_is_stray_only_in_the_extended_reading(line):
+    # The readings before #523 are unchanged; STRAY_EXTENDED reads it as text.
+    assert not guard.stray_heredoc_opener(line)
+    token = guard.STRAY_EXTENDED.set(True)
+    try:
+        assert guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_EXTENDED.reset(token)
+
+
+@pytest.mark.parametrize("line", ["cat \\\\<<EOF", "cat <<\\EOF", ": $[ 1 ]; cat <<EOF", "(( n++ )); cat <<EOF"])
+def test_issue_523_a_real_heredoc_opener_is_not_stray_in_the_extended_reading(line):
+    token = guard.STRAY_EXTENDED.set(True)
+    try:
+        assert not guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_EXTENDED.reset(token)
+
+
+# --- #523 F5: a run-time command word with a backtick or `${` left open ----------
+
+
+@pytest.mark.parametrize("lines", [
+    ["e=eval", "$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY `", "`"],
+    ["e=eval", "$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY ${x:-", "}"],
+    ["e=eval", "${e} exec 1\\>\\> \\$GITHUB_STEP_SUMMARY `", "`"],
+    ["$(echo eval) exec 1\\>\\> \\$GITHUB_STEP_SUMMARY `", "`"],
+])
+def test_issue_523_a_run_time_command_word_naming_the_summary_with_a_context_left_open_is_refused(lines):
+    assert guard.OUTPUT_NAME in audit_lines([HELPER, *lines, MASKED_LOG_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "a', 'b" >> "$GITHUB_STEP_SUMMARY"'],
+    ['echo "a', '## b" >> "$GITHUB_STEP_SUMMARY"'],
+    ["cat <<EOF >> \"$GITHUB_STEP_SUMMARY\"", "## a", "EOF"],
+])
+def test_issue_523_the_rest_of_a_quote_naming_the_summary_still_reads_as_before(lines):
+    assert audit_lines(lines) == []
