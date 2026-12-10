@@ -5856,33 +5856,186 @@ def test_issue_523_many_summary_lines_are_read_in_linear_time(lines, n):
 
 @pytest.mark.parametrize(("text", "n"), [
     (lambda n: 'echo "' + "<<a " * n + '"', 4000),
-    (lambda n: "echo " + " ".join(['"<<EOF"'] * n), 2000),
+    (lambda n: "echo " + " ".join(['"<<EOF"'] * n), 4000),
 ])
 def test_issue_523_many_quoted_heredoc_operators_on_one_line_are_read_in_linear_time(text, n):
     # Each `<<` read the line from its start for the contexts open before
-    # it: quadratic, 27 s and 16 s for these lines; 0.7 s and 0.8 s since
-    # the contexts are carried from one `<<` to the next. Refused as before:
+    # it: quadratic, 27 s and over a minute for these lines on an idle
+    # machine (more under load); 1 to 2 s since the contexts are carried
+    # from one `<<` to the next, up to 4 s under load. Refused as before:
     # the guard reads more than one `<<` on the line.
     import time
     start = time.monotonic()
     assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 15
 
 
 @pytest.mark.parametrize(("text", "n"), [
-    (lambda n: ': `echo "' + "<<a " * n + '"`', 2000),
-    (lambda n: ": `cat " + "<<a " * n + "`", 2000),
-    (lambda n: "a[" + "1<<b" * n + "1]=x", 2000),
-    (lambda n: ": $[ " + "1<<b" * n + "1 ]", 2000),
+    (lambda n: ': `echo "' + "<<a " * n + '"`', 4000),
+    (lambda n: ": `cat " + "<<a " * n + "`", 4000),
+    (lambda n: "a[" + "1<<b" * n + "1]=x", 4000),
+    (lambda n: ": $[ " + "1<<b" * n + "1 ]", 4000),
 ])
 def test_issue_523_many_heredoc_operators_in_a_backtick_subscript_or_arithmetic_are_read_in_linear_time(text, n):
     # Each `<<` walked the line from its start again (`nested_walk`,
     # `arithmetic_walk`), and in a backtick the rest of the line after it:
-    # quadratic, 11 s, 30 s, 13 s and 25 s for these lines; 0.4 to 0.6 s
-    # since the walks resume from a checkpoint (`walk_prefix`) and a
-    # backtick's close is found without a walk (`backtick_closes`). Refused
-    # as before: the guard reads more than one `<<` on the line.
+    # quadratic, 11 s, 30 s, 13 s and 25 s for these lines at 2000 on an
+    # idle machine, four times that at 4000; about 1 to 2 s at 4000 since
+    # the walks resume from a checkpoint (`walk_prefix`) and a backtick's
+    # close is found without a walk (`backtick_closes`). Refused as before:
+    # the guard reads more than one `<<` on the line.
     import time
     start = time.monotonic()
     assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 15
+
+
+# --- #523 review: positions the walk didn't know, a backtick over lines -----------
+
+
+@pytest.mark.parametrize("opened", [
+    ["a[1+", "1]=x b[1<<true]=y > /dev/null"],
+    ["a=(1", "2) b[1<<true]=y > /dev/null"],
+    ["x=$((1 +", "1)) a[1<<true]=y > /dev/null"],
+    ["x=$[1 +", "1] a[1<<true]=y > /dev/null"],
+    ["case x in x|y) a[1+", "1<<true]=x;; esac > /dev/null"],
+])
+def test_issue_523_a_subscript_after_a_context_a_line_before_left_open_is_refused(opened):
+    # The word a carried context ends may have been an assignment (`a[1+`,
+    # then `1]=x`): bash reads `b[1<<true]` as a subscript and `echo` as a
+    # statement. The walk can't tell, so it fails closed: refused as
+    # `<open quote>`, or, where the line read on its own has the subscript
+    # (`1)) a[1<<true]=y`), its `echo` read as the statement it is.
+    assert {guard.OPEN_QUOTE_NAME, "VALUE"} & set(audit_lines([*opened, *HIDDEN_PRINT]))
+
+
+@pytest.mark.parametrize("lines", [
+    ["a[1+", "1]=x; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=$((1 +", "1)); cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a=(1", "2)", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=$(echo", "1)", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a[1+", "1]=x b=1 cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    # A shift in a subscript the line reads on its own, in a subshell or
+    # backtick over lines: no heredoc, as the line's own reading has it.
+    ["(", "a[1<<2]=3", ")"],
+    ["x=`", "a[1<<2]=3", "`"],
+])
+def test_issue_523_a_heredoc_after_a_context_a_line_before_left_open_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("first", [
+    "case x in x) a[1<<true]=x;; esac > /dev/null",
+    "case x in (x) a[1<<true]=x;; esac > /dev/null",
+    "case x in y) :;; x) a[1<<true]=x;; esac > /dev/null",
+    "time -p -- a[1<<true]=x > /dev/null",
+    "time -- a[1<<true]=x > /dev/null",
+    "{fd}>/dev/null a[1<<true]=x",
+])
+def test_issue_523_the_lines_after_a_subscript_in_a_case_arm_after_time_or_a_named_descriptor_are_read(first):
+    # A case pattern's `)` starts a command, `--` ends `time`'s options and
+    # `{fd}` is the redirect's descriptor: `a[1<<true]` is a subscript to
+    # bash, which prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_subscript_in_a_case_arm_opened_after_a_heredoc_opener_is_refused():
+    lines = ["cat <<'EOF' >/dev/null; case x in x) a[1+", '0]=x; echo "x $VALUE";; esac', "EOF"]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["case x in x) cat <<EOF >/dev/null", "x $VALUE", "EOF", ";; esac"],
+    ["case x in x) echo a[1<<true] > /dev/null", "x $VALUE", "true", ";; esac"],
+    ["echo -- a[1<<true] > /dev/null", "x $VALUE", "true"],
+    ["{fd}>/dev/null cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["time -p -- cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["( : ) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['echo "$(:)" a[1<<true] > /dev/null', "x $VALUE", "true"],
+])
+def test_issue_523_a_heredoc_in_a_case_arm_after_time_or_a_descriptor_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize(("text", "stack", "subscripts"), [
+    ("case x in x) a[1", (), ("s[",)),
+    ("case x in (x) a[1", (), ("s[",)),
+    ("case x in x|y) a[1", (), ("s[",)),
+    ("time -p -- a[1", (), ("s[",)),
+    ("time -- a[1", (), ("s[",)),
+    ("{fd}>f a[1", (), ("s[",)),
+    ("{fd}>&- a[1", (), ("s[",)),
+    ("2>&- a[1", (), ("s[",)),
+    ("cat <&- a[1", (), ()),
+    ("x=$(:) a[1", (), ("s[",)),
+    ("echo -- a[1", (), ()),
+    ("echo $(:) a[1", (), ()),
+    ("echo {fd}>f a[1", (), ()),
+    ("1]=x b[1", ("s[",), ("s[",)),
+    ("2) b[1", ("=(",), ("s[",)),
+    ("1)) b[1", ("((",), ("s[",)),
+    ("1] b[1", ("$[",), ("s[",)),
+    ("1]=x; echo b[1", ("s[",), ()),
+])
+def test_issue_523_nested_walk_reads_a_case_arm_time_a_descriptor_and_a_carried_word(text, stack, subscripts):
+    # A word started before the text (a carried context closed in it) may
+    # have been an assignment: the next word may be a command's first.
+    assert tuple(c for c in guard.nested_walk(text, stack)[0] if c in ("s[", "=(")) == subscripts
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`(( 1 +", "1<<true )) || :", 'echo "x $VALUE" >&2', "true", "`"],
+    ["x=`: $[ 1 +", "1<<true ]", 'echo "x $VALUE" >&2', "true", "`"],
+    ["x=`: $(( 1 +", "1<<true ))", 'echo "x $VALUE" >&2', "true", "`"],
+    [': "$((true); (( 1 +', "1<<true )) || :", 'echo "x $VALUE" >&2', "true", ')"'],
+])
+def test_issue_523_a_shift_in_an_arithmetic_left_open_in_a_backtick_is_refused(lines):
+    # bash reads a backtick's text as code: the `((` goes on over the line
+    # end and `1<<true` is a shift; so too after a `$((` that is a `$(` and
+    # a subshell's `(`.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`(( 1 +", "1 ))`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`echo '(( 1 +'`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['x="$( (true); echo a)"', "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`(( 1 +", "1 ))", "cat <<EOF", "a", "EOF", "`"],
+])
+def test_issue_523_a_heredoc_after_an_arithmetic_closed_in_a_backtick_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_arithmetic_reads_an_arithmetic_in_a_backtick():
+    units = guard.logical_lines(["x=`(( 1 +", "1<<true ))", "true", "`"])
+    assert guard.heredoc_in_carried_arithmetic(units) == [1]
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`cat <<true", "`", *HIDDEN_PRINT],
+    ["x=`cat <<'EOF'", "`", 'echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"'],
+    ["x=`cat <<EOF", "a", "b`", *HIDDEN_PRINT, "EOF"],
+    ["x=`cat <<-true", "\\\\`", *HIDDEN_PRINT],
+    ["x=`cat > /dev/null <<'EOF'", "a `b` c", 'echo "x $VALUE"', "EOF", "`"],
+])
+def test_issue_523_a_heredoc_in_a_backtick_closed_before_its_delimiter_is_refused(lines):
+    # bash finds the backtick's close first and ends the heredoc there,
+    # delimited by end-of-file: the lines after the close are statements.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`cat <<'EOF'", "a \\` b", "EOF", "`"],
+    ["x=$(cat <<'EOF'", "a `b`", "EOF", ")"],
+    ["x=`cat <<EOF`", "echo ok"],
+    ["cat <<'EOF' > /dev/null", "a `b` c", "EOF", "x=`echo a`"],
+])
+def test_issue_523_a_heredoc_beside_a_backtick_it_does_not_end_in_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_ended_by_backtick_names_the_opener():
+    units = guard.logical_lines(["x=`cat <<true", "`", *HIDDEN_PRINT])
+    assert guard.heredoc_ended_by_backtick(units) == [0]
+    units = guard.logical_lines(["x=`cat <<EOF", "a", "EOF", "`"])
+    assert guard.heredoc_ended_by_backtick(units) == []
