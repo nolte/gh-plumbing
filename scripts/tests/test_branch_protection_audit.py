@@ -12,6 +12,7 @@ the network or needs a token.
 
 from __future__ import annotations
 
+import base64
 import email.message
 import importlib.util
 import io
@@ -588,11 +589,16 @@ def test_a_plain_403_is_still_unreadable(monkeypatch, body):
 FILLER = [{"type": "deletion", "parameters": {}}] * 100
 
 
+def page_cap():
+    return getattr(audit, "MAX_PAGES", 100)
+
+
 @pytest.fixture
 def paged(monkeypatch):
     """Stub the rules endpoint page by page; `pages` maps a page number to its answer."""
 
-    def configure(pages, protection=None):
+    def configure(pages, protection=None, beyond=()):
+        """Pages missing from `pages` answer `beyond` -- endless full pages if FILLER."""
         seen = []
 
         def fake_api(path, token):
@@ -602,8 +608,11 @@ def paged(monkeypatch):
             match = re.search(r"[?&]per_page=(\d+)&page=(\d+)$", path)
             page = int(match.group(2)) if match else 1
             assert not match or int(match.group(1)) == 100
+            # Bounds the stub itself: a loop without a cap fails here instead
+            # of hanging the suite.
+            assert page <= page_cap() + 1, f"read page {page}, past the page cap"
             seen.append(page)
-            payload = pages.get(page, [])
+            payload = pages.get(page, beyond if beyond is None else list(beyond))
             if payload is audit.Forbidden:
                 raise audit.Forbidden(path)
             return payload
@@ -674,3 +683,380 @@ def test_a_rules_body_that_is_not_a_list_fails_the_run(paged, body):
 
     with pytest.raises(SystemExit, match=r"^::error::a ruleset read returned something other than a list\. "):
         audit.audit_repo(REPO, BRANCH, {}, "t")
+
+
+# --- a settings file that doesn't parse (#537) ----------------------------------
+
+# PyYAML quotes the offending line in its message, so the marker sits on it: a
+# report, message or exception that carries file text carries the marker.
+MARKER = "MARKER-537-q7v"
+MALFORMED = (
+    "_extends: gh-plumbing:.github/commons-settings.yml\n"
+    "branches:\n"
+    f"  - name: develop {MARKER}: [unclosed\n"
+)
+HEALTHY = (
+    "_extends: gh-plumbing:.github/commons-settings.yml\n"
+    "branches:\n"
+    "  - name: develop\n"
+    "    protection:\n"
+    "      required_status_checks:\n"
+    "        contexts: [static / Static CI Tests, docs / MkDocs Build, actionlint / Workflow Lint]\n"
+)
+
+
+def test_the_marker_is_what_pyyaml_would_leak():
+    """The premise of the tests below: unhandled, the error text carries the file."""
+    import yaml
+
+    with pytest.raises(yaml.YAMLError) as caught:
+        yaml.safe_load(MALFORMED)
+    assert MARKER in str(caught.value)
+
+
+@pytest.fixture
+def served(monkeypatch, capsys, tmp_path):
+    """Run main() with real read_yaml_file(); `files` maps a repository to its settings.yml text.
+
+    The commons file is `commons`. Every repository's classic protection
+    enforces READ_ALL and no ruleset applies. Returns (exit, stdout, stderr, summary).
+    """
+
+    def run(files, *args, commons="branches: []\n"):
+        def fake_api(path, token):
+            if path.startswith("users/"):
+                return []
+            if "/contents/" in path:
+                repo = "/".join(path.split("/")[1:3])
+                text = commons if repo == audit.COMMONS_REPO else files[repo]
+                return {"content": base64.b64encode(text.encode()).decode()}
+            if "/rules/branches/" in path:
+                return []
+            return classic_payload(*READ_ALL)
+
+        summary = tmp_path / "summary.md"
+        monkeypatch.setattr(audit, "api", fake_api)
+        monkeypatch.setenv("GH_TOKEN", "t")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        monkeypatch.setattr("sys.argv", ["audit", *args, *files])
+        status = audit.main()
+        out, err = capsys.readouterr()
+        return status, out, err, summary.read_text(encoding="utf-8") if summary.exists() else ""
+
+    return run
+
+
+def test_an_unparsable_settings_file_is_reported_and_the_audit_goes_on(served):
+    status, out, err, summary = served({"nolte/a": MALFORMED, "nolte/b": HEALTHY})
+
+    assert status == 1
+    for report in (out, summary):
+        assert "unparsable |" in report
+        assert "| ok |" in report
+    assert "| `nolte/a` | `develop` | 0 | 0 | unparsable |" in out
+    assert "| `nolte/b` | `develop` | 3 | 3 | ok |" in out
+    assert len(commands(err, "error")) == 1
+
+
+def test_unparsable_is_a_failing_status():
+    """Counted, sorted and announced with drift and unprotected; the wording says which."""
+    results = [
+        {"repo": "nolte/a", "branch": BRANCH, "status": "ok", "notes": []},
+        {"repo": "nolte/b", "branch": BRANCH, "status": "unreadable", "notes": []},
+        {"repo": "nolte/c", "branch": BRANCH, "status": "drift", "notes": []},
+        {"repo": "nolte/z", "branch": BRANCH, "status": "unparsable", "notes": []},
+    ]
+
+    status, messages = audit.verdict(results)
+
+    assert status == 1
+    assert [m for m in messages if m.startswith("::error::")] == [
+        "::error::2 repositories do not enforce their declared branch protection, "
+        "or have a .github/settings.yml that does not parse"
+    ]
+    plain = audit.render(results, markdown=False)
+    assert ("**2 of 4** surveyed repositories do not enforce what they declare, "
+            "or have a .github/settings.yml that does not parse.") in plain
+    rows = [line.split("`")[1] for line in plain.splitlines() if line.startswith("| `nolte/")]
+    assert rows == ["nolte/c", "nolte/z", "nolte/b", "nolte/a"]
+
+
+def test_exit_zero_reports_an_unparsable_file_without_failing(served):
+    """--exit-zero keeps its meaning for every failing status."""
+    status, out, err, _ = served({"nolte/a": MALFORMED, "nolte/b": HEALTHY}, "--exit-zero")
+
+    assert status == 0
+    assert commands(err, "error") == []
+    assert "| unparsable |" in out
+
+
+def test_no_text_of_the_unparsable_file_is_reported(served):
+    status, out, err, summary = served({"nolte/a": MALFORMED, "nolte/b": HEALTHY})
+    results = [
+        audit.audit_repo("nolte/a", BRANCH, {}, "t"),
+        audit.audit_repo("nolte/b", BRANCH, {}, "t"),
+    ]
+
+    for text in (out, err, summary, audit.render(results, markdown=True),
+                 audit.render(results, markdown=False), *audit.verdict(results)[1]):
+        assert MARKER not in text
+    assert results[0]["notes"] == [
+        "this repository's .github/settings.yml does not parse as YAML, so what it declares is unknown"
+    ]
+
+
+def test_the_parse_error_carries_no_file_text(monkeypatch):
+    monkeypatch.setattr(audit, "api", lambda path, token: {
+        "content": base64.b64encode(MALFORMED.encode()).decode()})
+
+    with pytest.raises(audit.Unparsable) as caught:
+        audit.read_yaml_file(REPO, ".github/settings.yml", "t")
+
+    assert caught.value.args == ()
+    assert str(caught.value) == "" and MARKER not in repr(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+COMMONS_UNPARSABLE = (
+    "::error::the commons settings file does not parse as YAML. An audit that "
+    "cannot read what repositories extend must fail loudly, not audit them "
+    "against nothing."
+)
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+def test_an_unparsable_commons_file_ends_the_run(served, args):
+    """Operator decision (#537): it stops the run, and --exit-zero doesn't silence it."""
+    with pytest.raises(SystemExit) as caught:
+        served({"nolte/b": HEALTHY}, *args, commons=MALFORMED)
+
+    assert caught.value.code == COMMONS_UNPARSABLE
+    assert MARKER not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+# --- a list read ends within the page cap (#536) --------------------------------
+
+PAGE_CAP = (
+    "::error::a list read did not end within the page cap. An audit that cannot "
+    "read a list to its end must fail loudly, not treat what it read as the "
+    "whole list."
+)
+RULES_PATH = f"repos/{REPO}/rules/branches/{BRANCH}"
+
+
+@pytest.fixture
+def small_cap(monkeypatch):
+    """A cap of 3 pages keeps the cap tests fast; one test uses the real value."""
+    monkeypatch.setattr(audit, "MAX_PAGES", 3, raising=False)
+    return 3
+
+
+def test_the_page_cap_is_100_pages():
+    """10,000 items, well above any list in the portfolio."""
+    assert audit.MAX_PAGES == 100
+
+
+def test_endless_full_pages_stop_at_the_real_cap(paged):
+    seen = paged({}, beyond=FILLER)
+
+    with pytest.raises(SystemExit) as caught:
+        audit.api_list(RULES_PATH, "t")
+
+    assert caught.value.code == PAGE_CAP
+    assert seen == list(range(1, 101))
+
+
+@pytest.mark.parametrize("after", [FILLER, [], None], ids=["full", "empty", "404"])
+def test_a_list_still_full_at_the_cap_ends_the_run(paged, small_cap, after):
+    """Whatever page cap + 1 would say, it isn't read and nothing is returned."""
+    seen = paged({page: FILLER for page in range(1, small_cap + 1)}, beyond=after)
+
+    with pytest.raises(SystemExit) as caught:
+        audit.api_list(RULES_PATH, "t")
+
+    assert caught.value.code == PAGE_CAP
+    assert seen == [1, 2, 3], "exactly MAX_PAGES reads, none past the cap"
+
+
+def test_the_cap_ends_the_run_through_the_audit(paged, small_cap):
+    """audit_repo doesn't turn the stop into a status: no report from a partial list."""
+    paged({}, protection=classic_payload(*READ_ALL), beyond=FILLER)
+
+    with pytest.raises(SystemExit) as caught:
+        audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert caught.value.code == PAGE_CAP
+
+
+@pytest.mark.parametrize(
+    "last", [ruleset_payload(*READ_ALL), [], None], ids=["short", "empty", "404"]
+)
+def test_a_list_that_ends_on_the_last_allowed_page_is_complete(paged, small_cap, last):
+    """MAX_PAGES - 1 full pages and an end on page MAX_PAGES is a whole list."""
+    seen = paged({1: FILLER, 2: FILLER, 3: last}, beyond=FILLER)
+
+    items = audit.api_list(RULES_PATH, "t")
+
+    assert seen == [1, 2, 3]
+    assert items == FILLER + FILLER + (last or [])
+
+
+def test_the_message_names_no_path(paged, small_cap):
+    paged({}, beyond=FILLER)
+
+    with pytest.raises(SystemExit) as caught:
+        audit.api_list("repos/nolte/MARKER-536-repo/rules/branches/MARKER-536-branch", "t")
+
+    assert "MARKER-536" not in str(caught.value.code)
+    assert caught.value.code == PAGE_CAP
+
+
+def owner_page(page, full=True):
+    """A repository listing page: one audited repository, then forks and archived ones."""
+    repos = [{"full_name": f"nolte/r{page}", "archived": False, "fork": False}]
+    filler = 99 if full else 9
+    repos += [
+        {"full_name": f"nolte/x{page}-{i}", "archived": i % 2 == 0, "fork": i % 2 == 1}
+        for i in range(filler)
+    ]
+    return repos
+
+
+@pytest.fixture
+def listed(monkeypatch, capsys, tmp_path):
+    """Run main() without named repositories; `pages` maps a listing page to its answer.
+
+    Pages missing from `pages` answer `beyond`. Every listed repository is OK.
+    Returns (seen listing pages, audited repositories, run) where run() returns
+    (exit, stdout, stderr, summary).
+    """
+    seen, audited = [], []
+
+    def run(pages, *args, beyond=()):
+        def fake_api(path, token):
+            if path.startswith("users/"):
+                match = re.search(r"^users/nolte/repos\?per_page=100&page=(\d+)$", path)
+                assert match, path
+                page = int(match.group(1))
+                assert page <= page_cap() + 1, f"read page {page}, past the page cap"
+                seen.append(page)
+                return pages.get(page, beyond if beyond is None else list(beyond))
+            audited.append("/".join(path.split("/")[1:3]))
+            return [] if "/rules/branches/" in path else classic_payload(*READ_ALL)
+
+        summary = tmp_path / "summary.md"
+        monkeypatch.setattr(audit, "api", fake_api)
+        monkeypatch.setattr(
+            audit, "read_yaml_file",
+            lambda repo, path, token: {} if repo == audit.COMMONS_REPO else DECLARES_THREE,
+        )
+        monkeypatch.setenv("GH_TOKEN", "t")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+        monkeypatch.setattr("sys.argv", ["audit", *args])
+        try:
+            status = audit.main()
+        finally:
+            out, err = capsys.readouterr()
+            run.out, run.err = out, err
+            run.summary = summary.read_text(encoding="utf-8") if summary.exists() else ""
+        return status, out, err, run.summary
+
+    return seen, audited, run
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+def test_an_endless_repository_listing_ends_the_run(listed, small_cap, args):
+    """No report from a truncated listing, and --exit-zero doesn't silence the stop."""
+    seen, audited, run = listed
+    with pytest.raises(SystemExit) as caught:
+        run({}, *args, beyond=owner_page(0))
+
+    assert caught.value.code == PAGE_CAP
+    assert seen == [1, 2, 3], "exactly MAX_PAGES reads, none past the cap"
+    assert audited == [], "no repository of the partial listing is audited"
+    assert run.out == "" and run.summary == ""
+
+
+def test_a_listing_that_ends_on_the_last_allowed_page_is_complete(listed, small_cap):
+    """The listing ends on an empty page: MAX_PAGES - 1 pages of repositories and that."""
+    seen, audited, run = listed
+    status, out, _, _ = run({1: owner_page(1), 2: owner_page(2, full=False), 3: []}, beyond=owner_page(0))
+
+    assert status == 0
+    assert seen == [1, 2, 3]
+    assert sorted(set(audited)) == ["nolte/r1", "nolte/r2"], "forks and archived stay out"
+    assert "**0 of 2** surveyed repositories" in out
+
+
+def test_a_listing_with_repositories_on_the_last_allowed_page_ends_the_run(listed, small_cap):
+    """Its end is only seen on an empty page, which would be page MAX_PAGES + 1."""
+    seen, audited, run = listed
+    with pytest.raises(SystemExit) as caught:
+        run({1: owner_page(1), 2: owner_page(2), 3: owner_page(3, full=False), 4: []})
+
+    assert caught.value.code == PAGE_CAP
+    assert seen == [1, 2, 3]
+    assert audited == []
+
+
+def test_named_repositories_read_no_listing(listed, small_cap):
+    seen, audited, run = listed
+    status, _, _, _ = run({}, "nolte/a", beyond=owner_page(0))
+
+    assert status == 0
+    assert seen == []
+    assert set(audited) == {"nolte/a"}
+
+
+# safe_load() raises more than YAMLError: its constructors raise ValueError,
+# KeyError and RecursionError, and some quote the file (the !!bool and !!float
+# ones lower-cased, hence the case-insensitive search).
+CONSTRUCTOR_FAULTS = {
+    "scanner-error": MALFORMED,
+    "invalid-date": f"since: 2026-13-45  # {MARKER}\n",
+    "hex-without-digits": f"x: 0x_  # {MARKER}\n",
+    "int-tag": f'x: !!int "{MARKER}"\n',
+    "bool-tag": f'x: !!bool "{MARKER}"\n',
+    "float-tag": f'x: !!float "{MARKER}"\n',
+    "sexagesimal-int-tag": f'x: !!int "1:{MARKER}"\n',
+    "deep-nesting": f"{MARKER}: " + "[" * 3000,
+}
+
+
+def leaks(text) -> bool:
+    return MARKER.lower() in str(text).lower()
+
+
+@pytest.mark.parametrize("text", CONSTRUCTOR_FAULTS.values(), ids=CONSTRUCTOR_FAULTS.keys())
+def test_every_parse_failure_is_unparsable_and_carries_nothing(monkeypatch, text):
+    monkeypatch.setattr(audit, "api", lambda path, token: {
+        "content": base64.b64encode(text.encode()).decode()})
+
+    with pytest.raises(audit.Unparsable) as caught:
+        audit.read_yaml_file(REPO, ".github/settings.yml", "t")
+
+    assert caught.value.args == ()
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+@pytest.mark.parametrize("text", CONSTRUCTOR_FAULTS.values(), ids=CONSTRUCTOR_FAULTS.keys())
+def test_every_parse_failure_is_reported_and_the_audit_goes_on(served, text):
+    """The deep-nesting case also shows the run is sane after a RecursionError."""
+    status, out, err, summary = served({"nolte/a": text, "nolte/b": HEALTHY})
+
+    assert status == 1
+    assert "| `nolte/a` | `develop` | 0 | 0 | unparsable |" in out
+    assert "| `nolte/b` | `develop` | 3 | 3 | ok |" in out
+    assert len(commands(err, "error")) == 1
+    for report in (out, err, summary):
+        assert not leaks(report)
+
+
+@pytest.mark.parametrize("name", ["int-tag", "deep-nesting"])
+def test_a_commons_file_that_fails_to_construct_ends_the_run(served, name):
+    with pytest.raises(SystemExit) as caught:
+        served({"nolte/b": HEALTHY}, commons=CONSTRUCTOR_FAULTS[name])
+
+    assert caught.value.code == COMMONS_UNPARSABLE
+    assert not leaks(caught.value)

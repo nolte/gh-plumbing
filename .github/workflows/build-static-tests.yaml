@@ -116,7 +116,9 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts
-      install-command: pip install pytest==9.1.1 pytest-cov==7.1.0
+      # PyYAML comes from the audit's own hash-pinned requirements: the tests
+      # of an unparsable settings file run the real parser (#537).
+      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.1.1 pytest-cov==7.1.0
       coverage-source: branch_protection_audit
       # Named explicitly rather than `tests`, which would run every suite in
       # the directory and report their lines against this job's coverage
