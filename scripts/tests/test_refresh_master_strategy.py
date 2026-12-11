@@ -79,6 +79,10 @@ PR_RULE = '[{"type":"pull_request","parameters":{"required_approving_review_coun
 # have landed, so the target's state is not claimed.
 RERUN = ("It may have reached the target anyway; a re-run is safe, since it leaves a target that already has "
          "the release where it is. ")
+# What holds for unreadable classic protection (#535): no token this workflow
+# is given can read it, the portfolio App's included.
+NEITHER = ("Neither `GITHUB_TOKEN` nor the portfolio App token can read classic branch protection (the App holds no "
+           "`administration` permission on purpose)")
 
 # What GitHub answers a push that a ruleset or branch protection forbids,
 # shaped like GH013/GH006, with a line that would open a workflow command if
@@ -339,7 +343,8 @@ def test_a_rejected_unverified_merge_names_the_unreadable_protection(job, repos)
                            "could not be read with this token, so a linear-history requirement or required pull "
                            "request reviews it holds may be the cause. "
                            'Response: {"sha":')
-    assert "`app-id` and `app-private-key`" in line and "(issue #524)." in line
+    assert NEITHER in line and "app-id" not in line
+    assert line.endswith("bring the target back onto the release history so it can be fast-forwarded (issue #524).")
 
 
 def test_diverged_target_with_unreadable_protection_and_a_linear_rule_is_refused(job, repos):
@@ -354,7 +359,7 @@ def test_diverged_target_with_unreadable_protection_and_a_linear_rule_is_refused
     assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the target has diverged from the release "
                            "commit, so it cannot be fast-forwarded, and merge commits are forbidden, and the "
                            "target's branch protection could not be read with this token")
-    assert "`app-id`" in line and "fast-forwarded (issue #524)." in line
+    assert NEITHER in line and "app-id" not in line and "fast-forwarded (issue #524)." in line
     assert "### Presentation branch NOT refreshed" in r["summary"]
 
 
@@ -366,7 +371,8 @@ def test_diverged_target_with_nothing_readable_is_refused_naming_both(job, repos
     assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
     [line] = commands(r["refuse"])
     assert "neither the target's branch protection nor its ruleset rules could be read" in line
-    assert "`app-id`" in line and "`contents: read`" in line
+    assert NEITHER in line and "app-id" not in line
+    assert "`contents: read` for the rulesets endpoint and re-run" in line and "fast-forwarded (issue #524)." in line
 
 
 @pytest.mark.parametrize("protection", ['{"url":"x"}', '{"required_linear_history":"x","allow_force_pushes":[]}'])
@@ -563,7 +569,9 @@ def test_a_rejected_fast_forward_without_a_known_requirement_names_the_unread_pr
                            f"{RERUN}The strategy step read no pull-request requirement, but the target's "
                            "branch protection could not be read with this token, so a requirement it holds may be "
                            "the cause")
-    assert "`app-id`" in line
+    assert NEITHER in line and "app-id" not in line
+    assert "check the target's branch protection against this token's actor" in line
+    assert "next run names" not in line, "nothing lets the next run read it (#535)"
     # git's response, every line kept on one masked line, git's padding trimmed.
     assert ("Response: remote: error: GH013: Repository rule violations found for refs/heads/master. | remote: - "
             "Changes must be made through a pull request. #?[warning]injected | To ") in line
@@ -887,3 +895,45 @@ def test_an_ancestry_still_unanswerable_fails_without_writing(job, repos):
     [line] = commands(r["refresh"])
     assert line.startswith(f"::error::Could not tell whether 'master' at {side} is an ancestor of {repos['release']}, "
                            "even after fetching it again")
+
+
+# --- unreadable classic protection: no token here can read it (#535) --------
+
+
+def test_a_rejected_fast_forward_with_nothing_read_names_no_token_that_could_read_it(job, repos):
+    repos["reject_pushes"]()
+    r = job({"STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["unread"] == "both" and "pull_request" not in r["outputs"]
+    assert r["refresh_outputs"]["rejected"] == "fast-forward"
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert NEITHER in line and "app-id" not in line
+    assert "`contents: read` for the rulesets endpoint and re-run the job" in line
+    assert "check the target's branch protection against this token's actor" in line and "(issue #525)." in line
+
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+ADR_001 = ("docs/en/decisions/adr-001-presentation-branch-reset.md",
+           "docs/de/decisions/adr-001-presentation-branch-reset.md")
+# The claims #535 removed: that the portfolio App token reads classic branch
+# protection (it holds no `administration` permission, docs/*/portfolio-app/
+# setup.md), and the ruleset remedy, which this workflow can't honour: a
+# branch protected only by a ruleset still reports `protected: true`, so its
+# classic protection stays unread. Matched across line wraps and the workflow's
+# escaped backticks; the correct statements that GITHUB_TOKEN lacks
+# `administration: read` do not match.
+OLD_CLAIMS = (
+    re.compile(r"app token[^.]{0,80}?(?:can read the branch protection|reads the protection)", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` and \\?`app-private-key\\?` so", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` und \\?`app-private-key\\?` übergeben, damit", re.IGNORECASE),
+    re.compile(r"token der portfolio-app[^.]{0,40}?protection liest", re.IGNORECASE),
+    re.compile(r"\bmov(?:e|ing)\b[^.]{0,80}?\binto a ruleset", re.IGNORECASE),
+    re.compile(r"in ein ruleset (?:verschieben|verlegen|überführen|umziehen)", re.IGNORECASE),
+)
+
+
+@pytest.mark.parametrize("relpath", [f".github/workflows/{WORKFLOW}", *ADR_001])
+def test_no_text_claims_the_app_token_reads_classic_protection(relpath):
+    text = " ".join((REPO / relpath).read_text(encoding="utf-8").split())
+    found = [m.group(0) for claim in OLD_CLAIMS for m in claim.finditer(text)]
+    assert found == []
