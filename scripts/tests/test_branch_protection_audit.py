@@ -309,7 +309,8 @@ def test_a_note_without_a_markdown_form_is_encoded_whole():
 READ_ALL = ("static / Static CI Tests", "docs / MkDocs Build", "actionlint / Workflow Lint")
 
 # Per-repository answers: (settings, rules, protection). Forbidden in any slot
-# is a refused read; None for protection is "no classic protection".
+# is a refused read; None for protection is "no classic protection";
+# Unparsable for settings is a file that doesn't parse.
 OK = (DECLARES_THREE, [], classic_payload(*READ_ALL))
 DRIFT = (DECLARES_THREE, [], classic_payload("static / Static CI Tests"))
 UNPROTECTED = (DECLARES_THREE, [], None)
@@ -332,6 +333,8 @@ def portfolio(monkeypatch, capsys, tmp_path):
             settings = repos[repo][0]
             if settings is audit.Forbidden:
                 raise audit.Forbidden(path)
+            if settings is audit.Unparsable:
+                raise audit.Unparsable()
             return settings
 
         def fake_api(path, token):
@@ -410,7 +413,7 @@ def test_nothing_readable_fails_closed(portfolio):
     assert status == 1
     errors = commands(err, "error")
     assert len(errors) == 1
-    assert "could not read .github/settings.yml in any of the 2 surveyed repositories" in errors[0]
+    assert errors == [floor(2)]
 
 
 def test_nothing_readable_fails_even_with_exit_zero(portfolio):
@@ -441,7 +444,7 @@ def test_empty_survey_passes_as_before(portfolio):
 
 def test_a_rejected_token_still_fails(monkeypatch):
     """Criterion 3: a 401 keeps ending the run as it did."""
-    def reject(req):
+    def reject(req, timeout=None):
         raise audit.urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
 
     monkeypatch.setattr(audit.urllib.request, "urlopen", reject)
@@ -540,7 +543,7 @@ def refuse(code, body=None, **headers):
     for name, value in headers.items():
         message[name.replace("_", "-")] = value
 
-    def answer(req):
+    def answer(req, timeout=None):
         fp = None if body is None else io.BytesIO(body)
         raise audit.urllib.error.HTTPError(req.full_url, code, "refused", message, fp)
 
@@ -569,7 +572,7 @@ def test_a_rate_limit_fails_the_run(monkeypatch, code, body, headers):
 @pytest.mark.parametrize("body", [None, NOT_ACCESSIBLE], ids=["no-body", "permission-body"])
 def test_a_plain_403_is_still_unreadable(monkeypatch, body):
     """With rate limit left, a 403 is the permission gap it always was."""
-    def urlopen(req):
+    def urlopen(req, timeout=None):
         if "/rules/branches/" in req.full_url:
             return io.BytesIO(json.dumps(ruleset_payload("docs / MkDocs Build")).encode())
         return refuse(403, body, x_ratelimit_remaining="4999")(req)
@@ -978,22 +981,25 @@ def test_an_endless_repository_listing_ends_the_run(listed, small_cap, args):
     assert run.out == "" and run.summary == ""
 
 
-def test_a_listing_that_ends_on_the_last_allowed_page_is_complete(listed, small_cap):
-    """The listing ends on an empty page: MAX_PAGES - 1 pages of repositories and that."""
+@pytest.mark.parametrize("last", ["short", "empty"])
+def test_a_listing_that_ends_on_the_last_allowed_page_is_complete(listed, small_cap, last):
+    """MAX_PAGES - 1 full pages and an end on page MAX_PAGES -- short or empty -- is a whole listing."""
     seen, audited, run = listed
-    status, out, _, _ = run({1: owner_page(1), 2: owner_page(2, full=False), 3: []}, beyond=owner_page(0))
+    end = owner_page(3, full=False) if last == "short" else []
+    status, out, _, _ = run({1: owner_page(1), 2: owner_page(2), 3: end}, beyond=owner_page(0))
 
     assert status == 0
     assert seen == [1, 2, 3]
-    assert sorted(set(audited)) == ["nolte/r1", "nolte/r2"], "forks and archived stay out"
-    assert "**0 of 2** surveyed repositories" in out
+    expected = ["nolte/r1", "nolte/r2"] + (["nolte/r3"] if last == "short" else [])
+    assert sorted(set(audited)) == expected, "forks and archived stay out"
+    assert f"**0 of {len(expected)}** surveyed repositories" in out
 
 
-def test_a_listing_with_repositories_on_the_last_allowed_page_ends_the_run(listed, small_cap):
-    """Its end is only seen on an empty page, which would be page MAX_PAGES + 1."""
+def test_a_listing_still_full_on_the_last_allowed_page_ends_the_run(listed, small_cap):
+    """Its end would be page MAX_PAGES + 1, which isn't read (#536)."""
     seen, audited, run = listed
     with pytest.raises(SystemExit) as caught:
-        run({1: owner_page(1), 2: owner_page(2), 3: owner_page(3, full=False), 4: []})
+        run({1: owner_page(1), 2: owner_page(2), 3: owner_page(3), 4: []})
 
     assert caught.value.code == PAGE_CAP
     assert seen == [1, 2, 3]
@@ -1257,6 +1263,8 @@ REJECTED = (
 FIXED_ERRORS = [
     PAGE_CAP, COMMONS_UNPARSABLE, COMMONS_SHAPE, COMMONS_FORBIDDEN,
     LISTING_UNREADABLE, RULES_NOT_A_LIST, RATE_LIMIT, REJECTED,
+    # #539, defined below
+    "REQUEST_FAILED", "NOT_JSON", "LISTING_MISSING",
 ]
 
 SETTINGS_PATH = r"^repos/nolte/a/contents/\.github/settings\.yml$"
@@ -1317,6 +1325,17 @@ def wire(routes):
     return urlopen
 
 
+def raise_(exc):
+    raise exc
+
+
+class SlowBody(io.BytesIO):
+    """A response whose body times out while it is read."""
+
+    def read(self, *args):
+        raise TimeoutError(MARKER_538)
+
+
 # id: (routes, expected) -- expected is a fixed message the run ends with, or
 # the status the repository is reported with.
 READ_FAULTS = {
@@ -1327,6 +1346,15 @@ READ_FAULTS = {
     # #536: a list read that doesn't end, or a ruleset answer that isn't a list
     "rules-endless": ({RULES_ROUTE: endless_rules}, PAGE_CAP),
     "listing-endless": ({LISTING_ROUTE: endless_listing}, PAGE_CAP),
+    # #539: a request that doesn't answer, an answer that isn't JSON, no listing
+    "settings-timeout": ({SETTINGS_PATH: lambda req: raise_(TimeoutError(MARKER_538))}, "REQUEST_FAILED"),
+    "rules-timeout-reading-the-body": ({RULES_ROUTE: lambda req: SlowBody()}, "REQUEST_FAILED"),
+    "listing-connection-refused": ({LISTING_ROUTE: lambda req: raise_(
+        audit.urllib.error.URLError(ConnectionRefusedError(MARKER_538)))}, "REQUEST_FAILED"),
+    "protection-reset": ({r"^repos/nolte/a/branches/": lambda req: raise_(ConnectionResetError(MARKER_538))},
+                         "REQUEST_FAILED"),
+    "commons-not-json": ({COMMONS_ROUTE: lambda req: io.BytesIO(f"<html>{MARKER_538}".encode())}, "NOT_JSON"),
+    "listing-404": ({LISTING_ROUTE: http_error(404, MARKER_538.encode())}, "LISTING_MISSING"),
     "rules-not-a-list": ({RULES_ROUTE: {"message": MARKER_538}}, RULES_NOT_A_LIST),
     # #490 and before: a rate limit, a rejected token
     "rate-limit": ({SETTINGS_PATH: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="0")}, RATE_LIMIT),
@@ -1368,13 +1396,200 @@ def test_every_read_fault_ends_in_a_status_or_a_fixed_error(monkeypatch, capsys,
     out, err = capsys.readouterr()
     report = summary.read_text(encoding="utf-8") if summary.exists() else ""
 
-    if expected in FIXED_ERRORS:
+    expected = MESSAGES_539.get(expected, expected)
+    if expected in FIXED_ERRORS or expected in MESSAGES_539.values():
         assert ended is not None, f"ended with {status}, not {expected}"
         assert ended.code == expected
         assert ended.code.startswith("::error::")
     else:
         assert ended is None, ended
         assert f"| `nolte/a` | `develop` | 0 | 0 | {expected} |" in out
-        assert status == (0 if args else 1)
+        # nolte/a is the whole portfolio, and its declaration wasn't read:
+        # the floor fails the run, --exit-zero or not (#539).
+        assert status == 1
     for text in (out, err, report, ended):
         assert not leaks_538(text)
+
+
+# --- a hanging request, a missing listing, an unread portfolio (#539) -----------
+
+REQUEST_FAILED = (
+    "::error::an API request timed out or lost its connection. An audit that "
+    "cannot finish its reads must fail loudly, not hang or report what it "
+    "read as the portfolio."
+)
+NOT_JSON = (
+    "::error::an API response is not JSON. An audit that cannot parse the "
+    "answer must fail loudly, not guess what it said."
+)
+LISTING_MISSING = (
+    "::error::the owner's repository listing was not found (404). An audit "
+    "that cannot list the portfolio must fail loudly, not report an empty "
+    "portfolio as healthy."
+)
+MESSAGES_539 = {"REQUEST_FAILED": REQUEST_FAILED, "NOT_JSON": NOT_JSON, "LISTING_MISSING": LISTING_MISSING}
+
+
+def floor(count):
+    return (
+        f"::error::no .github/settings.yml was read in any of the {count} surveyed "
+        "repositories: the token was refused or the file does not parse. An "
+        "audit that reads nothing must fail loudly, not report the portfolio as "
+        "healthy."
+    )
+
+
+def test_every_request_carries_a_30_second_timeout(monkeypatch):
+    seen = []
+
+    def urlopen(req, timeout=None):
+        seen.append(timeout)
+        return io.BytesIO(b"[]")
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
+    audit.api("repos/nolte/example/rules/branches/develop", "t")
+
+    assert audit.REQUEST_TIMEOUT == 30
+    assert seen == [30]
+
+
+@pytest.mark.parametrize("fault", [
+    lambda: TimeoutError(MARKER_538),
+    lambda: __import__("socket").timeout(MARKER_538),
+    lambda: audit.urllib.error.URLError(MARKER_538),
+    lambda: audit.urllib.error.URLError(TimeoutError(MARKER_538)),
+    lambda: ConnectionResetError(MARKER_538),
+    lambda: __import__("http.client").client.RemoteDisconnected(MARKER_538),
+    lambda: __import__("http.client").client.IncompleteRead(MARKER_538.encode()),
+], ids=["timeout", "socket-timeout", "url-error", "url-error-timeout", "reset", "remote-disconnected",
+        "incomplete-read"])
+@pytest.mark.parametrize("where", ["open", "read"])
+def test_a_request_that_does_not_answer_ends_the_run(monkeypatch, fault, where):
+    """No retry: one failed request ends the run, with nothing of the request in the message."""
+    class Failing(io.BytesIO):
+        def read(self, *args):
+            raise fault()
+
+    def urlopen(req, timeout=None):
+        if where == "open":
+            raise fault()
+        return Failing()
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
+    with pytest.raises(SystemExit) as caught:
+        audit.api(f"repos/nolte/{MARKER_538}/contents/x", "t")
+
+    assert caught.value.code == REQUEST_FAILED
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert not leaks_538(caught.value)
+
+
+@pytest.mark.parametrize("body", [
+    f"<html>{MARKER_538}</html>".encode(),
+    b"\xff\xfe\xfd" + MARKER_538.encode(),
+    b"",
+], ids=["html", "not-utf", "empty"])
+def test_a_response_that_is_not_json_ends_the_run(monkeypatch, body):
+    monkeypatch.setattr(audit.urllib.request, "urlopen", lambda req, timeout=None: io.BytesIO(body))
+    with pytest.raises(SystemExit) as caught:
+        audit.api("repos/nolte/example/contents/x", "t")
+
+    assert caught.value.code == NOT_JSON
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert not leaks_538(caught.value)
+
+
+def test_an_http_error_is_still_read_before_a_connection_failure(monkeypatch):
+    """HTTPError is a URLError: a 404 stays None, not a request that didn't answer."""
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(404))
+    assert audit.api("repos/nolte/example/contents/x", "t") is None
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+@pytest.mark.parametrize("pages", [{1: None}, {1: owner_page(1), 2: None}], ids=["first-page", "later-page"])
+def test_a_missing_listing_ends_the_run(listed, args, pages):
+    """Read as "no repositories", a 404 reported an empty portfolio as healthy."""
+    seen, audited, run = listed
+    with pytest.raises(SystemExit) as caught:
+        run(pages, *args)
+
+    assert caught.value.code == LISTING_MISSING
+    assert audited == [] and run.out == "" and run.summary == ""
+
+
+def test_a_short_listing_page_ends_the_listing(listed):
+    seen, audited, run = listed
+    status, _, _, _ = run({1: owner_page(1, full=False)}, beyond=owner_page(0))
+
+    assert status == 0
+    assert seen == [1], "a short page is the last one, as in api_list()"
+    assert set(audited) == {"nolte/r1"}
+
+
+def test_the_listing_asks_for_per_page_items(monkeypatch, capsys):
+    paths = []
+
+    def fake_api(path, token):
+        paths.append(path)
+        return []
+
+    monkeypatch.setattr(audit, "PER_PAGE", 7)
+    monkeypatch.setattr(audit, "api", fake_api)
+    monkeypatch.setattr(audit, "read_yaml_file", lambda *a: None)
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr("sys.argv", ["audit"])
+    audit.main()
+
+    assert paths == ["users/nolte/repos?per_page=7&page=1"]
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+def test_unparsable_and_refused_is_a_portfolio_nothing_was_read_in(portfolio, args):
+    """No declaration was read: one didn't parse, the token was refused the other."""
+    status, _, err, _ = portfolio({"nolte/a": (audit.Unparsable, [], None), "nolte/b": NOTHING_READ}, *args)
+
+    assert status == 1
+    assert commands(err, "error") == [floor(2)]
+
+
+def test_all_unparsable_fails_even_with_exit_zero(served):
+    status, _, err, _ = served({"nolte/a": MALFORMED, "nolte/b": MALFORMED}, "--exit-zero")
+
+    assert status == 1
+    assert commands(err, "error") == [floor(2)]
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+def test_no_settings_and_refused_stays_green(portfolio, args):
+    """`no-settings` counts as read: the read succeeded and established that
+    the repository declares nothing. Only a refused or unparsable read leaves
+    the declaration unknown, so this run audited something and passes with a
+    warning, as before #539."""
+    status, out, err, _ = portfolio({"nolte/a": (None, [], None), "nolte/b": NOTHING_READ}, *args)
+
+    assert status == 0
+    assert commands(err, "error") == []
+    assert len(commands(err, "warning")) == 1
+    assert "| no-settings |" in out
+
+
+def test_the_floor_message_carries_no_repository_value():
+    results = [
+        {"repo": f"nolte/{MARKER_538}", "branch": MARKER_538, "status": "unparsable", "notes": []},
+        {"repo": f"nolte/{MARKER_538}2", "branch": MARKER_538, "status": "unreadable", "notes": [],
+         "settings_refused": True},
+    ]
+    status, messages = audit.verdict(results, exit_zero=True)
+
+    assert status == 1
+    assert messages[-1] == floor(2)
+    assert not any(leaks_538(m) for m in messages)
+
+
+def test_the_exit_zero_help_names_what_still_fails(capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["audit", "--help"])
+    with pytest.raises(SystemExit):
+        audit.main()
+    text = " ".join(capsys.readouterr().out.split())
+    assert "refused or unparsable" in text

@@ -32,14 +32,15 @@ are reported as `unreadable` rather than skipped, since an unreadable repository
 is indistinguishable from an unprotected one otherwise -- but reported, with a
 warning, not failed (#490): the run fails on `drift`, `unprotected` and
 `unparsable` (a `.github/settings.yml` that is not valid YAML, #537, or not a
-settings mapping, #538), and when the token could not read a single
-repository's `.github/settings.yml`.
+settings mapping, #538), and when no repository's `.github/settings.yml` was
+read, because the token was refused it or it doesn't parse (#539).
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -48,6 +49,10 @@ import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
+# Seconds a request may take to connect, and then between reads of its answer.
+# Without it a request that hangs kept the audit running until the job
+# timeout, with no report written (#539).
+REQUEST_TIMEOUT = 30
 COMMONS_REPO = "nolte/gh-plumbing"
 COMMONS_PATH = ".github/commons-settings.yml"
 
@@ -156,7 +161,8 @@ def api(path: str, token: str):
     administration, every repository would otherwise look unprotected, which is
     the most dangerous possible false negative for this script. A rate limit
     ends the run instead: every 429, and a 403 that is_rate_limited() says is
-    one.
+    one. So does a request that times out or loses its connection, and an
+    answer that isn't JSON (#539); there is no retry.
     """
     req = urllib.request.Request(
         f"{API}/{path}",
@@ -168,8 +174,8 @@ def api(path: str, token: str):
         },
     )
     try:
-        with urllib.request.urlopen(req) as resp:
-            return json.load(resp)
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            body = resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
@@ -192,6 +198,25 @@ def api(path: str, token: str):
                 "portfolio as healthy."
             )
         raise
+    # After HTTPError, which is a URLError too: a refusal is an answer, these
+    # are none. TimeoutError is socket.timeout; ConnectionError and
+    # http.client's exceptions also cover a connection lost while the body is
+    # read. Their messages may name the host or quote the answer: fixed text.
+    except (TimeoutError, ConnectionError, urllib.error.URLError, http.client.HTTPException):
+        raise SystemExit(
+            "::error::an API request timed out or lost its connection. An audit "
+            "that cannot finish its reads must fail loudly, not hang or report "
+            "what it read as the portfolio."
+        ) from None
+    try:
+        return json.loads(body)
+    # JSONDecodeError and UnicodeDecodeError are ValueErrors; JSONDecodeError
+    # holds the body.
+    except ValueError:
+        raise SystemExit(
+            "::error::an API response is not JSON. An audit that cannot parse "
+            "the answer must fail loudly, not guess what it said."
+        ) from None
 
 
 PER_PAGE = 100
@@ -210,6 +235,13 @@ LISTING_UNREADABLE = (
     "::error::the repository listing is not a list of repositories. An audit "
     "that cannot read the listing must fail loudly, not audit part of the "
     "portfolio as all of it."
+)
+# A 404 on the owner's listing (#539): read as "no repositories", it reported
+# an empty portfolio as healthy.
+LISTING_MISSING = (
+    "::error::the owner's repository listing was not found (404). An audit "
+    "that cannot list the portfolio must fail loudly, not report an empty "
+    "portfolio as healthy."
 )
 
 
@@ -596,15 +628,19 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
             "be read completely; their status is unreadable, which is unknown "
             "rather than proven drift, and doesn't fail the run"
         )
-    # The floor under the rule above: a token that read no repository's
-    # settings has audited nothing, and must not produce a green run. Like a
-    # 401, this isn't drift, so --exit-zero doesn't silence it. An empty
-    # survey (no repository at all) is not caught here and passes as before.
-    if results and all(r.get("settings_refused") for r in results):
+    # The floor under the rule above: a run that read no repository's
+    # declaration has audited nothing, and must not produce a green run. A
+    # declaration is unread when the token was refused it or it doesn't parse
+    # (#539); `no-settings` counts as read, since the read succeeded and found
+    # that the repository declares nothing. Like a 401, this isn't drift, so
+    # --exit-zero doesn't silence it. An empty survey (no repository at all)
+    # is not caught here and passes as before.
+    if results and all(r.get("settings_refused") or r["status"] == "unparsable" for r in results):
         messages.append(
-            f"::error::the token could not read .github/settings.yml in any of the "
-            f"{len(results)} surveyed repositories. An audit that reads nothing "
-            "must fail loudly, not report the portfolio as healthy."
+            f"::error::no .github/settings.yml was read in any of the {len(results)} "
+            "surveyed repositories: the token was refused or the file does not "
+            "parse. An audit that reads nothing must fail loudly, not report the "
+            "portfolio as healthy."
         )
         return 1, messages
     failing = [r for r in results if r["status"] in FAILING]
@@ -716,7 +752,8 @@ def main() -> int:
         "--exit-zero",
         action="store_true",
         help="report drift without failing; for an initial survey, not for the schedule. "
-             "A token that reads no repository's settings still fails the run",
+             "A run that reads no repository's settings, each refused or unparsable, "
+             "still fails, and so does a read that ends the run",
     )
     args = parser.parse_args()
 
@@ -735,12 +772,12 @@ def main() -> int:
             # silence it.
             if page > MAX_PAGES:
                 raise SystemExit(PAGE_CAP)
-            batch = api(f"users/{args.owner}/repos?per_page=100&page={page}", token) or []
-            # Not drift either, so --exit-zero doesn't silence it.
+            batch = api(f"users/{args.owner}/repos?per_page={PER_PAGE}&page={page}", token)
+            # Neither is drift, so --exit-zero doesn't silence them.
+            if batch is None:
+                raise SystemExit(LISTING_MISSING)
             if not isinstance(batch, list) or not all(is_listing_entry(r) for r in batch):
                 raise SystemExit(LISTING_UNREADABLE)
-            if not batch:
-                break
             repos += [
                 r["full_name"]
                 for r in batch
@@ -748,6 +785,9 @@ def main() -> int:
                 # signal; archived repositories cannot be fixed.
                 if not r["archived"] and not r["fork"]
             ]
+            # A short or empty page is the last one, as in api_list().
+            if len(batch) < PER_PAGE:
+                break
             page += 1
 
     try:
