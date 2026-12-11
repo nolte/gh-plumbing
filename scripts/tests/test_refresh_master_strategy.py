@@ -79,6 +79,10 @@ PR_RULE = '[{"type":"pull_request","parameters":{"required_approving_review_coun
 # have landed, so the target's state is not claimed.
 RERUN = ("It may have reached the target anyway; a re-run is safe, since it leaves a target that already has "
          "the release where it is. ")
+# What holds for unreadable classic protection (#535): no token this workflow
+# is given can read it, the portfolio App's included.
+NEITHER = ("Neither `GITHUB_TOKEN` nor the portfolio App token can read classic branch protection (the App holds no "
+           "`administration` permission on purpose)")
 
 # What GitHub answers a push that a ruleset or branch protection forbids,
 # shaped like GH013/GH006, with a line that would open a workflow command if
@@ -339,7 +343,8 @@ def test_a_rejected_unverified_merge_names_the_unreadable_protection(job, repos)
                            "could not be read with this token, so a linear-history requirement or required pull "
                            "request reviews it holds may be the cause. "
                            'Response: {"sha":')
-    assert "`app-id` and `app-private-key`" in line and "(issue #524)." in line
+    assert NEITHER in line and "app-id" not in line
+    assert line.endswith("bring the target back onto the release history so it can be fast-forwarded (issue #524).")
 
 
 def test_diverged_target_with_unreadable_protection_and_a_linear_rule_is_refused(job, repos):
@@ -354,7 +359,7 @@ def test_diverged_target_with_unreadable_protection_and_a_linear_rule_is_refused
     assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the target has diverged from the release "
                            "commit, so it cannot be fast-forwarded, and merge commits are forbidden, and the "
                            "target's branch protection could not be read with this token")
-    assert "`app-id`" in line and "fast-forwarded (issue #524)." in line
+    assert NEITHER in line and "app-id" not in line and "fast-forwarded (issue #524)." in line
     assert "### Presentation branch NOT refreshed" in r["summary"]
 
 
@@ -366,7 +371,8 @@ def test_diverged_target_with_nothing_readable_is_refused_naming_both(job, repos
     assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
     [line] = commands(r["refuse"])
     assert "neither the target's branch protection nor its ruleset rules could be read" in line
-    assert "`app-id`" in line and "`contents: read`" in line
+    assert NEITHER in line and "app-id" not in line
+    assert "`contents: read` for the rulesets endpoint and re-run" in line and "fast-forwarded (issue #524)." in line
 
 
 @pytest.mark.parametrize("protection", ['{"url":"x"}', '{"required_linear_history":"x","allow_force_pushes":[]}'])
@@ -516,7 +522,7 @@ def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, rep
     assert r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. "
+    assert line.startswith("::error::Could not confirm the refresh of 'master' to v1.0.0: the fast-forward push failed. "
                            f"{RERUN}The likely cause is the target's `pull_request` ruleset rule, which "
                            "requires every change to arrive through a pull request")
     assert "bypass list of the target's ruleset" in line and "relax the rule" in line
@@ -526,7 +532,9 @@ def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, rep
     # Classic protection is unreadable here: a requirement there may be the
     # cause instead, and the ruleset remedy would not lift it.
     assert "Part of the target's protection could not be read with this token" in line
-    assert "### Presentation branch NOT refreshed" in r["summary"]
+    # #534: the write may have landed, so the summary does not say it did not.
+    assert "### Presentation branch refresh not confirmed" in r["summary"]
+    assert "NOT refreshed" not in r["summary"]
     assert "GH013" in r["summary"] and "##[" not in r["summary"]
 
 
@@ -557,11 +565,13 @@ def test_a_rejected_fast_forward_without_a_known_requirement_names_the_unread_pr
     assert "pull_request" not in r["outputs"]
     assert r["outputs"]["unread"] == "classic"
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. "
+    assert line.startswith("::error::Could not confirm the refresh of 'master' to v1.0.0: the fast-forward push failed. "
                            f"{RERUN}The strategy step read no pull-request requirement, but the target's "
                            "branch protection could not be read with this token, so a requirement it holds may be "
                            "the cause")
-    assert "`app-id`" in line
+    assert NEITHER in line and "app-id" not in line
+    assert "check the target's branch protection against this token's actor" in line
+    assert "next run names" not in line, "nothing lets the next run read it (#535)"
     # git's response, every line kept on one masked line, git's padding trimmed.
     assert ("Response: remote: error: GH013: Repository rule violations found for refs/heads/master. | remote: - "
             "Changes must be made through a pull request. #?[warning]injected | To ") in line
@@ -591,7 +601,7 @@ def test_classic_and_ruleset_requirements_together_are_both_named_as_the_likely_
     assert r["refresh"].returncode == 0 and r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. {RERUN}"
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: the fast-forward push failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule together with its classic "
                            "branch protection, which requires pull request reviews (`required_pull_request_reviews`)")
     assert "If the requirements are the cause, add the actor" in line
@@ -650,7 +660,7 @@ def test_a_diverged_target_under_a_pull_request_rule_attempts_the_fallback(job, 
     assert set(r["refresh_outputs"]) == {"rejected", "rejection"} and r["refresh_outputs"]["rejected"] == mode
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed. {RERUN}")
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: {what} failed. {RERUN}")
     assert "the target's `pull_request` ruleset rule" in line and "bypass list" in line
     assert "#?[warning]" in line
     assert "could not be read" not in line, "both protections were read"
@@ -686,7 +696,7 @@ def test_a_merge_conflict_under_a_pull_request_rule_is_not_blamed_on_the_rule(jo
     assert "GitHub rejected" not in r["refresh"].stdout
     assert "The write to 'master' failed. The next step reports why." in r["refresh"].stdout
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: the merge failed. {RERUN}"
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: the merge failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule")
     assert "GitHub rejected" not in line
     assert "If the requirement is the cause, add the actor" in line
@@ -717,7 +727,7 @@ def test_a_push_that_fails_for_another_reason_is_not_reported_as_rejected(job, r
     assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
     assert "GitHub rejected" not in r["refresh"].stdout
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed. {RERUN}"
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: {what} failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule")
     assert "GitHub rejected" not in line
     assert ("Otherwise see the response: a moved target or a transient error needs a re-run or a manual "
@@ -739,6 +749,32 @@ def test_the_quoted_response_is_capped_and_stays_one_masked_line(job, repos):
     assert commands(r["refresh"]) == []
     [line] = commands(r["refuse"])
     assert line.endswith("Response: " + rejection)
+
+
+@pytest.mark.parametrize("rejected, heading, opening", [
+    # Nothing was written: the target is known not to be refreshed.
+    (False, "### Presentation branch NOT refreshed", "Cannot refresh "),
+    # A write reported failure but may have landed (#534): not confirmed.
+    (True, "### Presentation branch refresh not confirmed", "Could not confirm the refresh of "),
+])
+def test_the_error_line_and_the_summary_open_alike(job, repos, rejected, heading, opening):
+    if rejected:
+        repos["reject_pushes"]()
+        r = job({"STUB_RULES": PR_RULE})
+        assert r["refresh_outputs"]["rejected"] == "fast-forward"
+    else:
+        repos["diverge"]()
+        r = job({"STUB_RULES": '[{"type":"required_linear_history"}]'})
+        assert r["refresh_outputs"] == {"refused": "true"}
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    summary = r["summary"].splitlines()
+    assert summary[0] == heading and summary[1] == ""
+    sentence = summary[2]
+    assert line.startswith(f"::error::{opening}'master' to v1.0.0: ")
+    assert sentence.startswith(f"{opening}<code>master</code> to <code>v1&#46;0&#46;0</code>: ")
+    # Both open with the same words before the quoted target.
+    assert line.removeprefix("::error::").split("'", 1)[0] == sentence.split("<code>", 1)[0] == opening
 
 
 # --- a target that already contains the release (#525, G3) -------------------
@@ -859,3 +895,91 @@ def test_an_ancestry_still_unanswerable_fails_without_writing(job, repos):
     [line] = commands(r["refresh"])
     assert line.startswith(f"::error::Could not tell whether 'master' at {side} is an ancestor of {repos['release']}, "
                            "even after fetching it again")
+
+
+# --- unreadable classic protection: no token here can read it (#535) --------
+
+
+def test_a_rejected_fast_forward_with_nothing_read_names_no_token_that_could_read_it(job, repos):
+    repos["reject_pushes"]()
+    r = job({"STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["unread"] == "both" and "pull_request" not in r["outputs"]
+    assert r["refresh_outputs"]["rejected"] == "fast-forward"
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert NEITHER in line and "app-id" not in line
+    assert "`contents: read` for the rulesets endpoint and re-run the job" in line
+    assert "check the target's branch protection against this token's actor" in line and "(issue #525)." in line
+
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+ADR_001 = ("docs/en/decisions/adr-001-presentation-branch-reset.md",
+           "docs/de/decisions/adr-001-presentation-branch-reset.md")
+RELEASE_DOCS = ("docs/en/workflows/release.md", "docs/de/workflows/release.md")
+# The claims #535 removed: that the portfolio App token reads classic branch
+# protection, or lets the refresh pick from the full protection. It holds no
+# `administration` permission (docs/*/portfolio-app/setup.md). A wording
+# guard, not a topic ban: passing `app-id` and `app-private-key` for another
+# reason, and the correct statements that GITHUB_TOKEN lacks
+# `administration: read`, do not match. Matched across line wraps and the
+# workflow's escaped backticks, within one sentence ([^.]).
+OLD_CLAIMS = (
+    re.compile(r"app token[^.]{0,80}?(?:can read the branch protection|reads the protection)", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` and \\?`app-private-key\\?` so\b[^.]{0,80}?\b(?:reads?|can read)\b[^.]{0,30}?"
+               r"\bprotection", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` und \\?`app-private-key\\?` übergeben, (?:damit|sodass)\b[^.]{0,80}?"
+               r"\bprotection (?:liest|lesen)", re.IGNORECASE),
+    re.compile(r"pick from the full protection", re.IGNORECASE),
+    re.compile(r"aus der vollständigen protection wählen", re.IGNORECASE),
+    re.compile(r"token der portfolio-app[^.]{0,40}?protection liest", re.IGNORECASE),
+)
+
+# The false sentences as they stood on develop before #535, whitespace
+# joined as the guard reads them, and legitimate sentences on the same topic.
+FALSE_CLAIMS = (
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used, or bring the target back onto the release history so it can be "
+    r"fast-forwarded (issue #524).",
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used, check that the token has \`contents: read\` for the rulesets endpoint and "
+    r"re-run, or bring the target back onto the release history so it can be fast-forwarded (issue #524).",
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used and the next run names the requirement, or check the target's branch "
+    r"protection against this token's actor (issue #525).",
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used, check that the token has \`contents: read\` for the rulesets endpoint, and "
+    r"re-run the job (issue #525).",
+    "When GitHub rejects that merge, or a ruleset requires linear history, the run fails and points at two fixes: "
+    "pass `app-id` and `app-private-key` so the portfolio App token reads the protection, or bring the target back "
+    "onto the release history so it can fast-forward again.",
+    "Lehnt GitHub diesen Merge ab oder verlangt ein Ruleset Linear History, scheitert der Lauf und nennt zwei "
+    "Abhilfen: `app-id` und `app-private-key` übergeben, damit das Token der Portfolio-App die Protection liest, "
+    "oder das Ziel zurück auf die Release-History bringen, damit es wieder per Fast-Forward vorankommt.",
+    "To let the workflow pick from the full protection, pass `app-id` and `app-private-key` so it uses the "
+    "portfolio App token, or bring the target back onto the release history so it can fast-forward again.",
+    "Damit der Workflow aus der vollständigen Protection wählen kann, `app-id` und `app-private-key` übergeben, "
+    "sodass er das Token der Portfolio-App nutzt, oder das Ziel zurück auf die Release-History bringen, damit es "
+    "wieder per Fast-Forward vorankommt.",
+)
+LEGITIMATE = (
+    "Pass `app-id` and `app-private-key` so the write uses the App token.",
+    "`app-id` und `app-private-key` übergeben, damit der Push als App erfolgt.",
+    "We decided against moving the protection into a ruleset (#540).",
+)
+
+
+@pytest.mark.parametrize("sentence", FALSE_CLAIMS)
+def test_the_wording_guard_catches_each_removed_claim(sentence):
+    assert any(claim.search(sentence) for claim in OLD_CLAIMS)
+
+
+@pytest.mark.parametrize("sentence", LEGITIMATE)
+def test_the_wording_guard_lets_legitimate_text_pass(sentence):
+    assert not any(claim.search(sentence) for claim in OLD_CLAIMS)
+
+
+@pytest.mark.parametrize("relpath", [f".github/workflows/{WORKFLOW}", *ADR_001, *RELEASE_DOCS])
+def test_no_text_claims_the_app_token_reads_classic_protection(relpath):
+    text = " ".join((REPO / relpath).read_text(encoding="utf-8").split())
+    found = [m.group(0) for claim in OLD_CLAIMS for m in claim.finditer(text)]
+    assert found == []

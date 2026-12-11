@@ -171,13 +171,15 @@ rewrite at each release. They get a merge commit again, as before #404. Only the
 branches that forbid merges keep the rewrite.
 
 A caller that passes only `GITHUB_TOKEN` usually can't read classic branch
-protection, because that endpoint needs `administration: read`. For a target
-that can still fast-forward, that doesn't matter. For a diverged target, the
-run attempts the merge when the readable rulesets require no linear history,
-and never resets. When GitHub rejects that merge, or a ruleset requires linear
-history, the run fails and points at two fixes: pass `app-id` and
-`app-private-key` so the portfolio App token reads the protection, or bring
-the target back onto the release history so it can fast-forward again.
+protection, because that endpoint needs `administration: read`. The portfolio
+App token can't read it either: the App holds no `administration` permission
+on purpose, see the [setup](../portfolio-app/setup.md). For a target that can
+still fast-forward, that doesn't matter. For a diverged target, the run
+attempts the merge when the readable rulesets require no linear history, and
+never resets. When GitHub rejects that merge, or a ruleset requires linear
+history, the run fails and names the likely cause and what the caller can do
+about it. A target brought back onto the release history fast-forwards again,
+unless a requirement forbids direct writes to it.
 
 A target refreshed by a merge stays diverged: the merge commit never reaches
 `develop`, so every later release takes the merge path again. Refusing the
