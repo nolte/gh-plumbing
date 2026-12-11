@@ -395,17 +395,60 @@ after a `#` that starts a comment or inside an arithmetic `((` (`echo
 "use <<EOF"`, `echo ok # <<EOF`, `: $(( 1<<b ))`) opens no heredoc in
 bash, whose lines up to the delimiter are statements: since #520 such a
 body is read once more with that `<<` opening nothing (STRAY_SKIPPED), and
-what either reading refuses is refused. Not recognised so are a quote
-inside a backtick (``: `echo "<<true"` > /dev/null``) and an arithmetic
-`((` or `$((` opened on an earlier line (`(( 1 +`, then `1<<true )) ||
-:`): their `<<` is still read as an opener (see "Not covered", #520). And a
-heredoc opener's line that opens a quote, a `${`, a `$(`, a backtick or a
-`$'` after its `<<` and leaves it open over the line end (`cat <<EOF >
-/dev/null; : "`) is refused as `<open quote>`: bash reads the lines up to
-the close as that text and the heredoc's only after them, the guard the
-lines after the opener as the heredoc's. An arithmetic `((` is not among
-these contexts: one opened after the `<<` and left open (`cat <<EOF >
-/dev/null; (( 1 +`) is not refused (see "Not covered").
+what either reading refuses is refused. So is, each in a reading of its own
+taken in addition (STRAY_EXTENDED, STRAY_NESTED, #523), a body whose `<<`
+stands inside a `$[` (`: $[ 1<<true ]`), after an odd run of backslashes
+(`: \\<<true`: the word `<` and a redirect from the file `true`), inside a
+quote or a `${` within a backtick (``: `echo "<<true"` > /dev/null``),
+inside a backtick closed on the same line (``: `cat <<true` ``, whose
+heredoc bash ends at the backtick's end, delimited by end-of-file), or
+inside the array subscript of a name the guard reads in a command's first
+position or of a word in a compound assignment (`a[1<<true]=x`,
+`a=([1<<true]=x)`, also with `+=`; `echo a[1<<true]` opens a heredoc, as in
+bash). A command's first position is read from the words before it: a
+line's or statement's start, after an assignment, a redirect (`2>f`,
+`{fd}>f`), a reserved word that starts a command (`if`, `then`, `!`,
+`time`, `time -p --` ...), after `coproc NAME` up to a redirect (`coproc :
+a[1<<true]=x`, `coproc N b=1 a[1<<true]=x`: bash reads NAME as the
+coprocess's name), and a case pattern's `)` -- inside a `$(`, `<(` or
+`>(` too, where a `case` the substitution opened and no `esac` closed yet
+makes a `)` the pattern's, not the substitution's close (`: $(case x in
+x) a[1<<true]=x;; esac`, then `)`); failing closed, also
+after a word started in a context a line before left open (`a[1+`, then
+`1]=x b[1<<true]=y`: the guard can't tell whether it was an assignment),
+after a `)` that closes a subshell or nothing the guard saw open, and
+after a reserved word that stands as an argument (`: coproc a[1<<A]=x`,
+which bash reads as a heredoc). A line whose `<<` stands inside an
+arithmetic `((`, `$((` or `$[` -- one in a backtick too, read as code --
+or an array subscript that a line before left open (`(( 1 +`, then
+`1<<true )) || :`; ``x=`(( 1 +``, then `1<<true ))`; `a[1+`, then
+`1<<true]=x`; `a[1+`, then `1]=x b[1<<true]=y`) is refused as `<open
+quote>` (`heredoc_in_carried_arithmetic`, `heredoc_in_carried_subscript`),
+so is one whose `<<` stands inside a quote or `${` that a line before left
+open inside a backtick (``x=`: ${y:-a``, then `<<true }`; ``x=`: "$(echo
+"a``, then `<<true ")"`: bash reads the backtick's text as one, the readings
+before #523 only its close; `heredoc_in_carried_backtick_text`), and so is
+a line that opens a heredoc in a backtick it leaves open, where
+a line before the delimiter closes the backtick (``x=`cat <<EOF``, then
+`` ` ``: bash ends the heredoc at the close, delimited by end-of-file, and
+reads the lines after it as statements; `heredoc_ended_by_backtick`).
+And a heredoc opener's line that opens a quote, a `${`, a `$(`, a
+backtick, a `$'`, an arithmetic `((`, `$((` or `$[` or an array subscript
+after its `<<` and leaves it open over the line end (`cat <<EOF > /dev/null; : "`, `cat <<EOF > /dev/null; (( 1 +`, `for ((
+i=0;`, `a[1+`) is refused as `<open quote>`: bash reads the lines up to the
+close as that text and the heredoc's only after them, the guard the lines
+after the opener as the heredoc's. A line continuation inside a word
+(`x=\\`, then `1 a[1<<true]=x`; `a\\`, then `[1<<true]=x`; `ti\\`, then
+`me a[1<<true]=x`) is joined by bash with nothing, by the guard's line
+readings with a space, which splits the word: where the body holds one,
+it is read once more (STRAY_TIGHT, `tight_lines`) with each `<<` that is
+text in the line as bash joins it opening nothing, and the carried
+readings above taken on those lines -- the line readings themselves
+unchanged; and a `<<` or delimiter such a join splits (`cat <\\`, then
+`<EOF`; `cat <<E\\`, then `F`) is refused as `<heredoc opener>`
+(`split_heredoc_openers`). That reading finds a line by its text as the
+guard joins it, so another line of exactly the same text is read joined
+too -- in that reading only, and towards more findings, failing closed.
 
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
@@ -504,8 +547,11 @@ Not covered (each would need a parser this script doesn't have):
     pipeline doesn't redirect its stdout (`cat <<EOF | sed p`, #515, below);
   * a substitution inside a substitution's text that the guard doesn't
     find as one: in a `case` pattern inside a `$(...)` (`$(case x in a)
-    ...`), whose `)` ends the body early, the rest is read as the line's;
-    and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
+    ...`), whose `)` ends the body early, the rest is read as the line's
+    (`echo "$(case a in a) echo "$V" >&2;; esac)" > /dev/null`: the stderr
+    print is read as the line's text, which goes to a file) -- telling a
+    pattern's `)` from the substitution's close needs reading the `case`'s
+    words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
   * a leading value the line-start rule can't see: an `echo` whose first word
     is built by a command substitution or a variable holding the whole
@@ -558,13 +604,13 @@ Not covered (each would need a parser this script doesn't have):
     (Node) -- nor a rebinding of a helper the canonical `shown` calls
     (`re.sub = lambda a, b, c: c`, `String.prototype.replace = ...`): the
     guard reads the definition's text, not what its calls resolve to;
-  * on a log line, what block dominance doesn't read (#507): an assignment
-    the guard doesn't see as one -- through `eval`, `source`, a `trap`,
-    `printf -v`, `wait -p`, `coproc NAME`, `exec {fd}>...`, `: "${x:=$V}"`
-    or a nameref (`declare -n`) -- doesn't stop
-    the walk back from the print, and a command run between the mask and
-    the print that reassigns the name some other way (a script `source`d
-    from a file) isn't read. A loop that runs zero times, a branch that
+  * on a log line, what block dominance doesn't read (#507): a command run
+    between the mask and the print that reassigns the name in a way the
+    guard doesn't see as an assignment (a script `source`d from a file)
+    isn't read -- an assignment in an `eval`'s or a trap's text, `printf
+    -v`, `coproc NAME`, `: "${x:=$V}"` and one through a nameref
+    (`declare -n`) stop the walk back (#520), and `wait -p` and `exec
+    {fd}>...` assign a number. A loop that runs zero times, a branch that
     doesn't run or a function that is never called needs no path reading:
     a mask in one covers only prints in the same block, which then don't
     run either; but a mask that an `exit`, `return`, `break` or `continue`
@@ -740,70 +786,94 @@ Not covered (each would need a parser this script doesn't have):
     } < <(echo "$V")`, `( cat ) <<< "$V"`): read as before #517, unread,
     since `while read ...; done <<< "$V"` reads the same way (#517);
   * an env file or the summary named in a spelling ENV_FILE and
-    SUMMARY_FILE don't read (`>> ""$GITHUB_STEP_SUMMARY`, `2>>
-    ""$GITHUB_STEP_SUMMARY`, on a group's closer too): read as the log, not
-    as that file, so a masked but not encoded value passes into the summary
-    (#517);
+    SUMMARY_FILE don't read on a group's closer or a `tee` (`} >>
+    ""$GITHUB_STEP_SUMMARY`, `| tee -a ""$GITHUB_STEP_SUMMARY`): read as
+    the log, not as that file, so a masked but not encoded value passes into
+    the summary (#517); on a print's own redirect (`>>
+    ""$GITHUB_STEP_SUMMARY`, `2>> ""$GITHUB_STEP_SUMMARY`) it is a target
+    the guard can't read as a plain file, whose name is charged to the
+    print, and refused;
   * a masked or refused name rebound at run time (#520): a binder whose
     target or command word is built at run time (`declare -g "$n=$V"`,
     `$e -g x="$V"`) voids every constant and the redirect target trust
     (`Bindings.unknown`, `Bindings.rebound`), but not a mask or a refusal
-    before the print;
-  * a `)` of a `case` pattern on the line of a subshell's `(` (`( case a
-    in a) echo "$V";; esac`, then `) >> "$GITHUB_STEP_SUMMARY"`): it closes
-    the `(` for the summary group reading, so the lines after it are no
-    members (#520); and a `case` inside a `$(...)` over lines, whose
-    pattern's `)` reads as the substitution's close;
+    before the print: which name it sets is the value of `$n` or `$e` when
+    the line runs, and refusing it would mean refusing every such binder in
+    a body that masks;
   * a quoted `(`, `)` or `$(` inside a `$(...)`, or a `"` inside a
     backtick inside `"..."` (#520): the line's own reading takes the quote
     for the substitution's text, and the statement after it is read as
     part of it (`: $(: ")"); unset RUNNER_TEMP`, `: "`: "`"; unset
-    RUNNER_TEMP`), so a binding there is not read;
+    RUNNER_TEMP`, `: $(: ")"); echo "$V"`), so neither a binding nor a
+    print there is read: the line readings find a substitution's end
+    without reading its quotes as bash does;
   * the callback code of `mapfile` or `readarray` (`-C "f=/dev/stderr; :"`,
     #520): run per line read, like an `eval`'s, but not read as code --
-    neither its bindings nor its prints;
+    neither its bindings nor its prints; the callback is a string bash runs
+    as code, and only refusing every `-C` would close it;
   * the menu `select` prints to stderr (#520): its words (`select x in
-    "$V"`) reach the log whatever the loop's stdout redirect;
+    "$V"`) reach the log whatever the loop's stdout redirect -- they are
+    read as a loop's words, not as a print;
   * the `basename` of setup-vale's pinned `install_dir` assignment
     (SETUP_VALE_INSTALL_DIR): the pin holds the assignment's text, not
     what `basename` runs -- a function, `hash -p`, `BASH_CMDS` or a `PATH`
     set before the line could print any name (#520);
   * `source /dev/stdin <<< "$V"`, `. /dev/fd/0 <<< "$V"`: code read from
-    the input, like a sourced file;
+    the input, like a sourced file -- its bindings (`<<< 'f=/dev/stderr'`)
+    and its prints (`<<< 'echo "x $V"'`) both; what runs is the input's
+    text when the line runs;
+  * a variable listing: bare `env` and `printenv`, `printenv NAME`, and
+    `declare`, `typeset`, `export`, `readonly` and `set` without a name to
+    set (`-p`, `-x`, none; `local -p` too) print variables the line doesn't
+    name, so no name is there to check. `env` and `printenv` print a value
+    as it is, line ends included; the others quote it (`$'Z\\n::error::Q'`)
+    but keep a `##[` (`declare -p V` prints `declare -x V="a ##[error]x"`).
+    Written to the summary, `env` and `printenv` are `<command output>`,
+    the others pass; written to an env file (`env >> "$GITHUB_OUTPUT"`),
+    each value line becomes an entry;
   * a time bound for subshells over lines nested in one another: their
     summary group reading (#520) grows faster than linearly with the
     nesting depth;
-  * an arithmetic `((` opened after a heredoc's `<<` on the opener's line
-    and left open over the line end (`cat <<EOF >/dev/null; (( 1 +`, then
-    `0 )); ...`, also `for (( i=0;`; #520): bash reads the lines up to the
-    `))` as the arithmetic and the heredoc's only after them, the guard
-    the lines after the opener as the heredoc's -- `opens_after_heredoc`
-    tracks quotes, `${`, `$(` and backticks, not `((`;
-  * a `<<` bash reads as text in a context the guard doesn't track there,
-    read as a heredoc opener, so the lines after it are read as the
-    heredoc's, not as statements (#520): inside a quote that itself stands
-    inside a backtick (``: `echo "<<true"` > /dev/null``); inside a `((` or
-    `$((` opened on an earlier line (`(( 1 +`, then `1<<true )) || :`);
-    inside `$[ 1<<true ]`; in an array subscript (`a[1<<true]=x`,
-    `a=([1<<true]=x)`, also with `+=`); escaped (`\\<<true`); and inside a
-    backtick closed on the same line (``: `cat <<true` ``), whose heredoc
-    bash ends at the backtick's end (delimited by end-of-file), not on the
-    lines after it;
-  * summary code in an `eval` reached through a command word built at run
-    time where a backtick or a `${` stays open over the line end (`e=eval`,
-    then ``$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY ` ``, then `` ` ``; #520):
-    the joined reading splits the unit at the `;` inside the open context,
-    so the runtime command word and the summary name are not read in one
-    statement (`code_summary`);
   * an alias or a `BASH_ALIASES` name on the mask path spelled in ANSI-C
     quoting (`alias $'sh\\x6fwn=echo'`, `declare
     $'BASH_ALIAS\\x45S[shown]=echo'`, also through `read -r`, `printf -v`
     or `eval $'...'`; #520): it rebinds `shown` unseen, as the guard reads
-    the name only in its plain spelling;
-  * a time bound for a line with many quoted `<<` (#520): `echo "`, then
-    `<<a ` 2000 times, then `"` takes about 20 s, quadratic in the count,
-    as `stray_at` walks the line again from its start per match; the
-    quote-joined reading (`quote_joined`) has the same shape;
+    the name only in its plain spelling -- the name is what bash makes of
+    the `$'...'` escapes;
+  * a time bound for one constructed line: reading is linear in the number
+    of `<<` on a line where they stand in a quote, a backtick, an array
+    subscript or a `$[` read flat (`echo "`, then `<<a ` 2000 times, then
+    `"`: under a second) -- on a line joined at a continuation inside a
+    word too, read as bash joins it with the scan carried from one `<<` to
+    the next (`scan_prefix`: `x=\\`, then `1 a[` and `1<<b` 2000 times: about
+    a second) -- and in the number of summary writes (2000 lines
+    `echo a >> "$GITHUB_STEP_SUMMARY"`: about a second), but not every line
+    is: a `<<` inside a backtick followed by a comment and then only an
+    escaped backtick (``: `cat <<a <<a ... # \\` ``) is read in time
+    quadratic in the `<<` count, as `nested_stray` walks the rest of the line
+    once per `<<` (tens of seconds at 2000); and, as before #523, so is a
+    `$((` holding many parenthesised shifts (`: $(( (1) + (1)<<b + (1)<<b
+    ... 1 ))`, read by `process_substitutions`), a line of many case arms
+    (`case x in x) a[1<<b]=x;; x) ...` 400 times, then `esac`: seconds, read
+    by `process_substitutions` once for all readings of the body), a `$[`
+    nested thousands of `(` deep and a line of thousands of `)` that close
+    nothing;
+  * a comment inside a backtick that ends in a backslash (``x=`x=a #
+    c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
+    bash ends the comment at the line end and reads the next line as a
+    statement of its own, where the `<<` is a subscript's text; the guard
+    joins the two lines at the backslash and takes the `<<` for a heredoc
+    opener, as before #523 -- the joins bash makes are read from the line's
+    end, not from what a backtick's text holds;
+  * a redirect a line continuation inside a word splits, on a line that
+    opens no heredoc (`echo "x $V" > /dev/null >\\`, then `&2`; `&\\`, then
+    `>/dev/stderr`): bash joins the operator with nothing and prints to
+    stderr, the line readings join with a space (`logical_lines`) and read a
+    file named `&2`. The reading as bash joins (STRAY_TIGHT, #523) decides
+    only where a `<<` is text, the carried readings and a split heredoc
+    opener or redirect on a heredoc's line (`<heredoc opener>`); reading
+    every rule on the bash join would mean a second line reading, and
+    refusing such a print a finding of a kind of its own;
   * `actions/**/*.bash` and extension-less scripts;
   * `${{ ... }}` expressions in a `run:` body (a neighbouring class), and the
     non-reusable workflows.
@@ -967,12 +1037,25 @@ of an unquoted shell heredoc err towards a finding, #515):
     `$(( a<<b ))`) -- open one heredoc per line, as the only statement
     there; since #520 a heredoc opener's line that leaves a context it
     opened after the `<<` open, whatever the lines up to the close hold
-    (a quote, a `${`, a `$(`, a backtick or a `$'`; an arithmetic `((` is
-    not among them, see "Not covered");
+    (a quote, a `${`, a `$(`, a backtick or a `$'`; since #523 an
+    arithmetic `((`, `$((` or `$[` and an array subscript too);
     and, read as text (STRAY_SKIPPED, above), a quoted `<<` whose next
     lines read as statements: a multi-line env-file entry's opener `echo
     "name<<EOF"` reads its value lines as env-file lines, so a value at
     their start is refused (see the env-file line-start rule below);
+  * a `<<` bash opens a heredoc at that the guard reads in an array
+    subscript, where it can't place a command's first position and fails
+    closed (#523, above): a name with a subscript after a word that ends a
+    context a line before left open (`: "a`, then `b" a[1<<EOF]`; `: x=$[1
+    +`, then `1] a[1<<EOF]`), after a `)` that closes a subshell or nothing
+    it saw open, or after a reserved word that is an argument (`: "a"
+    coproc a[1<<EOF]=x`). The line is refused as `<open quote>` where the
+    subscript's context came from a line before, and otherwise the
+    heredoc's lines are read as statements too, what they print refused --
+    write the name without the subscript or on a statement of its own; and
+    a heredoc in a backtick left open whose lines hold a backtick that
+    closes it is refused as `<open quote>` whatever they print -- use
+    `$(...)`;
   * a print piped into commands that don't print its text, the last of
     which leaves its stdout on the log (`echo "$V" | grep -q x`, `| wc -l`,
     `| sha256sum --check -`): what the last command of a pipeline writes
@@ -1171,7 +1254,9 @@ Refused although harmless (the summary rule errs towards a finding):
     output>`, a `(` alone too, and the `)` line's) -- write a `{ ... }`
     group over lines instead (`{`, then `echo "x $(md_code "$V")"`, then `}
     >> "$GITHUB_STEP_SUMMARY"`); and a `)` the guard can't pair (a case
-    pattern's) closes the latest `(` left open;
+    pattern's) closes the latest `(` left open, so a `case` on the `(` line
+    (`( case a in a) echo ...;; esac`, then `) >> ...`) is refused by that
+    line's statement, read as a command, whatever the `)` closes;
   * an array assignment inside a group or compound redirected to the summary
     (`for n in a; do kw=(if for); echo "- $(md_code "$n")"; done >> ...`):
     the statement reads as a command and is refused as `<command output>`;
@@ -1221,6 +1306,22 @@ Refused although harmless (the summary rule errs towards a finding):
     word built at run time (`$e '...'`), is refused as `<command output>`
     -- write the summary outside `eval` and trap code.
 
+Refused although harmless (the additional readings of a `<<` as text and the
+summary rule's reading of a command word built at run time err towards a
+finding, #523):
+
+  * a `<<` after an odd run of backslashes (`: \\<<true > /dev/null`): the
+    lines up to `true` are read as statements as well, also where bash
+    never runs them -- no file `true` exists, the redirect fails and `bash
+    -e` ends the step there (with `|| :` after it, or a file of that name,
+    bash runs them) -- quote the `<<` where it is text (`'<<'`);
+  * a statement whose command word is built at run time, that names
+    `GITHUB_STEP_SUMMARY` and leaves a backtick or a `${` open over its line
+    end (`e=true`, then ``$e GITHUB_STEP_SUMMARY ` ``, then `` ` ``):
+    refused as `<command output>` whatever the word is when the line runs,
+    also where it writes nothing there -- close the context on the line, or
+    name the command literally.
+
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
 """
@@ -1231,10 +1332,10 @@ import argparse
 import re
 import sys
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
@@ -2449,17 +2550,97 @@ def ambiguous_heredoc_opener(text: str) -> bool:
     return bool(OWN_STDOUT_REDIRECT.search(bare, head, own_end)) and without({own}) != reading
 
 
-def stray_at(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
+def stray_at(text: str, at: int, stack: tuple[str, ...] = (),
+             scanned: tuple[tuple[str, ...], int | None] | None = None) -> bool:
     """A `<<` at text[at], read on from the contexts `stack`, is text to bash, no heredoc opener (#520).
 
     Inside a quote or a `${...}` (`echo "use <<EOF"`, `: ${x:-<<EOF}`),
     after a `#` that starts a comment (`echo ok # <<EOF`), or inside an
     arithmetic `((` the text before it leaves open (`: $(( 1<<b ))`, a
-    shift).
+    shift). Under STRAY_EXTENDED (#523) so too inside a `$[` the text
+    before it leaves open (`: $[ 1<<b ]`, read by `arithmetic_walk`), and
+    after an odd run of backslashes, which escapes its first `<`: `: \\<<b`
+    is the word `<` and a redirect from the file `b`, `\\\\<<b` a heredoc.
+    `scanned` is `context_scan(text[:at], stack)` where the caller has it.
     """
-    contexts, cut = context_scan(text[:at], stack)
-    return cut is not None or bool(contexts and contexts[-1] in STRAY_HEREDOC_CONTEXTS) \
-        or text.count("((", 0, at) > text.count("))", 0, at)
+    contexts, cut = context_scan(text[:at], stack) if scanned is None else scanned
+    if cut is not None or bool(contexts and contexts[-1] in STRAY_HEREDOC_CONTEXTS) \
+            or text.count("((", 0, at) > text.count("))", 0, at):
+        return True
+    if not STRAY_EXTENDED.get():
+        return False
+    if (at - len(text[:at].rstrip("\\"))) % 2 == 1:
+        return True
+    head = text[:at]
+    if ("$[" in head or "((" in head) and arithmetic_depth(walk_prefix(arithmetic_walk, text, at, stack)[0]) > 0:
+        return True
+    if STRAY_NESTED.get() and nested_stray(text, at, stack):
+        return True
+    tight = STRAY_TIGHT.get()
+    if tight is None or text not in tight:
+        return False
+    # Read as bash joins the line at a backslash before its end, with
+    # nothing (`x=\`, then `1 a[1<<true]=x`): where the `<<` stands there.
+    joined, where = tight[text]
+    if where[at] is None or where[at + 1] != where[at] + 1:
+        return False
+    token = STRAY_TIGHT.set(None)
+    try:
+        return stray_at(joined, where[at], stack, scan_prefix(joined, where[at], stack))
+    finally:
+        STRAY_TIGHT.reset(token)
+
+
+@lru_cache(maxsize=256)
+def _scan_checkpoints(text: str, stack: tuple[str, ...]) -> tuple[list[int], list[tuple[tuple[str, ...], int | None]]]:
+    """The `<<` a text's scan reached so far (`scan_prefix`), ascending, and `context_scan` up to each."""
+    return [], []
+
+
+def scan_prefix(text: str, at: int, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None]:
+    """`context_scan(text[:at], stack)` as `stray_at` reads it, for a `<<` at text[at], resumed from an earlier `<<` (#523).
+
+    Read on from the latest `<<` of the same text an earlier call scanned
+    up to, as `real_heredoc` carries the scan along a line: a `<<` is a
+    no-op to the scan, so the text up to one and the text from it on read
+    as the whole; after a comment nothing more is read (`cut` stays set,
+    the contexts those at the comment). So a line of many `<<`, read as
+    bash joins it (STRAY_TIGHT), is scanned once, not once per `<<`.
+    """
+    lengths, states = _scan_checkpoints(text, stack)
+    k = bisect_right(lengths, at)
+    done, scanned = (lengths[k - 1], states[k - 1]) if k else (0, (stack, None))
+    if scanned[1] is None and done < at:
+        scanned = context_scan(text[done:at], scanned[0])
+    if not k or lengths[k - 1] != at:
+        lengths.insert(k, at)
+        states.insert(k, scanned)
+    return scanned
+
+
+def nested_stray(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
+    """A `<<` at text[at] is text to bash in a way only `nested_walk` reads (#523, under STRAY_NESTED).
+
+    * Its innermost context is text: a quote or `${` inside a backtick
+      (``: `echo "<<true"` ``), an array subscript (`a[1<<true]=x`,
+      `a=([1<<true]=x)`).
+    * It stands in a backtick that closes later on the same text (``: `cat
+      <<true` ``): bash reads the backtick's text up to its close first and
+      ends the heredoc there, delimited by end-of-file, so the lines after
+      it are statements. A backtick left open over the line end goes on as
+      before (`x=\\`cat <<EOF`, the heredoc, then `` ` ``).
+    """
+    if not stack and "`" not in text and "[" not in text:
+        return False
+    opened = walk_prefix(nested_walk, text, at, stack)[0]
+    if opened and opened[-1] in NESTED_TEXT_CONTEXTS:
+        return True
+    if "`" not in opened:
+        return False
+    if backtick_closes(text, at):
+        return True  # read without walking the rest of the line (`backtick_closes`)
+    _, before, low = nested_walk(text[at:], opened, counted=BACKTICK_CONTEXTS)
+    return low < before
 
 
 def stray_heredoc_opener(text: str, match: re.Match | None = None) -> bool:
@@ -2480,26 +2661,303 @@ def stray_heredoc_opener(text: str, match: re.Match | None = None) -> bool:
 # refuses (#520).
 STRAY_SKIPPED: ContextVar[bool] = ContextVar("STRAY_SKIPPED", default=False)
 STRAY_TAKEN: ContextVar[list[int] | None] = ContextVar("STRAY_TAKEN", default=None)
+# Whether `stray_at` reads the `<<` of #523 as text too: one inside a `$[`
+# and one after an odd run of backslashes. A reading of its own, taken in
+# addition to the readings before (`extended_strays`), so none of theirs
+# changes; what any reading refuses is refused.
+STRAY_EXTENDED: ContextVar[bool] = ContextVar("STRAY_EXTENDED", default=False)
+# Whether `stray_at` reads the `<<` `nested_stray` tells as text too: one in
+# a quote inside a backtick, in a backtick closed on its line, or in an array
+# subscript (#523). A reading of its own, after STRAY_EXTENDED's
+# (`nested_strays`), so no reading before changes.
+STRAY_NESTED: ContextVar[bool] = ContextVar("STRAY_NESTED", default=False)
+# Whether `stray_at` reads a shell line `logical_lines` joined at a
+# backslash before a line end -- with a space, as before #520 -- as bash
+# joins it too, with nothing, where that joins two words into one (`x=\`,
+# then `1 a[1<<true]=x` is `x=1 a[1<<true]=x`, an assignment and a subscript):
+# per such line, its text as bash joins it and where each of its characters
+# stands there (`tight_lines`). A reading of its own, after STRAY_NESTED's
+# (`audit_body`), so no reading before changes (#523).
+STRAY_TIGHT: ContextVar[dict[str, tuple[str, list[int | None]]] | None] = ContextVar("STRAY_TIGHT", default=None)
+
+
+def tight_lines(lines: list[str]) -> dict[str, tuple[str, list[int | None]]]:
+    """The shell lines `logical_lines` joins at a backslash in a word, each as bash joins it (STRAY_TIGHT, #523).
+
+    Keyed by the text `logical_lines` (and `quote_joined`) builds from a
+    physical line on -- the backslash dropped, a space, the next line
+    stripped, under either reading of the joins --; the value is the text
+    as bash builds it -- the backslash and the line end dropped, nothing
+    else -- and for each character of the key its index there (None for
+    the space). Only where a join is bash's (an odd run of backslashes at
+    the very line end, outside a comment, a `'` and a `$'`) and one at
+    least joins two words into one: no blank before the backslash or at
+    the next line's start (`x=\\`, then `1`; `a\\`, then `[1<<true]=x`;
+    `ti\\`, then `me`). Where every join stands between two words, bash
+    and the guard split the line the same.
+    """
+    out: dict[str, tuple[str, list[int | None]]] = {}
+    # Where a unit of either reading starts: the body's first line, one
+    # after a line that ends in no odd run of backslashes, after a comment.
+    starts = [i for i in range(len(lines))
+              if i == 0 or (len(lines[i - 1]) - len(lines[i - 1].rstrip("\\"))) % 2 == 0
+              or lines[i - 1].lstrip().startswith("#")]
+    for joins in (False, True):
+        token = BASH_JOINS.set(joins)
+        try:
+            for start in starts:
+                i, text = start, lines[start]
+                parts, where = [text], list(range(len(text)))
+                length, contexts = len(text), ()
+                bash, inner = True, False
+                while joins_next(text, lines[i]) and i + 1 < len(lines) and not text.lstrip().startswith("#"):
+                    line = lines[i]
+                    contexts, cut = context_scan(line, contexts)
+                    if not line.endswith("\\") or (len(line) - len(line.rstrip("\\"))) % 2 == 0 \
+                            or cut is not None or (contexts and contexts[-1] in ("'", "$'")):
+                        bash = False
+                        break
+                    following = lines[i + 1]
+                    inner = inner or (line[:-1][-1:] not in ("", " ", "\t")
+                                      and following[:1] not in ("", " ", "\t"))
+                    i += 1
+                    text = text.rstrip()[:-1] + " " + lines[i].strip()
+                    lead = len(following) - len(following.lstrip())
+                    where[-1] = None  # the backslash, a space in the guard's text
+                    where.extend(length - 1 + lead + j for j in range(len(following.strip())))
+                    parts[-1] = parts[-1][:-1]
+                    parts.append(following)
+                    length += len(following) - 1
+                if i > start and bash and inner and len(where) == len(text):
+                    out.setdefault(text, ("".join(parts), where + [length]))
+        finally:
+            BASH_JOINS.reset(token)
+    return out
 
 
 def opens_after_heredoc(text: str) -> bool:
-    """A heredoc opener's line that leaves a quote, `${`, `$(`, backtick or `$'` open it opened after the `<<` (#520).
+    """A heredoc opener's line that leaves a quote, `${`, `$(`, backtick, `$'` or arithmetic open it opened after the `<<` (#520).
 
     bash reads the heredoc's lines only after the statement ends, so the
     lines up to the close are the quote's text, and the heredoc starts after
     them (`cat <<EOF > /dev/null; : "`, then `"; unset RUNNER_TEMP`, then
     `EOF`); the guard reads them as the heredoc's. Refused as `<open quote>`,
     failing closed. A context the `<<` stands in goes on as before (`x=$(cat
-    <<EOF`, the heredoc, then `)`). An arithmetic `((` is not among these
-    contexts: one opened after the `<<` and left open (`cat <<EOF
-    >/dev/null; (( 1 +`, also `for (( i=0;`) is not refused, its lines are
-    read as the heredoc's (see "Not covered" in the module docstring).
+    <<EOF`, the heredoc, then `)`). So too (#523) an arithmetic `((`,
+    `$((` or `$[` opened after the `<<` and left open (`cat <<EOF
+    >/dev/null; (( 1 +`, also `for (( i=0;`), read by `arithmetic_walk`:
+    bash reads the lines up to its close as the arithmetic's. And an array
+    subscript opened after the `<<` and left open (`cat <<EOF >/dev/null;
+    a[1+`, also `a=([1+`), read by `nested_walk`: bash reads it on over the
+    line end as one word (#523).
     """
     match = HEREDOC.search(text)
     if match is None:
         return False
     contexts, _, low = context_walk(text[match.start():], open_contexts(text[:match.start()]))
-    return len(contexts) > low
+    if len(contexts) > low:
+        return True
+    if "((" in text or "$[" in text:
+        arithmetic, _, low = arithmetic_walk(text, (), match.start())
+        if arithmetic_depth(arithmetic) > low:
+            return True
+    if "[" not in text[match.start():]:
+        return False
+    subscripts, _, low = nested_walk(text, (), match.start())
+    return subscript_depth(subscripts) > low
+
+
+def heredoc_in_carried_arithmetic(units: list[Logical]) -> list[int]:
+    """The shell units holding a `<<` inside an arithmetic `((`, `$((` or `$[` a line before left open (#523).
+
+    bash reads such an arithmetic on over the line end, and a `<<` in it is
+    a shift (`(( 1 +`, then `1<<true ))`); the guard reads that line on its
+    own, takes the `<<` for a heredoc opener and the lines up to `true` for
+    the heredoc's. Refused as `<open quote>`, failing closed: the shell
+    units are read one after the other, what each leaves open carried on
+    (`arithmetic_walk`, quote-aware, so a `((` in a quote over lines -- a
+    jq program in a single-quoted string -- is no arithmetic); a heredoc's
+    own lines are skipped. The units are read by `nested_walk` as well,
+    which reads a backtick's text as code: an arithmetic opened inside a
+    backtick left open over lines (``x=`(( 1 +``, then `1<<true )) || :`,
+    then `` ` ``) is refused so too. A `<<` in an arithmetic opened on its
+    own line is `stray_at`'s.
+    """
+    out: list[int] = []
+    stack: tuple[str, ...] = ()
+    # Read by `nested_walk` too, which reads a backtick's text as code: an
+    # arithmetic opened inside a backtick left open over lines (``x=`(( 1
+    # +``, then `1<<true )) || :`, then `` ` ``), and a `$((` read as a `$(`
+    # and a subshell's `(` (`: "$((true); (( 1 +`).
+    nested: tuple[str, ...] | None = () if any(
+        ("((" in unit.text or "$[" in unit.text) for unit in units if unit.lang == "sh") else None
+    for k, unit in enumerate(units):
+        if unit.lang != "sh":
+            continue
+        # The fewest arithmetic contexts open from the line's start to the
+        # `<<`: one carried from a line before is open there still.
+        if arithmetic_depth(stack) and any(walk_prefix(arithmetic_walk, unit.text, m.start(), stack)[2] > 0
+                                           for m in HEREDOC.finditer(unit.text)):
+            out.append(k)
+        elif nested is not None and arithmetic_depth(nested) \
+                and any(walk_prefix(nested_arithmetic_walk, unit.text, m.start(), nested)[2] > 0
+                        for m in HEREDOC.finditer(unit.text)):
+            out.append(k)
+        stack = arithmetic_walk(unit.text, stack)[0]
+        if nested is not None:
+            nested = nested_walk(unit.text, nested)[0]
+    return out
+
+
+def heredoc_in_carried_backtick_text(units: list[Logical]) -> list[int]:
+    """The shell units holding a `<<` inside a quote or `${` a line before left open inside a backtick (#523).
+
+    bash finds a backtick's close before it reads its text, so the text is
+    read as one, over line ends too, and a `<<` in a quote or `${` it holds
+    is text (``x=`: ${y:-a``, then `<<true }`, then `` ` ``; ``x=`: "$(echo
+    "a``, then `<<true ")"`); the guard reads that line on its own, takes the
+    `<<` for a heredoc opener and the lines up to `true` for the heredoc's.
+    Outside a backtick the readings before #523 read such a quote on over
+    the line end (`quote_joined`); inside one they read only its close.
+    Refused as `<open quote>`, failing closed, where a quote or `${` carried
+    in stays open from the line's start to the `<<`, the innermost context
+    there is text and a backtick is open -- read as
+    `heredoc_in_carried_arithmetic` reads the units (`nested_walk`, carried
+    from line to line). A `<<` in an arithmetic or a subscript carried in is
+    that function's or `heredoc_in_carried_subscript`'s.
+    """
+    if not any("`" in unit.text for unit in units if unit.lang == "sh") \
+            or not any(HEREDOC.search(unit.text) for unit in units if unit.lang == "sh"):
+        return []
+    out: list[int] = []
+    stack: tuple[str, ...] = ()
+    for k, unit in enumerate(units):
+        if unit.lang != "sh":
+            continue
+        if "`" in stack and any(c in STRAY_HEREDOC_CONTEXTS for c in stack):
+            for m in HEREDOC.finditer(unit.text):
+                opened, _, low = walk_prefix(nested_quote_walk, unit.text, m.start(), stack)
+                if low > 0 and "`" in opened and opened[-1] in NESTED_TEXT_CONTEXTS:
+                    out.append(k)
+                    break
+        stack = nested_walk(unit.text, stack)[0]
+    return out
+
+
+def heredoc_in_carried_subscript(units: list[Logical]) -> list[int]:
+    """The shell units holding a `<<` inside an array subscript a line before left open (#523).
+
+    bash reads a subscript on over the line end as one word, and a `<<` in
+    it is text (`a[1+`, then `1<<true]=x`); the guard reads that line on its
+    own, takes the `<<` for a heredoc opener and the lines up to `true` for
+    the heredoc's. So too a subscript opened in a compound assignment a
+    line before left open (`a=(1`, then `[1<<true]=x)`), and a subscript
+    opened on the line after a word that ends what a line before left open
+    (`a[1+`, then `1]=x b[1<<true]=y`; `x=$[1 +`, then `1] a[1<<true]=y`):
+    whether that word was an assignment, `nested_walk` can't tell, and reads
+    the next as a command's first, failing closed. Refused as `<open
+    quote>`, failing closed, read as `heredoc_in_carried_arithmetic` reads
+    the arithmetic (`nested_walk`, quote-aware). A `<<` in a subscript
+    opened on a line that starts with nothing left open is `nested_stray`'s.
+    """
+    if not any("[" in unit.text for unit in units if unit.lang == "sh") \
+            or not any(HEREDOC.search(unit.text) for unit in units if unit.lang == "sh"):
+        return []
+    out: list[int] = []
+    stack: tuple[str, ...] = ()
+    for k, unit in enumerate(units):
+        if unit.lang != "sh":
+            continue
+        # A subscript carried in, or one the line opens where the carried
+        # contexts make the walk read a command's first position that the
+        # line read on its own (`nested_stray`) doesn't.
+        carried = any(c in ("s[", "=(") for c in stack)
+        if stack and any(subscript_depth(walk_prefix(nested_walk, unit.text, m.start(), stack)[0])
+                         and (carried or not subscript_depth(walk_prefix(nested_walk, unit.text, m.start())[0]))
+                         for m in HEREDOC.finditer(unit.text)):
+            out.append(k)
+        stack = nested_walk(unit.text, stack)[0]
+    return out
+
+
+def heredoc_ended_by_backtick(units: list[Logical]) -> list[int]:
+    """The shell units opening a heredoc in a backtick left open over the line end, closed on a heredoc line (#523).
+
+    bash finds a backtick's close before it reads its text, so a heredoc
+    opened in it ends at that close, delimited by end-of-file, and the
+    lines after the close are statements (``x=`cat <<EOF``, then `` ` ``,
+    then `echo "$v"` and `EOF`); the guard reads them as the heredoc's, up
+    to its delimiter. Refused as `<open quote>`, failing closed, where a
+    line the guard reads as the heredoc's holds a backtick that closes
+    (`backtick_closes`) and a backtick is open at the end of the opener's
+    line -- read as `heredoc_in_carried_subscript` reads the units
+    (`nested_walk`, carried from line to line). A backtick closed on the
+    opener's own line is `nested_stray`'s; one closed after the delimiter
+    ends the heredoc first, as the guard reads it (``x=`cat <<EOF``, the
+    heredoc, then `` ` ``).
+    """
+    if not any("`" in unit.text for unit in units) \
+            or not any(HEREDOC.search(unit.text) for unit in units if unit.lang == "sh"):
+        return []
+    closing = {unit.origin for unit in units
+               if unit.lang != "sh" and unit.origin >= 0 and backtick_closes(unit.text, 0)}
+    out: list[int] = []
+    stack: tuple[str, ...] = ()
+    for k, unit in enumerate(units):
+        if unit.lang != "sh":
+            continue
+        stack = nested_walk(unit.text, stack)[0]
+        if k in closing and "`" in stack:
+            out.append(k)
+    return out
+
+
+def tight_units(units: list[Logical]) -> list[Logical]:
+    """`units`, each shell unit's text as bash joins it where STRAY_TIGHT holds it (`tight_lines`, #523)."""
+    tight = STRAY_TIGHT.get()
+    if not tight:
+        return units
+    return [replace(unit, text=tight[unit.text][0]) if unit.lang == "sh" and unit.text in tight else unit
+            for unit in units]
+
+
+def split_heredoc_openers(units: list[Logical]) -> list[int]:
+    """The shell units whose heredoc opener or redirect a line continuation inside a word splits, under STRAY_TIGHT (#523).
+
+    bash joins a line at a backslash before its end with nothing, the guard
+    with a space (`logical_lines`): `cat <\\`, then `<EOF`, opens a heredoc
+    in bash and none in the guard's reading; `cat <<E\\`, then `F`, one
+    delimited by `EF`, not `E`; `cat <<EOF >/dev/null >\\`, then `&2`, sends
+    the heredoc to stderr, where the guard reads a file named `&2`. Refused
+    as `<heredoc opener>`, failing closed, where a `<<` bash reads as an
+    opener (`stray_at`) or its delimiter spans such a join (`tight_lines`),
+    or the line opens a heredoc and such a join splits a redirect operator
+    (`>` and `&2`, `2` and `>&1`, `{fd}` and `>f`).
+    """
+    tight = STRAY_TIGHT.get()
+    if not tight:
+        return []
+    out: list[int] = []
+    for k, unit in enumerate(units):
+        if unit.lang != "sh" or unit.text not in tight:
+            continue
+        joined, where = tight[unit.text]
+        back = {p: t for t, p in enumerate(where[:-1]) if p is not None}
+        token = STRAY_TIGHT.set(None)
+        try:
+            # Where a join puts two characters side by side that the guard's
+            # reading has a space between: a redirect operator split there.
+            joins = [joined[p - 1:p + 1] for p in back if p - 1 in back and back[p - 1] != back[p] - 1]
+            redirect = any((a in "<>&|" or a.isdigit() or a == "}") and b in "<>&|" for a, b in joins)
+            for m in HEREDOC.finditer(joined):
+                split = redirect or any(p not in back or (p > m.start() and back.get(p - 1, -2) != back[p] - 1)
+                                        for p in range(m.start(), m.end()))
+                if split and not stray_at(joined, m.start(), (), scan_prefix(joined, m.start())):
+                    out.append(k)
+                    break
+        finally:
+            STRAY_TIGHT.reset(token)
+    return out
 
 
 def heredoc_pipe_logs(text: str) -> bool:
@@ -2623,6 +3081,517 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
     return tuple(open_), None, low
 
 
+# What `arithmetic_walk` reads as arithmetic: a `((` or `$((` (`for ((` too)
+# and a `$[` (#523). bash reads either as one word up to its close, over line
+# ends too, and a `<<` in it is a shift.
+ARITHMETIC_CONTEXTS = frozenset({"((", "$["})
+
+
+def arithmetic_depth(stack: tuple[str, ...]) -> int:
+    """How many arithmetic contexts (ARITHMETIC_CONTEXTS) `stack` holds open (#523)."""
+    return sum(1 for c in stack if c in ARITHMETIC_CONTEXTS)
+
+
+# How far past an index `arithmetic_walk` and `nested_walk` look to read
+# it (`>&-` and the character after it, at most five), with room to spare.
+WALK_LOOKAHEAD = 8
+
+
+class WalkCheckpoint:
+    """A walker's state at the start of a step, to read a longer prefix of the same text on from (#523).
+
+    Taken where every step before it looked only at characters inside the
+    prefix then read -- at least WALK_LOOKAHEAD before its end --, so each of
+    those steps reads a longer prefix the same: a walk resumed from it ends
+    as a walk from the text's start does. `state` is the one the walk starts
+    from (None: the text's start), `window` where it may take a new one,
+    `saved` the one it took.
+    """
+
+    __slots__ = ("state", "window", "saved")
+
+    def __init__(self, state: tuple | None, window: tuple[int, int]) -> None:
+        self.state = state
+        self.window = window
+        self.saved: tuple | None = None
+
+
+@lru_cache(maxsize=256)
+def _walk_checkpoints(walk: Callable, text: str, stack: tuple[str, ...]) -> tuple[list[int], list[tuple]]:
+    """The checkpoints taken on a text so far: the shortest prefix each holds for, ascending, and their states."""
+    return [], []
+
+
+def walk_prefix(walk: Callable, text: str, at: int, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int, int]:
+    """`walk(text[:at], stack)` for `arithmetic_walk` or `nested_walk`, resumed from an earlier call's checkpoint (#523).
+
+    A caller asks for the prefix up to each `<<` of a line in turn, and
+    once per reading: read from the line's start each time, that is
+    quadratic in the `<<` count. Each call resumes from the latest
+    checkpoint that holds for its prefix and keeps the one it takes.
+    """
+    lengths, states = _walk_checkpoints(walk, text, stack)
+    k = bisect_right(lengths, at)
+    checkpoint = WalkCheckpoint(states[k - 1] if k else None, (at - 2 * WALK_LOOKAHEAD, at - WALK_LOOKAHEAD))
+    out = walk(text[:at], stack, checkpoint=checkpoint)
+    if checkpoint.saved is not None and (not k or lengths[k - 1] != at):
+        lengths.insert(k, at)
+        states.insert(k, checkpoint.saved)
+    return out
+
+
+@lru_cache(maxsize=256)
+def _backticks(text: str) -> tuple[list[int], list[int], list[bool]]:
+    """The backticks of a text, where the run of backslashes before each starts, and whether one from each on is unescaped."""
+    ticks, starts = [], []
+    for q, c in enumerate(text):
+        if c == "`":
+            r = q
+            while r > 0 and text[r - 1] == "\\":
+                r -= 1
+            ticks.append(q)
+            starts.append(r)
+    unescaped = [False] * (len(ticks) + 1)
+    for k in range(len(ticks) - 1, -1, -1):
+        unescaped[k] = unescaped[k + 1] or (ticks[k] - starts[k]) % 2 == 0
+    return ticks, starts, unescaped
+
+
+def backtick_closes(text: str, at: int) -> bool:
+    """A backtick at or after text[at] that an even run of backslashes from `at` on precedes (#523).
+
+    Where one is, `nested_walk` from text[at] on, with a backtick open,
+    closes it: it steps over a backslash and the character after it, and
+    otherwise only over characters that are no backslash or backtick (`$(`,
+    `$((`, `>&-` ...) or up to a backtick (a comment's), so it reaches each
+    backtick but an escaped one, and the first it reaches closes the
+    backtick open. Where none is, `nested_stray` walks the rest of the line.
+    """
+    ticks, starts, unescaped = _backticks(text)
+    k = bisect_left(ticks, at)
+    if k == len(ticks):
+        return False
+    return (ticks[k] - max(starts[k], at)) % 2 == 0 or unescaped[k + 1]
+
+
+def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
+                    mark: int | None = None,
+                    checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+    """The contexts a shell text leaves open, arithmetic among them, read on from `stack` (#523).
+
+    Read as `context_walk` reads quotes and substitutions, and besides: a
+    `((` (also `$((`) and a `$[` open an arithmetic context (ARITHMETIC_CONTEXTS),
+    inside which a `(` or `[` deepens it, a `#` is text and a `<<` a shift; a
+    `))` closes a `((`, a `]` a `$[`. A `((` closed by a single `)` was two
+    subshell parentheses (`((cd a) )`): no arithmetic. Inside a backtick
+    only its close is read, as `context_walk` reads it.
+
+    Returns the contexts open at the end, the arithmetic depth (the count of
+    ARITHMETIC_CONTEXTS open) at text[mark] (at the start without a mark),
+    and the fewest arithmetic contexts open at any point from the mark on.
+    Without a mark, `checkpoint` resumes the walk (`walk_prefix`).
+    """
+    open_ = list(stack)
+
+    def depth() -> int:
+        return arithmetic_depth(tuple(open_))
+
+    at_mark = depth()
+    low = at_mark
+    marked = mark is None or mark <= 0
+    i = 0
+    if checkpoint is not None and checkpoint.state is not None:
+        i, saved, at_mark, low = checkpoint.state
+        open_[:] = saved
+    while i < len(text):
+        if checkpoint is not None and checkpoint.window[0] <= i <= checkpoint.window[1]:
+            checkpoint.saved = (i, tuple(open_), at_mark, low)
+        if not marked and i >= mark:
+            marked = True
+            at_mark = low = depth()
+        c = text[i]
+        top = open_[-1] if open_ else None
+        step = 1
+        if top in ("'", "$'"):
+            if c == "\\" and top == "$'":
+                step = 2
+            elif c == "'":
+                open_.pop()
+        elif c == "\\":
+            step = 2
+        elif top == "`":
+            if c == "`":
+                open_.pop()
+        elif top in ARITHMETIC_CONTEXTS or top in ("a(", "a["):
+            if text.startswith(("$((", "$["), i):
+                open_.append("((" if text[i + 1] == "(" else "$[")
+                step = 3 if text[i + 1] == "(" else 2
+            elif text.startswith(("$(", "${"), i):
+                open_.append(text[i + 1])
+                step = 2
+            elif c in "'\"`":
+                open_.append(c)
+            elif c == "(":
+                open_.append("a(")
+            elif c == ")":
+                if top == "a(":
+                    open_.pop()
+                elif top == "((":
+                    open_.pop()
+                    if text.startswith("))", i):
+                        step = 2
+                    elif open_ and open_[-1] == "(":
+                        open_.append("(")  # `$((cd a) )`: a subshell in a substitution
+            elif c == "[":
+                open_.append("a[")
+            elif c == "]" and top in ("a[", "$["):
+                open_.pop()
+        elif top == '"':
+            if c == '"':
+                open_.pop()
+            elif c == "`":
+                open_.append("`")
+            elif text.startswith("$((", i):
+                open_.append("((")
+                step = 3
+            elif text.startswith("$[", i):
+                open_.append("$[")
+                step = 2
+            elif text.startswith(("$(", "${"), i):
+                open_.append(text[i + 1])
+                step = 2
+        elif c == "#" and top != "{" and (i == 0 or text[i - 1] in " \t;&|()"):
+            break  # a comment to the line end: what is open stays open
+        elif text.startswith("$'", i):
+            open_.append("$'")
+            step = 2
+        elif text.startswith("$((", i):
+            open_.append("((")
+            step = 3
+        elif text.startswith("$[", i):
+            open_.append("$[")
+            step = 2
+        elif text.startswith(("$(", "<(", ">(", "${"), i):
+            open_.append(text[i + 1])
+            step = 2
+        elif c in "'\"`":
+            open_.append(c)
+        elif text.startswith("((", i) and top in (None, "("):
+            open_.append("((")
+            step = 2
+        elif top == "(" and c in "()":
+            if c == "(":
+                open_.append("(")
+            else:
+                open_.pop()
+        elif top == "{" and c == "}":
+            open_.pop()
+        i += step
+        if marked:
+            low = min(low, depth())
+    if not marked:
+        at_mark = low = depth()
+    return tuple(open_), at_mark, low
+
+
+# What `nested_walk` reads (#523): an array subscript, `s[`, and an array's
+# compound assignment, `=(` (`a=(`, `a+=(`, a `declare`'s argument too).
+SUBSCRIPT_CONTEXTS = frozenset({"s["})
+BACKTICK_CONTEXTS = frozenset({"`"})
+# The contexts `nested_walk` reads as text, in which a `<<` opens no heredoc:
+# quotes, `${`, arithmetic and an array subscript.
+NESTED_TEXT_CONTEXTS = frozenset({"'", '"', "$'", "{", "((", "$[", "a(", "a[", "s["})
+# The contexts it reads as code: a `$(`, `<(`, `>(` or subshell, a backtick
+# and a compound assignment's word list.
+NESTED_CODE_CONTEXTS = frozenset({"(", "`", "=("})
+# A word bash reads as an assignment (`a=x`, `a+=x`, `a[1]=x`), and the words
+# after which the next one is a command's first: an assignment keeps it so.
+ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=", re.S)
+NAME_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+COMMAND_STARTERS = frozenset({"!", "{", "coproc", "do", "elif", "else", "if", "then", "time", "until", "while"})
+# A redirect operator at a word's start (`>`, `>>`, `<<-`, `<&`, `>|`, ...).
+# Its own name: `REDIRECT_OPERATOR` below is another pattern.
+WALK_REDIRECT_OPERATOR = re.compile(r"<<<|<<-?|<>|<&-?|>&-?|>>|>\||<|>")
+# A redirect's descriptor written right before its operator: a number or a
+# `{name}` bash assigns one to (`2>f`, `{fd}>f`).
+REDIRECT_DESCRIPTOR = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def subscript_depth(stack: tuple[str, ...]) -> int:
+    """How many array subscripts (SUBSCRIPT_CONTEXTS) `stack` holds open (#523)."""
+    return sum(1 for c in stack if c in SUBSCRIPT_CONTEXTS)
+
+
+def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
+                counted: frozenset[str] = SUBSCRIPT_CONTEXTS,
+                checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+    """The contexts a shell text leaves open, read inside backticks and array subscripts too, on from `stack` (#523).
+
+    Read as `arithmetic_walk` reads quotes, substitutions and arithmetic,
+    and besides:
+
+    * a backtick's text is read as code -- its quotes, substitutions and
+      subscripts -- and the first backtick not escaped closes it, whatever
+      is open inside (bash finds a backtick's close before it reads its
+      text: ``: `echo 'a`' `` leaves a `'` open);
+    * a word that is a name in a command's first position -- at its start,
+      after `;`, `&`, `|`, `(`, a reserved word that starts one (`if`,
+      `then`, `do`, `!`, `{`, `time`, `time -p --` ...), `coproc NAME` up
+      to a redirect, a case pattern's `)` -- one inside a `$(`, `<(` or
+      `>(` that opened a `case` no `esac` closed yet is the pattern's, no
+      close (`$(case x in x) a[...]=x;; esac)`; an `esac` right after a
+      pattern's `|` is a pattern) -- or an assignment, redirects skipped
+      (`2>f`, `{fd}>f`, `>&-`) --
+      and, failing closed where the walk can't tell, after a word started
+      before the text (in a context `stack` carried in: `1]=x` read on
+      from `s[`), after a `)` that closes a subshell or nothing the walk
+      saw open, and after a reserved word that is an argument (`: if`)
+      -- opens an array subscript, `s[`, at its `[` (`a[1<<true]=x`, also
+      without `=`), bash reads up to the matching `]` as one word, over line
+      ends too; so does a word starting with `[` inside a compound
+      assignment's `(` (`a=([1<<true]=x)`, `declare a=(`). Inside a subscript
+      a `[` deepens it and a `#` is text. A name in another place is no
+      subscript: `echo a[1<<true]` opens a heredoc.
+
+    Returns the contexts open at the end, the count of the contexts in
+    `counted` (the subscripts by default) open at text[mark] (at the start
+    without a mark), and the fewest of them open at any point from the mark
+    on. Without a mark, `checkpoint` resumes the walk (`walk_prefix`): one
+    taken on a walk with the same `counted`, as each walk `walk_prefix`
+    resumes counts the same (`nested_arithmetic_walk` the arithmetic).
+    """
+    open_ = list(stack)
+    count = sum(1 for c in open_ if c in counted)
+    # Per code context opened: the state of the level it was opened in.
+    levels: dict[int, tuple[bool, int | None, bool, int, str]] = {}
+    # The command position, where the current word starts (-1: before the
+    # text) and whether it is a redirect's, the level's word before (`last`)
+    # and the `case` compounds it opened and hasn't closed with `esac`.
+    cmd, redirect, pending, last, cases = True, False, False, "", 0
+    word: int | None = -1 if open_ and open_[-1] not in NESTED_CODE_CONTEXTS else None
+
+    def push(context: str) -> None:
+        nonlocal count, cmd, word, redirect, pending, cases, last
+        if context in NESTED_CODE_CONTEXTS:
+            levels[len(open_)] = (cmd, word, redirect, cases, last)
+            cmd, word, redirect, pending, cases, last = True, None, False, False, 0, ""
+        open_.append(context)
+        count += context in counted
+
+    def pop(to: int) -> None:
+        nonlocal count, cmd, word, redirect, cases, last
+        while len(open_) > to:
+            context = open_.pop()
+            count -= context in counted
+            if context in NESTED_CODE_CONTEXTS:
+                # A context carried in from before the text: what it was
+                # opened in is unknown, read as a word that may keep the
+                # command position (`end`), failing closed.
+                cmd, word, redirect, cases, last = levels.pop(len(open_), (True, -1, False, 0, ""))
+
+    def start(i: int) -> None:
+        nonlocal word, redirect, pending
+        if word is None:
+            word, redirect, pending = i, pending, False
+
+    def end(i: int) -> None:
+        nonlocal cmd, word, redirect, last, cases
+        if word is None:
+            return
+        spelled = text[max(word, 0):i]
+        if cmd and not redirect and word >= 0:
+            # A `case` opened and an `esac` closing it, each a command's first
+            # word; one after a pattern's `|` is a pattern (`y|esac)`).
+            if spelled == "case":
+                cases += 1
+            elif spelled == "esac" and cases and last != "|":
+                cases -= 1
+        if redirect or word < 0 or ASSIGNMENT_WORD.match(spelled):
+            # A redirect's word or an assignment: the next is in the same
+            # place. So too, failing closed, a word started before the text
+            # (`a[1+`, then `1]=x b[...`): whether it was an assignment, the
+            # walk can't tell.
+            if last.startswith("coproc ") and not redirect:
+                spelled = last  # `coproc N b=1 a[...]=x`
+        elif spelled in COMMAND_STARTERS or (spelled == "-p" and last == "time") \
+                or (spelled == "--" and cmd and last in ("time", "-p")):
+            cmd = True  # `time -p -- a[...]=x`: `--` ends `time`'s options
+        elif last == "coproc":
+            # bash reads the words after `coproc NAME` in a command's first
+            # position too, up to a redirect (`coproc : a[...]=x`, `coproc N
+            # b=1 a[...]=x`; not `coproc : >f a[...]=x`): NAME may name the
+            # coprocess.
+            cmd, spelled = True, "coproc " + spelled
+        else:
+            cmd = False
+        last, word, redirect = spelled, None, False
+
+    at_mark = low = count
+    marked = mark is None or mark <= 0
+    i = 0
+    if checkpoint is not None and checkpoint.state is not None:
+        i, saved, count, saved_levels, cmd, redirect, pending, last, word, cases, at_mark, low = checkpoint.state
+        open_[:] = saved
+        levels.update(saved_levels)
+    while i < len(text):
+        if checkpoint is not None and checkpoint.window[0] <= i <= checkpoint.window[1]:
+            checkpoint.saved = (i, tuple(open_), count, dict(levels), cmd, redirect, pending, last, word, cases,
+                                at_mark, low)
+        if not marked and i >= mark:
+            marked = True
+            at_mark = low = count
+        c = text[i]
+        top = open_[-1] if open_ else None
+        step = 1
+        if c == "\\" and (top != "'" or "`" in open_):
+            if top is None or top in NESTED_CODE_CONTEXTS:
+                start(i)
+            step = 2
+        elif c == "`" and "`" in open_:
+            pop(len(open_) - 1 - open_[::-1].index("`"))  # the first backtick closes it
+        elif top in ("'", "$'"):
+            if c == "'":
+                pop(len(open_) - 1)
+        elif top is not None and top not in NESTED_CODE_CONTEXTS:
+            if top != '"' and c == "'":
+                push("'")
+            elif top != '"' and text.startswith("$'", i):
+                push("$'")
+                step = 2
+            elif c == '"' and top == '"':
+                pop(len(open_) - 1)
+            elif c == '"':
+                push('"')
+            elif c == "`":
+                push("`")
+            elif text.startswith(("$((", "$["), i):
+                push("((" if text[i + 1] == "(" else "$[")
+                step = 3 if text[i + 1] == "(" else 2
+            elif text.startswith(("$(", "${"), i):
+                push(text[i + 1])
+                step = 2
+            elif top == "{":
+                if c == "}":
+                    pop(len(open_) - 1)
+            elif top == "s[":
+                if c == "[":
+                    push("s[")
+                elif c == "]":
+                    pop(len(open_) - 1)
+            elif top != '"':  # arithmetic, read as `arithmetic_walk` reads it
+                if c == "(":
+                    push("a(")
+                elif c == ")" and top in ("a(", "(("):
+                    pop(len(open_) - 1)
+                    if top == "((":
+                        if text.startswith("))", i):
+                            step = 2
+                        else:
+                            push("(")  # `((cd a) )`: two subshells
+                elif c == "[":
+                    push("a[")
+                elif c == "]" and top in ("a[", "$["):
+                    pop(len(open_) - 1)
+        elif c in " \t":
+            end(i)
+        elif c == "#" and word is None:
+            if "`" not in open_:
+                break  # a comment to the line end: what is open stays open
+            close = text.find("`", i)  # in a backtick, a comment ends at its close
+            if close < 0:
+                break
+            step = close - i
+        elif text.startswith(("&>", "<(", ">("), i) or c in "<>":
+            if c in "<>" and text[i + 1:i + 2] == "(":
+                start(i)
+                push("(")  # a process substitution: a word
+                step = 2
+            else:
+                if word is not None and not (word >= 0 and REDIRECT_DESCRIPTOR.fullmatch(text, word, i)):
+                    end(i)  # a word before it, not its descriptor (`a<b`, not `2>` or `{fd}>`)
+                if last.startswith("coproc "):
+                    cmd = False  # a redirect ends what `coproc NAME` reads as a command's first words
+                operator = WALK_REDIRECT_OPERATOR.match(text, i + (c == "&"))
+                step = (c == "&") + (len(operator.group()) if operator else 1)
+                word, last = None, ""
+                if operator is not None and operator.group() in ("<&-", ">&-") \
+                        and (i + step == len(text) or text[i + step] in " \t"):
+                    pending = False  # a close (`>&-`): no target word follows
+                elif i + step < len(text) and text[i + step] not in " \t":
+                    word, redirect, pending = i + step, True, False
+                else:
+                    pending = True
+        elif c in ";&|\n":
+            end(i)
+            cmd, pending = True, False
+            if c == "|":
+                last = "|"
+        elif c == "(":
+            if word is not None and word >= 0 and ASSIGNMENT_WORD.fullmatch(text[word:i]):
+                push("=(")  # a compound assignment: the word goes on after its `)`
+            elif word is None and text.startswith("((", i):
+                start(i)
+                push("((")
+                step = 2
+            else:
+                end(i)
+                push("(")
+        elif c == ")":
+            end(i)
+            if cases and top == "(":
+                # A pattern's `)` of a `case` this level opened, not its close
+                # (`$(case x in x) a[...]=x;; esac)`).
+                cmd = True
+            elif top in ("(", "=("):
+                pop(len(open_) - 1)
+                if top == "(" and word is None:
+                    # A subshell's or a case pattern's `(x)` close, no word's:
+                    # a word after it is a command's first or a syntax error.
+                    cmd = True
+            else:
+                cmd = True  # a case pattern's `x)`, or a close of what the walk didn't see open
+        elif text.startswith(("$((", "$["), i):
+            start(i)
+            push("((" if text[i + 1] == "(" else "$[")
+            step = 3 if text[i + 1] == "(" else 2
+        elif text.startswith(("$(", "${"), i):
+            start(i)
+            push(text[i + 1])
+            step = 2
+        elif text.startswith("$'", i):
+            start(i)
+            push("$'")
+            step = 2
+        elif c in "'\"`":
+            start(i)
+            push(c)
+        elif c == "[" and ((top == "=(" and word is None)
+                           or (top != "=(" and cmd and word is not None and word >= 0
+                               and not redirect and NAME_WORD.fullmatch(text[word:i]))):
+            start(i)
+            push("s[")
+        else:
+            start(i)
+        i += step
+        if marked:
+            low = min(low, count)
+    if not marked:
+        at_mark = low = count
+    return tuple(open_), at_mark, low
+
+
+def nested_arithmetic_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
+                           checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+    """`nested_walk` with the arithmetic contexts (ARITHMETIC_CONTEXTS) counted, a walk of its own to `walk_prefix` (#523)."""
+    return nested_walk(text, stack, mark, ARITHMETIC_CONTEXTS, checkpoint)
+
+
+def nested_quote_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
+                      checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+    """`nested_walk` with the quotes and `${` (STRAY_HEREDOC_CONTEXTS) counted, a walk of its own to `walk_prefix` (#523)."""
+    return nested_walk(text, stack, mark, STRAY_HEREDOC_CONTEXTS, checkpoint)
+
+
 def ansi_escapes_blanked(text: str) -> str:
     """The text with each escaped quote inside a `$'...'` string replaced by `_` (#520).
 
@@ -2738,20 +3707,30 @@ def real_heredoc(piece: str, stack: tuple[str, ...]) -> re.Match | None:
     Inside a `$(` or a backtick left open over the line end a `<<` opens a
     heredoc (`x=$(cat <<EOF`); inside a quote it is text (`: "`, then `cat
     <<EOF`). Under STRAY_SKIPPED, one in a `${...}`, a comment or arithmetic
-    on the same line is text too (`stray_at`). Not so read (see "Not
-    covered" in the module docstring, #520): a `<<` inside a backtick closed
-    on the same line (``: `cat <<true` ``), whose heredoc bash ends at the
-    backtick's end, not on the lines after it; one inside a quote inside a
-    backtick (``: `echo "<<true"` ``); and one inside a `((` or `$((` opened
-    on an earlier line -- each is still taken for an opener here.
+    on the same line is text too (`stray_at`); under STRAY_EXTENDED one in a
+    `$[` or after an odd run of backslashes, and under STRAY_NESTED one in a
+    quote or `${` inside a backtick (``: `echo "<<true"` ``), in a backtick
+    closed on the same line (``: `cat <<true` ``) or in an array subscript
+    (#523). One inside a `((`, `$((`, `$[` or subscript opened on an earlier
+    line is still taken for an opener here; `_audit_body` refuses that line
+    (`heredoc_in_carried_arithmetic`, `heredoc_in_carried_subscript`).
     """
     skipped = STRAY_SKIPPED.get()
+    # `context_scan(piece[:m.start()], stack)`, carried along the line from
+    # one `<<` to the next instead of read from the line start for each
+    # (#523): a `<<` is a no-op to the scan, so the text up to one and the
+    # text from it on read as the whole; after a comment nothing more is read.
+    scanned: tuple[tuple[str, ...], int | None] = (stack, None)
+    done = 0
     for m in HEREDOC.finditer(piece):
+        if scanned[1] is None:
+            scanned = context_scan(piece[done:m.start()], scanned[0])
+            done = m.start()
         if skipped:
-            if not stray_at(piece, m.start(), stack):
+            if not stray_at(piece, m.start(), stack, scanned):
                 return m
             continue
-        contexts = open_contexts(piece[:m.start()], stack)
+        contexts = scanned[0]
         if not contexts or contexts[-1] not in QUOTED_CONTEXTS:
             return m
     return None
@@ -2792,8 +3771,10 @@ def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) ->
     as `<open quote>` (`opens_after_heredoc`), not read on. A `<<` inside a
     quote is text: on a line joined on, the unit's heredoc opener is the
     first one outside a quote (`real_heredoc`) -- under STRAY_SKIPPED
-    outside a `${...}`, a comment and arithmetic too (`stray_at`), on the
-    unit's first line as well, where `match` is otherwise the first `<<` as
+    outside a `${...}`, a comment and arithmetic too, and under
+    STRAY_EXTENDED and STRAY_NESTED outside what they read as text (#523)
+    (`stray_at`), on the unit's first line as well, where `match` is
+    otherwise the first `<<` as
     the line's own reading takes it. A joined unit's `$'...'` strings are
     read with their escaped quotes blanked (`ansi_escapes_blanked`), so `:
     $'a\\'`, then `'; unset X` reads as bash reads it too. Each physical line is read once, carried
@@ -3273,10 +4254,11 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
 # and through `logged_prints`, `_logged_prints` a process substitution's
 # once per backtick reading --, so without it every nesting level doubled
 # the reading: `echo "$V" $($($(...` took time exponential in the number of
-# `$(` or `<(` left open. Scoped to the outermost call, and keyed on the
-# trusted file targets and directories `audit_body` sets for the body
-# (`FILE_TARGETS`, `TRUSTED_DIRS`), which the reading depends on: nothing
-# read for one body is reused for another.
+# `$(` or `<(` left open. Scoped to the outermost call -- in `audit_body`
+# to all readings of the body, as none of their flags reaches the reading
+# (#523) -- and keyed on the trusted file targets and directories
+# `audit_body` sets for the body (`FILE_TARGETS`, `TRUSTED_DIRS`), which the
+# reading depends on: nothing read for one body is reused for another.
 PRINTS_MEMO: ContextVar[dict | None] = ContextVar("PRINTS_MEMO", default=None)
 
 
@@ -4967,8 +5949,12 @@ class Checker:
         # the lines it goes on over (#520).
         self.continued = quote_continuations(self.units)
         self.continuation_of = {j: continued for continued in self.continued.values() for j, _ in continued.lines}
-        # Lines of a group or compound into an env file (`printed_segment`).
-        self.envfile_groups = redirected_groups(self.units)[1]
+        # `redirected_groups` of the units, read once: it reads only their
+        # text and language, which nothing changes after `inherit_group_dest`,
+        # and the file targets, which hold for the whole body (#523). Lines of
+        # a group or compound into an env file (`printed_segment`).
+        self.groups = redirected_groups(self.units)
+        self.envfile_groups = self.groups[1]
         self._consumed: dict[int, list[tuple[int, int]]] | None = None
         self._heredoc_ids = list(range(len(self.units)))
         for j in range(1, len(self.units)):
@@ -5496,7 +6482,7 @@ class Checker:
         line only; `summary_shell` then reads the statements that write there.
         A heredoc line likewise by its opener's line (#513).
         """
-        _, _, grouped, _ = redirected_groups(self.units)
+        _, _, grouped, _ = self.groups
         out = []
         for k, unit in enumerate(self.units):
             if is_comment_unit(unit) or not unit.text.strip() or self.helper_line(k):
@@ -5532,7 +6518,7 @@ class Checker:
         # A summary write inside a substitution: its body read as a line of
         # its own, outside any group (#515).
         names = [name for body in summary_substitutions(unit.text) for name in self.summary_text(body, k, False)]
-        _, _, grouped, _ = redirected_groups(self.units)
+        _, _, grouped, _ = self.groups
         names += self.summary_text(unit.text, k, k in grouped)
         names += self.code_summary(k)
         continued = self.continued.get(k)
@@ -5559,12 +6545,13 @@ class Checker:
         time (`$e '...'`, `$e "eval '...'"`, `$(echo eval) '...'`), failing
         closed -- but for the rest of a quote opened on a line before, which
         names the file outside quotes and leaves one open (`" >>
-        "$GITHUB_STEP_SUMMARY"`): the reading of #520 joins it on. Not so
-        where a backtick or a `${` stays open over the line end and the
-        command word is built at run time (`e=eval`, then ``$e exec 1\\>\\>
-        \\$GITHUB_STEP_SUMMARY ` ``, then `` ` ``): the joined reading splits
-        at the `;` inside the open context, and the summary write is not read
-        (see "Not covered" in the module docstring).
+        "$GITHUB_STEP_SUMMARY"`): the reading of #520 joins it on. That
+        exception holds only where a quote is the outermost context left open
+        or the command word is literal: a command word built at run time with
+        a backtick or a `${` left open over the line end (`e=eval`, then
+        ``$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY ` ``, then `` ` ``), whose
+        joined reading splits at the `;` inside the open context, is refused
+        as `<command output>` too (#523).
         """
         unit = self.units[k]
         if unit.lang != "sh" or is_comment(unit.text) or "GITHUB_STEP_SUMMARY" not in dequoted(unit.text):
@@ -5577,12 +6564,18 @@ class Checker:
                 codes = [code for code in statement_codes(statement) if "GITHUB_STEP_SUMMARY" in dequoted(code)]
                 for code in codes:
                     names += self.summary_text(code, k, False) if writes_summary(code) else [OUTPUT_NAME]
-                if codes or writes_summary(statement) \
-                        or ("GITHUB_STEP_SUMMARY" in bare and open_contexts(statement)):
-                    continue  # read by the summary rule; a quote's rest (`" >> "$GITHUB_STEP_SUMMARY"`): joined on
-                words = {dequoted(w).rsplit("/", 1)[-1] for w in shell_words(statement)}
+                if codes or writes_summary(statement):
+                    continue  # read by the summary rule
                 runtime = Bindings()
                 runtime.read_command_words(statement)  # `$e '...'`: any command, `eval` too
+                left = open_contexts(statement)
+                # A quote's rest (`" >> "$GITHUB_STEP_SUMMARY"`): joined on. Not
+                # so a statement whose command word is built at run time and
+                # whose outermost open context is a backtick or a `${` (#523).
+                if "GITHUB_STEP_SUMMARY" in bare and left \
+                        and not (runtime.unknown and left[0] not in QUOTED_CONTEXTS):
+                    continue
+                words = {dequoted(w).rsplit("/", 1)[-1] for w in shell_words(statement)}
                 if words & set(CODE_WORDS) or runtime.unknown:
                     names.append(OUTPUT_NAME)
         return names
@@ -6907,7 +7900,24 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     those readings is taken once more with such a `<<` opening no heredoc
     (STRAY_SKIPPED), so the lines up to its delimiter are read as the
     statements they are, and what any reading refuses is refused (#520).
+
+    The print readings (`PRINTS_MEMO`) are shared by all readings of the
+    body: they read a line's text and the body's trusted file targets,
+    none of the readings' flags, so a line every reading holds is read once
+    (#523).
     """
+    if PRINTS_MEMO.get() is not None:
+        return _audit_body_readings(body, siblings, entries, used)
+    memo = PRINTS_MEMO.set({})
+    try:
+        return _audit_body_readings(body, siblings, entries, used)
+    finally:
+        PRINTS_MEMO.reset(memo)
+
+
+def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
+                         used: set[Allowed] | None) -> list[dict]:
+    """`audit_body`'s readings, each once, what any refuses refused."""
     taken: list[int] = []
     token = STRAY_TAKEN.set(taken)
     try:
@@ -6920,7 +7930,99 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
             findings = _audit_readings(body, siblings, entries, used, findings)
         finally:
             STRAY_SKIPPED.reset(token)
+    if extended_strays(body.lines):
+        # A `<<` in a `$[` or after an escaping backslash (#523): read once
+        # more with it opening nothing too, the readings above unchanged.
+        tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True)
+        try:
+            findings = _audit_readings(body, siblings, entries, used, findings)
+        finally:
+            STRAY_EXTENDED.reset(tokens[1])
+            STRAY_SKIPPED.reset(tokens[0])
+    if nested_strays(body.lines):
+        # A `<<` in a quote inside a backtick, in a backtick closed on its
+        # line or in an array subscript (#523): read once more with it
+        # opening nothing too, the readings above unchanged.
+        tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
+        try:
+            findings = _audit_readings(body, siblings, entries, used, findings)
+        finally:
+            STRAY_NESTED.reset(tokens[2])
+            STRAY_EXTENDED.reset(tokens[1])
+            STRAY_SKIPPED.reset(tokens[0])
+    tight = tight_lines(body.lines) if "<" in "\n".join(body.lines) else {}
+    if tight and ("<<" in "\n".join(body.lines) or any("<<" in joined for joined, _ in tight.values())):
+        # A line joined at a backslash inside a word (#523): read once more
+        # as bash joins it -- with nothing -- wherever a `<<` is text, the
+        # readings above unchanged.
+        tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
+        tight_token = STRAY_TIGHT.set(tight)
+        try:
+            findings = _audit_readings(body, siblings, entries, used, findings)
+        finally:
+            STRAY_TIGHT.reset(tight_token)
+            STRAY_NESTED.reset(tokens[2])
+            STRAY_EXTENDED.reset(tokens[1])
+            STRAY_SKIPPED.reset(tokens[0])
     return findings
+
+
+def nested_strays(lines: list[str]) -> bool:
+    """A reading takes a `<<` for a heredoc opener that only STRAY_NESTED reads as text (#523).
+
+    ``: `echo "<<true"` ``, ``: `cat <<true` ``, `a[1<<true]=x`: bash reads
+    no heredoc there, and the lines up to `true` as statements. Told as
+    `extended_strays` tells its own, read under STRAY_EXTENDED with and
+    without STRAY_NESTED; only where the body holds a `<<` and a backtick,
+    or a `[` before a `<<` (on a line joined at a backslash too).
+    """
+    text = "\n".join(lines)
+    if "<<" not in text or ("`" not in text and "[" not in text[:text.rfind("<<")]):
+        return False
+    for flags in ((), (BASH_JOINS,), (BASH_JOINS, QUOTE_JOINS)):
+        taken: dict[bool, list[int]] = {False: [], True: []}
+        for nested, found in taken.items():
+            tokens = [flag.set(True) for flag in flags]
+            token, ext, nest = STRAY_TAKEN.set(found), STRAY_EXTENDED.set(True), STRAY_NESTED.set(nested)
+            try:
+                logical_lines(lines)
+            finally:
+                STRAY_NESTED.reset(nest)
+                STRAY_EXTENDED.reset(ext)
+                STRAY_TAKEN.reset(token)
+                for flag, t in reversed(list(zip(flags, tokens))):
+                    flag.reset(t)
+        if set(taken[True]) != set(taken[False]):
+            return True
+    return False
+
+
+def extended_strays(lines: list[str]) -> bool:
+    """A reading takes a `<<` for a heredoc opener that only STRAY_EXTENDED reads as text (#523).
+
+    `: $[ 1<<true ]`, `: \\<<true`: bash reads no heredoc there, and the
+    lines up to `true` as statements. Told by the openers `logical_lines`
+    takes (STRAY_TAKEN) in each reading `audit_body` may take, read with
+    and without STRAY_EXTENDED.
+    """
+    text = "\n".join(lines)
+    if "<<" not in text or not ("$[" in text or "\\<<" in text or "((" in text):
+        return False
+    for flags in ((), (BASH_JOINS,), (BASH_JOINS, QUOTE_JOINS)):
+        taken: dict[bool, list[int]] = {False: [], True: []}
+        for extended, found in taken.items():
+            tokens = [flag.set(True) for flag in flags]
+            token, ext = STRAY_TAKEN.set(found), STRAY_EXTENDED.set(extended)
+            try:
+                logical_lines(lines)
+            finally:
+                STRAY_EXTENDED.reset(ext)
+                STRAY_TAKEN.reset(token)
+                for flag, t in reversed(list(zip(flags, tokens))):
+                    flag.reset(t)
+        if set(taken[True]) != set(taken[False]):
+            return True
+    return False
 
 
 def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
@@ -6969,7 +8071,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
     checker = Checker(body, siblings if siblings is not None else [body], entries,
                       used if used is not None else set())
     findings = []
-    redirected, envfile, _, _ = redirected_groups(checker.units)
+    redirected, envfile, _, _ = checker.groups
     for k in sorted(sink_units(checker.units)):
         line = body.first_line + checker.units[k].index
         for name in dict.fromkeys(checker.names_on(k)):
@@ -7031,9 +8133,10 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line opens a heredoc and then leaves a quote, '${{', '$(', a "
-                "backtick or a $'...' open over its line end, so bash reads the lines up to the close as that "
-                "text and the heredoc only after them, while the guard would read them as the heredoc's. "
-                "Close it on the heredoc's line, or open the heredoc as the only statement there."))
+                "backtick, a $'...', an arithmetic '((' or '$[' or an array subscript open over its line end, so "
+                "bash reads the lines up to the close as that text and the heredoc only after them, while the "
+                "guard would read them as the heredoc's. Close it on the heredoc's line, or open the heredoc as "
+                "the only statement there."))
         if unit.lang == "sh" and not is_comment(unit.text) and ambiguous_heredoc_opener(unit.text):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
@@ -7054,6 +8157,54 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 f"`{UNQUOTED_NAME}`: this line of a Python or Node heredoc holds '$' or a backtick, and the "
                 "heredoc's delimiter is unquoted, so the shell expands it before the interpreter reads the "
                 "line. Quote the delimiter (<<'PY') and read a value from the environment instead."))
+    # Read on the units of each reading but the quote-joined one, whose units
+    # carry what a line before left open in their own text (#523); under
+    # STRAY_TIGHT on the lines as bash joins them (`tight_units`).
+    carried = tight_units(checker.units)
+    for k in heredoc_in_carried_arithmetic(carried) if not QUOTE_JOINS.get() else ():
+        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside an arithmetic '((' or '$[' a line before "
+                "left open, so bash reads it as a shift and the lines after it as statements, while the guard "
+                "would read it as a heredoc opener and those lines as the heredoc's. Close the arithmetic on "
+                "the line it opens on."))
+    arithmetic = set(heredoc_in_carried_arithmetic(carried)) if not QUOTE_JOINS.get() else set()
+    for k in heredoc_in_carried_backtick_text(carried) if not QUOTE_JOINS.get() else ():
+        # Once per line: one the arithmetic's or the heredoc opener's own
+        # `<open quote>` refuses already isn't named twice.
+        if k not in arithmetic and not opens_after_heredoc(checker.units[k].text) \
+                and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside a quote or '${{' that a line before left open "
+                "inside a backtick, so bash reads it as that text and the lines after it as statements, while the "
+                "guard would read it as a heredoc opener and those lines as the heredoc's. Use $(...) instead of "
+                "the backtick, or close the quote on the line it opens on."))
+    for k in split_heredoc_openers(checker.units):
+        if not checker.allowed(HEREDOC_OPENER_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{HEREDOC_OPENER_NAME}`: a line continuation inside a word splits this line's '<<', its "
+                "heredoc's delimiter or a redirect, so bash opens a heredoc the guard reads otherwise -- or not at "
+                "all -- and the guard can't tell where its lines go. Write the '<<', the delimiter and each "
+                "redirect on one line."))
+    for k in heredoc_in_carried_subscript(carried) if not QUOTE_JOINS.get() else ():
+        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside an array subscript a line before left "
+                "open, so bash reads it as the subscript's text and the lines after it as statements, while the "
+                "guard would read it as a heredoc opener and those lines as the heredoc's. Close the subscript "
+                "on the line it opens on."))
+    for k in heredoc_ended_by_backtick(carried) if not QUOTE_JOINS.get() else ():
+        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+            findings.append(finding(
+                body.path, body.first_line + checker.units[k].index, body.step,
+                f"`{OPEN_QUOTE_NAME}`: this line opens a heredoc inside a backtick it leaves open, and a line "
+                "before the heredoc's delimiter closes the backtick, so bash ends the heredoc there and reads the "
+                "lines after it as statements, while the guard would read them as the heredoc's. Use $(...) "
+                "instead of the backtick, or close the backtick after the delimiter."))
     for k, unit in enumerate(checker.units):
         if unit.lang not in ("py", "js") or is_comment(unit.text):
             continue
