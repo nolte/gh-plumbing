@@ -140,18 +140,21 @@ stays unreadable only where it exists and the token lacks
 `administration: read`.
 
 If that field were ever wrong, the step would pick a write the classic
-protection might forbid. GitHub enforces classic protection on the server, so
-it rejects such a write, and the run fails. A rejected push fails through the
-refusal step, which reports the refresh as not confirmed. A rejected merge
-fails through the refresh step's own error. A write GitHub accepts is one the
-protection permits for this token's actor, so a wrong field can't make the
-run do something the protection forbids.
+protection might forbid. For most tokens GitHub rejects such a write on the
+server, and the run fails: a rejected push through the refusal step, which
+reports the refresh as not confirmed, a rejected merge through the refresh
+step's own error. A token whose actor may bypass the protection is the
+exception, such as an admin token while the protection doesn't apply to
+administrators, or an actor on a bypass allowance. GitHub may accept from it a
+write the protection forbids others. Before this revision, an admin token read
+the protection endpoint and the step honoured what it read, and a token that
+couldn't read it never reset.
 
 ### What each read needs and how it was established
 
 | Read | Permission | Evidence |
 |---|---|---|
-| `GET /repos/{owner}/{repo}/branches/{branch}`, including `protection.enabled` | "Contents" repository permission (read), per GitHub's REST docs "Get a branch"; none for a public repository | Measured 2026-12-11 without a token: `nolte/vale-style` `develop`, rulesets only, reports `protected: true` and `protection.enabled: false`; `nolte/gh-plumbing` `master` and `develop`, classic protection, report `protected: true` and `protection.enabled: true`. A private repository with a token that holds contents read only: **not measured**. |
+| `GET /repos/{owner}/{repo}/branches/{branch}`, including `protection.enabled` | "Contents" repository permission (read), per GitHub's REST docs "Get a branch"; none for a public repository | Measured 2026-12-11 without a token: `nolte/vale-style` `develop`, rulesets only, reports `protected: true` and `protection.enabled: false`; `nolte/gh-plumbing` `master` and `develop`, classic protection, report `protected: true` and `protection.enabled: true`. Measured 2026-12-11 across 66 protected branches in 38 public repositories of one account: the 59 with classic protection all report `enabled: true`, 27 of them without required status checks; the 7 protected by rulesets alone all report `enabled: false`, and `/protection` answers 404 for each. **Not measured:** private repositories, including with a token that holds contents read only; organisation repositories; classic rules with a wildcard pattern; GitHub Enterprise Server. |
 | `GET /repos/{owner}/{repo}/branches/{branch}/protection` | "Administration" repository permission (read), per GitHub's REST docs "Get branch protection" | Measured 2026-12-11 on `nolte/vale-style` `develop`, rulesets only: 404 "Branch not protected" for an admin, 401 without a token. |
 | `GET /repos/{owner}/{repo}/rules/branches/{branch}` | "Metadata" repository permission (read), per GitHub's REST docs "Get rules for a branch"; none for a public repository | Measured 2026-12-11 on `nolte/vale-style` `develop`: 200 without a token. |
 
@@ -205,16 +208,16 @@ branches that forbid merges keep the rewrite.
 
 A caller that passes only `GITHUB_TOKEN` usually can't read classic branch
 protection, because that endpoint needs `administration: read`. The portfolio
-App token can't read it either: the App holds no `administration` permission
-on purpose, see the [setup](../portfolio-app/setup.md). That concerns only a
-target that has classic protection: a target protected by rulesets alone is
-recognised from the branch response as having none. For a target that can
-still fast-forward, it doesn't matter either. For a diverged target, the run
-attempts the merge when the readable rulesets require no linear history, and
-never resets. When GitHub rejects that merge, or a ruleset requires linear
-history, the run fails and names the likely cause and what the caller can do
-about it. A target brought back onto the release history fast-forwards again,
-unless a requirement forbids direct writes to it.
+App token can't read it either: the App holds no `administration` permission on
+purpose, see the [setup](../portfolio-app/setup.md). That concerns only a target
+that has classic protection: a target protected by rulesets alone is recognised
+from the branch response as having none. For a target that can still
+fast-forward, it doesn't matter either. For a diverged target whose classic
+protection the run can't read, it attempts the merge when the readable rulesets
+require no linear history, and never resets. When GitHub rejects that merge, or
+a ruleset requires linear history, the run fails and names the likely cause and
+what the caller can do about it. A target brought back onto the release history
+fast-forwards again, unless a requirement forbids direct writes to it.
 
 A target refreshed by a merge stays diverged: the merge commit never reaches
 `develop`, so every later release takes the merge path again. Refusing the

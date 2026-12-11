@@ -148,20 +148,23 @@ nur dort nicht lesbar, wo es sie gibt und dem Token `administration: read`
 fehlt.
 
 Wäre dieses Feld je falsch, wählte der Schritt einen Schreibzugriff, den die
-klassische Protection verbieten könnte. GitHub erzwingt klassische Protection
-serverseitig, lehnt einen solchen Schreibzugriff also ab, und der Lauf
-scheitert. Ein abgelehnter Push scheitert über den Verweigerungsschritt, der
-die Aktualisierung als nicht bestätigt meldet. Ein abgelehnter Merge scheitert
-über die eigene Fehlermeldung des Aktualisierungsschritts. Ein
-Schreibzugriff, den GitHub annimmt, ist einer, den die Protection dem Actor
-dieses Tokens erlaubt; ein falsches Feld kann den Lauf also nichts tun
-lassen, was die Protection verbietet.
+klassische Protection verbieten könnte. Für die meisten Tokens lehnt GitHub
+einen solchen Schreibzugriff serverseitig ab, und der Lauf scheitert: ein
+abgelehnter Push über den Verweigerungsschritt, der die Aktualisierung als nicht
+bestätigt meldet, ein abgelehnter Merge über die eigene Fehlermeldung des
+Aktualisierungsschritts. Die Ausnahme ist ein Token, dessen Actor die Protection
+umgehen darf, etwa ein Admin-Token, solange die Protection nicht für
+Administratoren gilt, oder ein Actor mit einer Bypass-Erlaubnis. Von ihm nimmt
+GitHub womöglich einen Schreibzugriff an, den die Protection anderen verbietet.
+Vor dieser Überarbeitung las ein Admin-Token den Protection-Endpunkt, und der
+Schritt hielt sich an das Gelesene; ein Token, das ihn nicht lesen konnte,
+setzte nie zurück.
 
 ### Was jedes Lesen braucht und wie das festgestellt wurde
 
 | Lesen | Berechtigung | Beleg |
 |---|---|---|
-| `GET /repos/{owner}/{repo}/branches/{branch}`, einschließlich `protection.enabled` | Repository-Berechtigung „Contents" (read) laut GitHubs REST-Doku „Get a branch"; keine für ein öffentliches Repository | Gemessen am 2026-12-11 ohne Token: `nolte/vale-style` `develop`, nur Rulesets, meldet `protected: true` und `protection.enabled: false`; `nolte/gh-plumbing` `master` und `develop`, klassische Protection, melden `protected: true` und `protection.enabled: true`. Ein privates Repository mit einem Token, das nur Contents read hält: **nicht gemessen**. |
+| `GET /repos/{owner}/{repo}/branches/{branch}`, einschließlich `protection.enabled` | Repository-Berechtigung „Contents" (read) laut GitHubs REST-Doku „Get a branch"; keine für ein öffentliches Repository | Gemessen am 2026-12-11 ohne Token: `nolte/vale-style` `develop`, nur Rulesets, meldet `protected: true` und `protection.enabled: false`; `nolte/gh-plumbing` `master` und `develop`, klassische Protection, melden `protected: true` und `protection.enabled: true`. Gemessen am 2026-12-11 über 66 geschützte Branches in 38 öffentlichen Repositories eines Accounts: Die 59 mit klassischer Protection melden alle `enabled: true`, 27 davon ohne verlangte Status-Checks; die 7 allein durch Rulesets geschützten melden alle `enabled: false`, und `/protection` antwortet für jeden mit 404. **Nicht gemessen:** private Repositories, auch mit einem Token, das nur Contents read hält; Organisations-Repositories; klassische Regeln mit Wildcard-Muster; GitHub Enterprise Server. |
 | `GET /repos/{owner}/{repo}/branches/{branch}/protection` | Repository-Berechtigung „Administration" (read) laut GitHubs REST-Doku „Get branch protection" | Gemessen am 2026-12-11 auf `nolte/vale-style` `develop`, nur Rulesets: 404 „Branch not protected" für einen Admin, 401 ohne Token. |
 | `GET /repos/{owner}/{repo}/rules/branches/{branch}` | Repository-Berechtigung „Metadata" (read) laut GitHubs REST-Doku „Get rules for a branch"; keine für ein öffentliches Repository | Gemessen am 2026-12-11 auf `nolte/vale-style` `develop`: 200 ohne Token. |
 
@@ -226,12 +229,13 @@ Die App hat absichtlich keine `administration`-Berechtigung, siehe das
 Protection: Ein Ziel, das allein durch Rulesets geschützt ist, erkennt der
 Workflow an der Branch-Antwort als Ziel ohne sie. Für ein Ziel, das sich noch
 per Fast-Forward bewegen lässt, spielt es ebenfalls keine Rolle. Für ein
-divergiertes Ziel versucht der Lauf den Merge, wenn die lesbaren Rulesets keine
-Linear History verlangen, und setzt nie zurück. Lehnt GitHub diesen Merge ab
-oder verlangt ein Ruleset Linear History, scheitert der Lauf und nennt die
-wahrscheinliche Ursache und was der Aufrufer dagegen tun kann. Ein Ziel, das
-zurück auf die Release-History gebracht wird, kommt wieder per Fast-Forward
-voran, sofern keine Anforderung direkte Schreibzugriffe darauf verbietet.
+divergiertes Ziel, dessen klassische Protection der Lauf nicht lesen kann,
+versucht er den Merge, wenn die lesbaren Rulesets keine Linear History
+verlangen, und setzt nie zurück. Lehnt GitHub diesen Merge ab oder verlangt ein
+Ruleset Linear History, scheitert der Lauf und nennt die wahrscheinliche Ursache
+und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
+Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern keine
+Anforderung direkte Schreibzugriffe darauf verbietet.
 
 Ein per Merge aktualisiertes Ziel bleibt divergiert: Der Merge-Commit erreicht
 `develop` nie, also nimmt jedes spätere Release wieder den Merge-Pfad. Den

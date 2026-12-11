@@ -85,10 +85,13 @@ NEITHER = ("Neither `GITHUB_TOKEN` nor the portfolio App token can read classic 
            "`administration` permission on purpose)")
 # What holds for unreadable ruleset rules (#541): the endpoint needs the
 # "Metadata" repository permission (read), per GitHub's REST docs "Get rules
-# for a branch", and every token for the repository has it.
-RULESETS = ("The rulesets endpoint needs only metadata read access, which a token for this repository has, so an "
-            "unreadable answer is a failed request: re-run the job, and if it repeats, check that the token belongs "
-            "to this repository.")
+# for a branch", and every token valid for the repository has it: a classic
+# token needs the scope for a private repository and, under SAML SSO, the
+# organisation's authorisation, which "valid for this repository" covers
+# (review N4).
+RULESETS = ("The rulesets endpoint needs only metadata read access, which every token valid for this repository "
+            "has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the "
+            "token is valid for this repository.")
 
 # What GitHub answers a push that a ruleset or branch protection forbids,
 # shaped like GH013/GH006, with a line that would open a workflow command if
@@ -978,6 +981,10 @@ def test_a_ruleset_only_target_is_read_as_having_no_classic_protection(run, tmp_
     '{"protected":true,"protection":{"enabled":"false"}}',    # a string is not the boolean
     '{"protected":true,"protection":"false"}',                # not an object
     '{"protection":{"enabled":false}}',                       # `protected` missing: not the measured shape
+    # Two documents (review N1): only a response of exactly one counts, so a
+    # second document cannot override the first.
+    '{"protected":true,"protection":{"enabled":true}}\n{"protected":true,"protection":{"enabled":false}}',
+    '{"protected":true,"protection":{"enabled":false}}\n{"protected":true,"protection":{"enabled":false}}',
 ])
 def test_a_branch_response_without_the_boolean_false_reads_the_protection_as_today(run, tmp_path, branch):  # noqa: F811
     _, today = strategy_only(run, {})
@@ -1122,9 +1129,9 @@ LEGITIMATE = (
     "A token that holds only `contents: read` can't push to the target; the write needs `contents: write`.",
     "The branch response needs `contents: read`; the rulesets endpoint needs only metadata read access.",
     # The #541 wording itself.
-    "The rulesets endpoint needs only metadata read access, which a token for this repository has, so an "
-    "unreadable answer is a failed request: re-run the job, and if it repeats, check that the token belongs to "
-    "this repository.",
+    "The rulesets endpoint needs only metadata read access, which every token valid for this repository has, so "
+    "an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token is valid "
+    "for this repository.",
 )
 
 

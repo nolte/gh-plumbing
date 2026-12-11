@@ -169,8 +169,9 @@ jobs:
           # whether there is any. `protected: false`: none at all. A branch
           # protected by a ruleset alone reports `protected: true` with
           # `protection.enabled: false` (#540): no classic protection either.
-          # Only the JSON boolean false counts; a missing field, null or any
-          # other value falls through to the protection endpoint. That one
+          # Only the JSON boolean false in a response of exactly one document
+          # counts; a missing field, null, any other value or a second
+          # document falls through to the protection endpoint. That one
           # needs administration: read, which neither GITHUB_TOKEN nor the
           # portfolio App token holds, so classic protection that exists stays
           # unreadable; unreadable means unknown, and unknown is restricted
@@ -181,7 +182,7 @@ jobs:
           if branch=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}" 2>/dev/null); then
             if [ "$(echo "$branch" | jq -r '.protected' 2>/dev/null)" = "false" ]; then
               classic_none=protected
-            elif echo "$branch" | jq -e 'type == "object" and .protected == true and (.protection | type == "object" and .enabled == false)' > /dev/null 2>&1; then
+            elif echo "$branch" | jq -es 'length == 1 and (.[0] | type == "object" and .protected == true and (.protection | type == "object" and .enabled == false))' > /dev/null 2>&1; then
               classic_none=enabled
             fi
           fi
@@ -195,8 +196,8 @@ jobs:
             classic='{}'
           fi
           # Ruleset rules. The endpoint needs metadata read only, per GitHub's
-          # REST docs "Get rules for a branch", which every token for this
-          # repository holds (#541), so a failed read is a failed request.
+          # REST docs "Get rules for a branch", which every token valid for
+          # this repository holds (#541), so a failed read is a failed request.
           # Unreadable means unknown here too: merge commits and
           # force pushes count as forbidden, so only the fast-forward remains.
           # A `pull_request` rule this step cannot see is not assumed: a push
@@ -620,9 +621,9 @@ jobs:
             unreadable)
               remedy="Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no \`administration\` permission on purpose); bring the target back onto the release history so it can be fast-forwarded (issue #524)." ;;
             rules_unreadable)
-              remedy="The rulesets endpoint needs only metadata read access, which a token for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token belongs to this repository. Until the rules are readable the run only fast-forwards (issue #524)." ;;
+              remedy="The rulesets endpoint needs only metadata read access, which every token valid for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token is valid for this repository. Until the rules are readable the run only fast-forwards (issue #524)." ;;
             both_unreadable)
-              remedy="Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no \`administration\` permission on purpose). The rulesets endpoint needs only metadata read access, which a token for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token belongs to this repository. Alternatively, bring the target back onto the release history so it can be fast-forwarded (issue #524)." ;;
+              remedy="Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no \`administration\` permission on purpose). The rulesets endpoint needs only metadata read access, which every token valid for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token is valid for this repository. Alternatively, bring the target back onto the release history so it can be fast-forwarded (issue #524)." ;;
             forbidden)
               remedy="Allow merge commits or force pushes on the target, bring the target back onto the release history so it can be fast-forwarded, or stop refreshing this branch and point consumers at the release tag instead (issue #414, ADR-001)." ;;
             *)
@@ -670,10 +671,10 @@ jobs:
                     remedy="Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no \`administration\` permission on purpose); check the target's branch protection against this token's actor in the repository settings (issue #525)." ;;
                   rules)
                     reason="The strategy step read no pull-request requirement, but the target's ruleset rules could not be read, so a rule may be the cause"
-                    remedy="The rulesets endpoint needs only metadata read access, which a token for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token belongs to this repository. Then check the target's rulesets against this token's actor (issue #525)." ;;
+                    remedy="The rulesets endpoint needs only metadata read access, which every token valid for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token is valid for this repository. Then check the target's rulesets against this token's actor (issue #525)." ;;
                   both)
                     reason="The strategy step read no pull-request requirement, but neither the target's branch protection nor its ruleset rules could be read with this token, so a requirement in either may be the cause"
-                    remedy="Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no \`administration\` permission on purpose). The rulesets endpoint needs only metadata read access, which a token for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token belongs to this repository. Then check the target's branch protection against this token's actor in the repository settings (issue #525)." ;;
+                    remedy="Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no \`administration\` permission on purpose). The rulesets endpoint needs only metadata read access, which every token valid for this repository has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token is valid for this repository. Then check the target's branch protection against this token's actor in the repository settings (issue #525)." ;;
                   *)
                     reason="The strategy step read no requirement that forbids this write, so the protection may have changed since that read, a push restriction may exclude this token's actor, the target may have moved during the run, the token may lack write access, or the error may be transient"
                     remedy="Check the target's rulesets, branch protection and push restrictions against this token's actor, then re-run the job (issue #525)." ;;
