@@ -179,7 +179,7 @@ jobs:
 | Input | Default | Purpose |
 | --- | --- | --- |
 | `working_directory` | required | Directory of the module, relative to the repository root. A directory that doesn't exist or has no `*.tf` or `*.tf.json` file fails the job. |
-| `terraform_version` | `1.17.3` | Terraform release to install. The default is a fixed version that this repository raises by hand. A caller pinned to a tag gets a new default only with a new tag. |
+| `terraform_version` | `1.17.3` | Terraform release to install. The default is a fixed version, never `latest`. Renovate proposes a raise as a pull request in this repository. A caller pinned to a tag gets a new default only with a new tag. |
 
 !!! info "`mock_provider` needs Terraform 1.7"
     `terraform test` with a `mock_provider` block needs Terraform 1.7 or later, and so do `init` and `validate` in a directory that holds such a test. If you set `terraform_version`, pick 1.7 or later. The module's own `required_version` can stay lower: it applies to the module's consumers, who don't run its tests.

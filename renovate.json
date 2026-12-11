@@ -6,5 +6,24 @@
     "managerFilePatterns": [
       "/requirements.*.txt/"
     ]
-  }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Age the Terraform CLI default of reusable-terraform-checks.yaml (nolte/gh-plumbing#533). The workflow hands hashicorp/setup-terraform the expression inputs.terraform_version, so no built-in manager sees the literal, and the default would age silently. The same version is repeated in the terraform_version table row of the English and the German static-tests page; one dependency name over all three places puts them on one branch, so they move in one pull request. The first expression starts at the terraform_version input key, six spaces deep, and walks only lines indented eight spaces or more up to that input's own default, so it can't reach the default of another input. The second expression takes the version cell that directly follows the terraform_version name cell. Release tags are v-prefixed (v1.17.3) and the files hold the bare version, hence extractVersionTemplate. Repository-local on purpose: the file names and the row belong to this repository, so the shared preset stays untouched. The depType terraform-version-default is the handle for a packageRules entry.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/reusable-terraform-checks\\.yaml$/",
+        "/^docs/(en|de)/workflows/static-tests\\.md$/"
+      ],
+      "matchStrings": [
+        "\\n {6}terraform_version:\\n(?: {8}[^\\n]*\\n)*? {8}default: \"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "\\| `terraform_version` \\| `(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)` \\|"
+      ],
+      "depNameTemplate": "hashicorp/terraform",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$",
+      "versioningTemplate": "semver",
+      "depTypeTemplate": "terraform-version-default"
+    }
+  ]
 }
