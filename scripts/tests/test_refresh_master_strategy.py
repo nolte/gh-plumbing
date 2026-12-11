@@ -917,22 +917,65 @@ ADR_001 = ("docs/en/decisions/adr-001-presentation-branch-reset.md",
            "docs/de/decisions/adr-001-presentation-branch-reset.md")
 RELEASE_DOCS = ("docs/en/workflows/release.md", "docs/de/workflows/release.md")
 # The claims #535 removed: that the portfolio App token reads classic branch
-# protection (it holds no `administration` permission, docs/*/portfolio-app/
-# setup.md), and the ruleset remedy, which this workflow can't honour: a
-# branch protected only by a ruleset still reports `protected: true`, so its
-# classic protection stays unread. Matched across line wraps and the workflow's
-# escaped backticks; the correct statements that GITHUB_TOKEN lacks
-# `administration: read` do not match.
+# protection, or lets the refresh pick from the full protection. It holds no
+# `administration` permission (docs/*/portfolio-app/setup.md). A wording
+# guard, not a topic ban: passing `app-id` and `app-private-key` for another
+# reason, and the correct statements that GITHUB_TOKEN lacks
+# `administration: read`, do not match. Matched across line wraps and the
+# workflow's escaped backticks, within one sentence ([^.]).
 OLD_CLAIMS = (
     re.compile(r"app token[^.]{0,80}?(?:can read the branch protection|reads the protection)", re.IGNORECASE),
-    re.compile(r"\\?`app-id\\?` and \\?`app-private-key\\?` so", re.IGNORECASE),
-    re.compile(r"\\?`app-id\\?` und \\?`app-private-key\\?` übergeben, (?:damit|sodass)", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` and \\?`app-private-key\\?` so\b[^.]{0,80}?\b(?:reads?|can read)\b[^.]{0,30}?"
+               r"\bprotection", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` und \\?`app-private-key\\?` übergeben, (?:damit|sodass)\b[^.]{0,80}?"
+               r"\bprotection (?:liest|lesen)", re.IGNORECASE),
     re.compile(r"pick from the full protection", re.IGNORECASE),
     re.compile(r"aus der vollständigen protection wählen", re.IGNORECASE),
     re.compile(r"token der portfolio-app[^.]{0,40}?protection liest", re.IGNORECASE),
-    re.compile(r"\bmov(?:e|ing)\b[^.]{0,80}?\binto a ruleset", re.IGNORECASE),
-    re.compile(r"in ein ruleset (?:verschieben|verlegen|überführen|umziehen)", re.IGNORECASE),
 )
+
+# The false sentences as they stood on develop before #535, whitespace
+# joined as the guard reads them, and legitimate sentences on the same topic.
+FALSE_CLAIMS = (
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used, or bring the target back onto the release history so it can be "
+    r"fast-forwarded (issue #524).",
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used, check that the token has \`contents: read\` for the rulesets endpoint and "
+    r"re-run, or bring the target back onto the release history so it can be fast-forwarded (issue #524).",
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used and the next run names the requirement, or check the target's branch "
+    r"protection against this token's actor (issue #525).",
+    r"Pass \`app-id\` and \`app-private-key\` so the portfolio App token, which can read the branch protection "
+    r"(administration: read), is used, check that the token has \`contents: read\` for the rulesets endpoint, and "
+    r"re-run the job (issue #525).",
+    "When GitHub rejects that merge, or a ruleset requires linear history, the run fails and points at two fixes: "
+    "pass `app-id` and `app-private-key` so the portfolio App token reads the protection, or bring the target back "
+    "onto the release history so it can fast-forward again.",
+    "Lehnt GitHub diesen Merge ab oder verlangt ein Ruleset Linear History, scheitert der Lauf und nennt zwei "
+    "Abhilfen: `app-id` und `app-private-key` übergeben, damit das Token der Portfolio-App die Protection liest, "
+    "oder das Ziel zurück auf die Release-History bringen, damit es wieder per Fast-Forward vorankommt.",
+    "To let the workflow pick from the full protection, pass `app-id` and `app-private-key` so it uses the "
+    "portfolio App token, or bring the target back onto the release history so it can fast-forward again.",
+    "Damit der Workflow aus der vollständigen Protection wählen kann, `app-id` und `app-private-key` übergeben, "
+    "sodass er das Token der Portfolio-App nutzt, oder das Ziel zurück auf die Release-History bringen, damit es "
+    "wieder per Fast-Forward vorankommt.",
+)
+LEGITIMATE = (
+    "Pass `app-id` and `app-private-key` so the write uses the App token.",
+    "`app-id` und `app-private-key` übergeben, damit der Push als App erfolgt.",
+    "We decided against moving the protection into a ruleset (#540).",
+)
+
+
+@pytest.mark.parametrize("sentence", FALSE_CLAIMS)
+def test_the_wording_guard_catches_each_removed_claim(sentence):
+    assert any(claim.search(sentence) for claim in OLD_CLAIMS)
+
+
+@pytest.mark.parametrize("sentence", LEGITIMATE)
+def test_the_wording_guard_lets_legitimate_text_pass(sentence):
+    assert not any(claim.search(sentence) for claim in OLD_CLAIMS)
 
 
 @pytest.mark.parametrize("relpath", [f".github/workflows/{WORKFLOW}", *ADR_001, *RELEASE_DOCS])

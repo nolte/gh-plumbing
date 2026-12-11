@@ -157,9 +157,10 @@ jobs:
     Ein Fast-Forward gelingt trotzdem. Auf einem divergierten Ziel versucht
     der Workflow einen Merge, wenn kein Ruleset Linear History verlangt, und
     setzt nie zurück. Lehnt GitHub den Merge ab oder verlangt ein Ruleset
-    Linear History, scheitert der Lauf. Die Abhilfe, die in der Hand des
-    Aufrufers liegt: das Ziel zurück auf die Release-History bringen, damit es
-    wieder per Fast-Forward vorankommt.
+    Linear History, scheitert der Lauf und nennt die wahrscheinliche Ursache
+    und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
+    Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern
+    keine Anforderung direkte Schreibzugriffe darauf verbietet.
 
 !!! warning "Direkte Commits auf master"
     Nicht direkt auf `master` committen. Ein Commit dort lässt den Branch vom nächsten Release abweichen, sodass dessen Refresh nicht vorspulen kann: Der Workflow mergt dann, setzt zurück und verwirft den Commit, oder verweigert, je nach Protection des Branches. Bis dahin lässt ein erneuter Lauf des aktuellen Releases den Branch, wo er ist.

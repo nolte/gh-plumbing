@@ -177,8 +177,9 @@ on purpose, see the [setup](../portfolio-app/setup.md). For a target that can
 still fast-forward, that doesn't matter. For a diverged target, the run
 attempts the merge when the readable rulesets require no linear history, and
 never resets. When GitHub rejects that merge, or a ruleset requires linear
-history, the run fails and points at the one fix in the caller's hands: bring
-the target back onto the release history so it can fast-forward again.
+history, the run fails and names the likely cause and what the caller can do
+about it. A target brought back onto the release history fast-forwards again,
+unless a requirement forbids direct writes to it.
 
 A target refreshed by a merge stays diverged: the merge commit never reaches
 `develop`, so every later release takes the merge path again. Refusing the

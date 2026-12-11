@@ -190,9 +190,10 @@ lesen: Die App hat absichtlich keine `administration`-Berechtigung, siehe das
 Fast-Forward bewegen lässt, spielt das keine Rolle. Für ein divergiertes Ziel
 versucht der Lauf den Merge, wenn die lesbaren Rulesets keine Linear History
 verlangen, und setzt nie zurück. Lehnt GitHub diesen Merge ab oder verlangt ein
-Ruleset Linear History, scheitert der Lauf und nennt die eine Abhilfe, die in
-der Hand des Aufrufers liegt: das Ziel zurück auf die Release-History bringen,
-damit es wieder per Fast-Forward vorankommt.
+Ruleset Linear History, scheitert der Lauf und nennt die wahrscheinliche Ursache
+und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
+Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern
+keine Anforderung direkte Schreibzugriffe darauf verbietet.
 
 Ein per Merge aktualisiertes Ziel bleibt divergiert: Der Merge-Commit erreicht
 `develop` nie, also nimmt jedes spätere Release wieder den Merge-Pfad. Den
