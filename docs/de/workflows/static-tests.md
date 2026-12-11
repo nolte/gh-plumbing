@@ -179,7 +179,7 @@ jobs:
 | Input | Standard | Zweck |
 | --- | --- | --- |
 | `working_directory` | erforderlich | Verzeichnis des Moduls, relativ zur Wurzel des Repositorys. Ein Verzeichnis, das es nicht gibt oder das keine `*.tf`- oder `*.tf.json`-Datei enthält, lässt den Job fehlschlagen. |
-| `terraform_version` | `1.17.3` | Zu installierendes Terraform-Release. Der Standard ist eine feste Version, die dieses Repository von Hand anhebt. Wer auf einen Tag pinnt, bekommt einen neuen Standard erst mit einem neuen Tag. |
+| `terraform_version` | `1.17.3` | Zu installierendes Terraform-Release. Der Standard ist eine feste Version, nie `latest`. Renovate schlägt jede Anhebung als Pull Request in diesem Repository vor. Wer auf einen Tag pinnt, bekommt einen neuen Standard erst mit einem neuen Tag. |
 
 !!! info "`mock_provider` braucht Terraform 1.7"
     `terraform test` mit einem `mock_provider`-Block braucht Terraform 1.7 oder neuer, ebenso `init` und `validate` in einem Verzeichnis, das einen solchen Test enthält. Wer `terraform_version` setzt, wählt 1.7 oder neuer. Das `required_version` des Moduls selbst darf niedriger bleiben: Es gilt für die Nutzer des Moduls, die seine Tests nicht ausführen.
