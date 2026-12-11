@@ -1,6 +1,6 @@
 ---
 group_id: 2026-12-11-masking-guard-reads-like-bash
-status: draft
+status: approved
 tier: 2
 mode: A
 kind: class
@@ -87,3 +87,7 @@ Differential harness: checked in only if approved (see structural finding); othe
 
 1. Prefix-delimiter family: may the eight #523 "reads as before" tests change, or does that family stay "Not covered"?
 2. Check the differential harness in as a test helper with a fixed-seed corpus (about 2,000 bodies, bash needed on the runner), or keep it out of the repository?
+
+## Approval
+
+Operator, 2026-12-11T22:00:58Z: classification security confirmed for #543 and #542; plan approved in the careful variant: refuse a family only where no existing test changes, the prefix family otherwise stays Not covered with a pin per form; the differential harness stays out of the repository and is filed as 548. Authorises the dispatch of both members as `authorised_by: 2026-12-11-masking-guard-reads-like-bash/plan-approval`; lane, ends at `committed-locally`. Requirements gate: the group plan with its measured causes stands in for a requirement artefact (operator decision at this gate).
