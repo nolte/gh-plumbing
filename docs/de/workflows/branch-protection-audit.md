@@ -62,6 +62,7 @@ jobs:
 | `ok` | Alles Deklarierte wird durchgesetzt, von einem der beiden Mechanismen. |
 | `drift` | Ein deklarierter Kontext wird von keinem durchgesetzt. Genau dafür gibt es das Audit. |
 | `unprotected` | Kontexte sind deklariert, und nichts setzt irgendetwas durch. |
+| `unparsable` | Die `.github/settings.yml` des Repositorys ist kein gültiges YAML, was sie deklariert, bleibt also unbekannt. Der Bericht zitiert nichts aus der Datei. |
 | `unreadable` | Mindestens ein Endpunkt hat den Lesezugriff verweigert, ein Teil der Antwort bleibt also unbekannt. Der Lauf meldet das mit einer Warnung und scheitert nicht daran. |
 | `no-settings` | Das Repository hat keine `.github/settings.yml`. |
 
@@ -70,7 +71,7 @@ jobs:
 !!! warning "Die Portfolio-App kann klassische Protection nicht lesen"
     Das Lesen klassischer Branch-Protection erfordert `administration: read`, der Ruleset-Endpunkt nicht. Die Portfolio-App hat absichtlich keine `administration`-Berechtigung, siehe das [Setup](../portfolio-app/setup.md). Mit ihrem Token bleibt die klassische Hälfte unbekannt. Ein Repository, dessen deklarierte Kontexte kein Ruleset abdeckt, ist dann `unreadable`, die Ruleset-Kontexte werden mitgezählt. Siehe [Issue #387](https://github.com/nolte/gh-plumbing/issues/387).
 
-    `unreadable` lässt den Lauf nicht scheitern. Die Zusammenfassung zählt es getrennt von den Fehlern, und der Lauf gibt eine Warnung mit der Anzahl aus. Der Lauf scheitert weiterhin, wenn ein Repository `drift` oder `unprotected` ist, und wenn der Token in keinem erfassten Repository `.github/settings.yml` lesen kann, denn ein solcher Token prüft nichts. Er scheitert auch, wenn das API-Rate-Limit erreicht ist oder ein Ruleset-Lesezugriff etwas anderes als eine Liste liefert. Siehe [Issue #490](https://github.com/nolte/gh-plumbing/issues/490).
+    `unreadable` lässt den Lauf nicht scheitern. Die Zusammenfassung zählt es getrennt von den Fehlern, und der Lauf gibt eine Warnung mit der Anzahl aus. Der Lauf scheitert weiterhin, wenn ein Repository `drift`, `unprotected` oder `unparsable` ist, und wenn der Token in keinem erfassten Repository `.github/settings.yml` lesen kann, denn ein solcher Token prüft nichts. Er scheitert auch, wenn das API-Rate-Limit erreicht ist, ein Ruleset-Lesezugriff etwas anderes als eine Liste liefert oder die Commons-Datei kein gültiges YAML ist. Siehe [Issue #490](https://github.com/nolte/gh-plumbing/issues/490).
 
 ---
 

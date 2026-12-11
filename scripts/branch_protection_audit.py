@@ -30,8 +30,9 @@ rulesets don't. The portfolio App holds no administration permission on purpose,
 so with its token the classic half stays unknown. Repositories it cannot read
 are reported as `unreadable` rather than skipped, since an unreadable repository
 is indistinguishable from an unprotected one otherwise -- but reported, with a
-warning, not failed (#490): the run fails on `drift` and `unprotected`, and
-when the token could not read a single repository's `.github/settings.yml`.
+warning, not failed (#490): the run fails on `drift`, `unprotected` and
+`unparsable` (a `.github/settings.yml` that is not valid YAML, #537), and when
+the token could not read a single repository's `.github/settings.yml`.
 """
 
 from __future__ import annotations
@@ -118,6 +119,14 @@ class Forbidden(Exception):
     def __init__(self, path: str, read=None):
         super().__init__(path)
         self.read = list(read or [])
+
+
+class Unparsable(Exception):
+    """A YAML file that does not parse.
+
+    Carries nothing: PyYAML's message quotes lines of the file, which is
+    another repository's content and would bypass log_text() and md_code().
+    """
 
 
 def is_rate_limited(exc: urllib.error.HTTPError) -> bool:
@@ -226,13 +235,21 @@ def api_list(path: str, token: str) -> list:
 
 
 def read_yaml_file(repo: str, path: str, token: str):
-    """Fetch and parse a YAML file from a repository's default branch."""
+    """Fetch and parse a YAML file from a repository's default branch.
+
+    Raises Unparsable when the file is not valid YAML.
+    """
     payload = api(f"repos/{repo}/contents/{path}", token)
     if payload is None:
         return None
     import yaml  # imported late so --help works without the dependency
 
-    return yaml.safe_load(base64.b64decode(payload["content"]).decode())
+    try:
+        return yaml.safe_load(base64.b64decode(payload["content"]).decode())
+    except yaml.YAMLError:
+        pass
+    # Raised outside the handler, so not even __context__ holds the error.
+    raise Unparsable() from None
 
 
 def declared_contexts(settings, commons, branch: str):
@@ -325,6 +342,13 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
         # "the classic half was refused", which share the status.
         result["settings_refused"] = True
         result["notes"].append(note("the token may not read this repository's contents"))
+        return result
+    except Unparsable:
+        result["status"] = "unparsable"
+        result["notes"].append(note(
+            "this repository's .github/settings.yml does not parse as YAML, "
+            "so what it declares is unknown"
+        ))
         return result
     if settings is None:
         result["status"] = "no-settings"
@@ -475,7 +499,8 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
 # App holds no administration permission on purpose, so classic protection is
 # refused on every run, and a check that is red every time teaches nobody
 # anything. It is reported in the headline and with a warning instead.
-FAILING = ("drift", "unprotected")
+# `unparsable` is (#537): a declaration nobody can read protects nothing.
+FAILING = ("drift", "unprotected", "unparsable")
 
 
 def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str]]:
@@ -505,9 +530,12 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
         return 1, messages
     failing = [r for r in results if r["status"] in FAILING]
     if failing and not exit_zero:
+        # The clause only when it applies: drift alone keeps its message.
+        unparsable = any(r["status"] == "unparsable" for r in failing)
         messages.append(
             f"::error::{len(failing)} repositories do not enforce their declared "
             "branch protection"
+            + (", or have a .github/settings.yml that does not parse" if unparsable else "")
         )
         return 1, messages
     return 0, messages
@@ -519,7 +547,7 @@ def render(results: list[dict], markdown: bool = True) -> str:
     In the Markdown every repository-, settings- or API-supplied value is
     md_code() (#506); the plain text keeps the code spans it always had.
     """
-    order = {"drift": 0, "unprotected": 1, "unreadable": 2, "no-settings": 3, "ok": 4}
+    order = {"drift": 0, "unprotected": 1, "unparsable": 2, "unreadable": 3, "no-settings": 4, "ok": 5}
     results = sorted(results, key=lambda r: (order.get(r["status"], 9), r["repo"]))
 
     def code(value) -> str:
@@ -539,7 +567,10 @@ def render(results: list[dict], markdown: bool = True) -> str:
     unreadable = [r for r in results if r["status"] == "unreadable"]
     lines.append(
         f"**{len(failing)} of {len(results)}** surveyed repositories do not enforce "
-        "what they declare."
+        "what they declare"
+        + (", or have a .github/settings.yml that does not parse"
+           if any(r["status"] == "unparsable" for r in failing) else "")
+        + "."
     )
     lines.append("")
     lines.append(
@@ -632,7 +663,16 @@ def main() -> int:
             ]
             page += 1
 
-    commons = read_yaml_file(COMMONS_REPO, COMMONS_PATH, token)
+    try:
+        commons = read_yaml_file(COMMONS_REPO, COMMONS_PATH, token)
+    except Unparsable:
+        # Every repository that extends the commons would be audited against
+        # nothing. Not drift, so --exit-zero doesn't silence it.
+        raise SystemExit(
+            "::error::the commons settings file does not parse as YAML. An audit "
+            "that cannot read what repositories extend must fail loudly, not "
+            "audit them against nothing."
+        ) from None
 
     results = [audit_repo(repo, args.branch, commons, token) for repo in repos]
     print(render(results, markdown=False))
