@@ -374,7 +374,14 @@ A heredoc opener whose delimiter is quoted in part (`<<"E"OF`, `<<P"Y"`,
 `<<E\\OF`) is refused (`<heredoc delimiter>`, #515), whatever the heredoc
 feeds: bash ends it on the whole word with its quotes removed (`EOF`, `PY`),
 the guard would read only the first part (`E`, `P`) and every line after the
-heredoc as its body -- as data, unread, after a quoted first part.
+heredoc as its body -- as data, unread, after a quoted first part. So is one
+whose delimiter holds a `$` or a backtick (`<<$E`, ``<<`true` ``, `<<E$x`,
+`<<'$E'`) or doesn't start with a name (`<<1E`, `<<{E}`, `<<'E F'`), #532:
+bash ends it on the word as written, the guard reads no heredoc there or one
+that ends on its first part (`E`), and so the heredoc's lines as statements
+-- one that looks like an opener (`: <<'Z'`) as a heredoc of its own, the
+lines after it as that one's body. A `<<` that is text or a shift to bash
+(`stray_at`) opens nothing and isn't read so.
 
 A line that opens more than one heredoc, or where the heredoc's
 destination would be read from another statement's redirect, is refused
@@ -851,7 +858,8 @@ Not covered (each would need a parser this script doesn't have):
     is: a `<<` inside a backtick followed by a comment and then only an
     escaped backtick (``: `cat <<a <<a ... # \\` ``) is read in time
     quadratic in the `<<` count, as `nested_stray` walks the rest of the line
-    once per `<<` (tens of seconds at 2000); and, as before #523, so is a
+    once per `<<` (tens of seconds at 2000; since #532 `<<$a` as well, read
+    so by `unreadable_delimiter`); and, as before #523, so is a
     `$((` holding many parenthesised shifts (`: $(( (1) + (1)<<b + (1)<<b
     ... 1 ))`, read by `process_substitutions`), a line of many case arms
     (`case x in x) a[1<<b]=x;; x) ...` 400 times, then `esac`: seconds, read
@@ -1321,6 +1329,13 @@ finding, #523):
     refused as `<command output>` whatever the word is when the line runs,
     also where it writes nothing there -- close the context on the line, or
     name the command literally.
+
+Refused although harmless (the reading of a heredoc delimiter the guard
+can't read errs towards a finding, #532):
+
+  * a `<<` with such a delimiter inside a quote a line before left open
+    (`msg="a`, then `use <<$HOME b"`): the line is read on its own as well,
+    where the `<<` stands outside a quote -- build the text on one line.
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -2261,6 +2276,74 @@ def partly_quoted_delimiter(text: str) -> bool:
         first = re.match(r"""(\\?)(['"]?)[A-Za-z_][A-Za-z0-9_.-]*\2""", m.group(2))
         if first is not None and first.end() < len(m.group(2)):
             return True
+    return False
+
+
+# A `<<` and its blanks, but none of a here-string's `<<<`.
+HEREDOC_OPERATOR = re.compile(r"(?<!<)<<(?!<)-?[ \t]*")
+
+
+def unreadable_delimiter(text: str) -> bool:
+    """A heredoc opener on the line whose delimiter word HEREDOC reads none of, or that holds `$` or a backtick (#532).
+
+    bash takes the word after `<<` up to a blank or `|&;()<>` outside a
+    quote as the delimiter, as written: ``<<`true` `` ends on `` `true` ``,
+    `<<$E` on `$E`, `<<1E` on `1E`, `<<E$x` on `E$x`. HEREDOC reads no
+    heredoc there, or one that ends on the first part (`E`), so the guard
+    reads the heredoc's lines as statements -- and one of them that looks
+    like an opener (`: <<'Z'`) as a heredoc of its own, the lines after it
+    as its data -- refused instead (`<heredoc delimiter>`). A `<<` that is
+    text or a shift to bash (`stray_at`, read as under STRAY_EXTENDED and
+    STRAY_NESTED) opens nothing and isn't read. A word HEREDOC reads a first
+    part of, followed by a character other than `$` or a backtick, is read
+    as before: in part quoted by `partly_quoted_delimiter` (#515), otherwise
+    (`echo a[1<<true] > f`, #523) not at all.
+    """
+    if "<<" not in text:
+        return False
+    # Whether the rest of a word, read on from (offset, open quote), holds a
+    # `$` or a backtick: kept for the line, so each is read once, not once
+    # per `<<` whose word runs over it.
+    seen: dict[tuple[int, str | None], bool] = {}
+    tokens = STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
+    try:
+        for m in HEREDOC_OPERATOR.finditer(text):
+            read = HEREDOC.match(text, m.start())
+            if read is None:
+                if m.end() == len(text) or text[m.end()] in " \t|&;()<>":
+                    continue  # no word
+            else:
+                i, quote, held, walked = read.end(), None, None, []
+                while held is None:
+                    if (i, quote) in seen:
+                        held = seen[i, quote]
+                        break
+                    walked.append((i, quote))
+                    c = text[i] if i < len(text) else ""
+                    if not c:
+                        held = False  # the line's end
+                    elif c in "$`":
+                        held = True
+                    elif quote == "'":
+                        quote = None if c == "'" else quote
+                    elif c == "\\":
+                        held = True if text[i + 1:i + 2] in ("$", "`") else None
+                        i += 1
+                    elif quote == '"':
+                        quote = None if c == '"' else quote
+                    elif c in "'\"":
+                        quote = c
+                    elif c in " \t|&;()<>":
+                        held = False
+                    i += 1
+                seen.update((state, held) for state in walked)
+                if not held:
+                    continue
+            if not stray_at(text, m.start(), (), scan_prefix(text, m.start())):
+                return True
+    finally:
+        STRAY_NESTED.reset(tokens[1])
+        STRAY_EXTENDED.reset(tokens[0])
     return False
 
 
@@ -8151,6 +8234,14 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "heredoc on the whole word with its quotes removed (<<\"E\"OF ends on EOF), while the guard "
                 "would read only its first part and the lines after the heredoc as its body. Quote the "
                 "whole delimiter (<<'EOF') or none of it."))
+        if unit.lang == "sh" and not is_comment(unit.text) and unreadable_delimiter(unit.text):
+            findings.append(finding(
+                body.path, body.first_line + unit.index, body.step,
+                f"`{PARTLY_QUOTED_NAME}`: this heredoc's delimiter holds a '$' or a backtick, or doesn't start "
+                "with a name the guard reads (a letter or '_', then letters, digits, '_', '.' or '-'), so the "
+                "guard can't read it or tell where bash ends the heredoc, and would read the heredoc's lines as "
+                "statements -- one that looks like a heredoc opener as one, and the lines after it as its body. "
+                "Use a plain delimiter (<<'EOF')."))
         if unit.lang in ("py", "js") and unit.expands and re.search(r"[$`]", unit.text):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
