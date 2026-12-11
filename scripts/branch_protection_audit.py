@@ -122,10 +122,10 @@ class Forbidden(Exception):
 
 
 class Unparsable(Exception):
-    """A YAML file that does not parse.
+    """A YAML file that safe_load() could not turn into data, for whatever reason.
 
-    Carries nothing: PyYAML's message quotes lines of the file, which is
-    another repository's content and would bypass log_text() and md_code().
+    Carries nothing: PyYAML's messages quote the file, which is another
+    repository's content and would bypass log_text() and md_code().
     """
 
 
@@ -250,16 +250,20 @@ def api_list(path: str, token: str) -> list:
 def read_yaml_file(repo: str, path: str, token: str):
     """Fetch and parse a YAML file from a repository's default branch.
 
-    Raises Unparsable when the file is not valid YAML.
+    Raises Unparsable when safe_load() fails on the decoded text.
     """
     payload = api(f"repos/{repo}/contents/{path}", token)
     if payload is None:
         return None
     import yaml  # imported late so --help works without the dependency
 
+    text = base64.b64decode(payload["content"]).decode()
     try:
-        return yaml.safe_load(base64.b64decode(payload["content"]).decode())
-    except yaml.YAMLError:
+        return yaml.safe_load(text)
+    # Not yaml.YAMLError alone: the constructors raise ValueError (`!!int`, a
+    # bad date), KeyError (`!!bool`) and RecursionError (deep nesting), and
+    # their messages quote the file just the same.
+    except Exception:
         pass
     # Raised outside the handler, so not even __context__ holds the error.
     raise Unparsable() from None

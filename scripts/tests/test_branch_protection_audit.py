@@ -1007,3 +1007,56 @@ def test_named_repositories_read_no_listing(listed, small_cap):
     assert status == 0
     assert seen == []
     assert set(audited) == {"nolte/a"}
+
+
+# safe_load() raises more than YAMLError: its constructors raise ValueError,
+# KeyError and RecursionError, and some quote the file (the !!bool and !!float
+# ones lower-cased, hence the case-insensitive search).
+CONSTRUCTOR_FAULTS = {
+    "scanner-error": MALFORMED,
+    "invalid-date": f"since: 2026-13-45  # {MARKER}\n",
+    "hex-without-digits": f"x: 0x_  # {MARKER}\n",
+    "int-tag": f'x: !!int "{MARKER}"\n',
+    "bool-tag": f'x: !!bool "{MARKER}"\n',
+    "float-tag": f'x: !!float "{MARKER}"\n',
+    "sexagesimal-int-tag": f'x: !!int "1:{MARKER}"\n',
+    "deep-nesting": f"{MARKER}: " + "[" * 3000,
+}
+
+
+def leaks(text) -> bool:
+    return MARKER.lower() in str(text).lower()
+
+
+@pytest.mark.parametrize("text", CONSTRUCTOR_FAULTS.values(), ids=CONSTRUCTOR_FAULTS.keys())
+def test_every_parse_failure_is_unparsable_and_carries_nothing(monkeypatch, text):
+    monkeypatch.setattr(audit, "api", lambda path, token: {
+        "content": base64.b64encode(text.encode()).decode()})
+
+    with pytest.raises(audit.Unparsable) as caught:
+        audit.read_yaml_file(REPO, ".github/settings.yml", "t")
+
+    assert caught.value.args == ()
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+@pytest.mark.parametrize("text", CONSTRUCTOR_FAULTS.values(), ids=CONSTRUCTOR_FAULTS.keys())
+def test_every_parse_failure_is_reported_and_the_audit_goes_on(served, text):
+    """The deep-nesting case also shows the run is sane after a RecursionError."""
+    status, out, err, summary = served({"nolte/a": text, "nolte/b": HEALTHY})
+
+    assert status == 1
+    assert "| `nolte/a` | `develop` | 0 | 0 | unparsable |" in out
+    assert "| `nolte/b` | `develop` | 3 | 3 | ok |" in out
+    assert len(commands(err, "error")) == 1
+    for report in (out, err, summary):
+        assert not leaks(report)
+
+
+@pytest.mark.parametrize("name", ["int-tag", "deep-nesting"])
+def test_a_commons_file_that_fails_to_construct_ends_the_run(served, name):
+    with pytest.raises(SystemExit) as caught:
+        served({"nolte/b": HEALTHY}, commons=CONSTRUCTOR_FAULTS[name])
+
+    assert caught.value.code == COMMONS_UNPARSABLE
+    assert not leaks(caught.value)

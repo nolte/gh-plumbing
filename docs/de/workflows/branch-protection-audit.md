@@ -62,7 +62,7 @@ jobs:
 | `ok` | Alles Deklarierte wird durchgesetzt, von einem der beiden Mechanismen. |
 | `drift` | Ein deklarierter Kontext wird von keinem durchgesetzt. Genau dafür gibt es das Audit. |
 | `unprotected` | Kontexte sind deklariert, und nichts setzt irgendetwas durch. |
-| `unparsable` | Die `.github/settings.yml` des Repositorys ist kein gültiges YAML, was sie deklariert, bleibt also unbekannt. Der Bericht zitiert nichts aus der Datei. |
+| `unparsable` | Die `.github/settings.yml` des Repositorys ist kein gültiges YAML; was sie deklariert, bleibt also unbekannt. Der Bericht zitiert nichts aus der Datei. |
 | `unreadable` | Mindestens ein Endpunkt hat den Lesezugriff verweigert, ein Teil der Antwort bleibt also unbekannt. Der Lauf meldet das mit einer Warnung und scheitert nicht daran. |
 | `no-settings` | Das Repository hat keine `.github/settings.yml`. |
 
