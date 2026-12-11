@@ -124,11 +124,17 @@ Filled during implementation.
 
 | Member | Specialist | Check | Actual output |
 |---|---|---|---|
+| #537 | nolte-engineering:fullstack-developer (commit `08df964`) | asserted cause: new tests against the unchanged script | `7 failed, 54 passed`; `yaml.scanner.ScannerError: mapping values are not allowed here` with the marker line of the file quoted — cause confirmed by run |
+| #537 | same | `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest scripts/tests/test_branch_protection_audit.py -q` | `61 passed in 0.26s` (re-run by the orchestrator at `08df964`) |
+| #537 | same | `git diff origin/develop -- .github/workflows/reusable-branch-protection-audit.yaml` | empty |
+| #537 | same | `vale --minAlertLevel=error docs/en/workflows/branch-protection-audit.md` | `0 errors, 0 warnings and 0 suggestions in 1 file.` (specialist's run) |
 
 ## Deviations
 
 | Member | Kind | What changed |
 |---|---|---|
+| #537 | local adaptation | the extra clause in the headline and the `::error::` appears only when a repository is `unparsable`; existing texts and their tests stay unchanged |
+| #537 | local adaptation | the "coverage gate" named in the matrix has no threshold (`fail-under` unset in the `audit-tests` job); coverage measured anyway: 94% against 93% on develop |
 
 ## Findings
 

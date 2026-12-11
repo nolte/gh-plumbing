@@ -71,6 +71,10 @@ none
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| `scripts/branch_protection_audit.py:248` a payload without `content`, invalid base64 or non-UTF-8 content still ends the run with a traceback (`KeyError`, `binascii.Error`, `UnicodeDecodeError`) | specialist result (P1) | to file — out of scope per the plan | not reproduced yet; read only | pending |
+| `:280`, `:325`, `:358`, `:469` YAML that parses but isn't a mapping raises `AttributeError` at `settings.get(...)` | specialist result (P1) | to file — out of scope per the plan | not reproduced yet; read only | pending |
+| `:667` a 403 on the commons file leaves `main()` as an uncaught `Forbidden` | specialist result (P1) | to file — out of scope per the plan | not reproduced yet; read only | pending |
 
 ## Dispatch log
-
+2026-12-11 P1 dispatched to nolte-engineering:fullstack-developer — done, commit 08df964 (4 files, +203/-10). Cause reproduced before the change: 7 new tests failed on the unchanged script with `yaml.scanner.ScannerError: mapping values are not allowed here ... - name: develop MARKER-537-q7v: [unclosed` (the file line quoted in the traceback). After: `61 passed in 0.26s` (orchestrator re-run of `pytest scripts/tests/test_branch_protection_audit.py -q`); full suite as reported by the specialist `4023 passed in 159.38s`; coverage of the module 94% (develop 93%, no threshold configured); `git diff origin/develop -- .github/workflows/reusable-branch-protection-audit.yaml` empty; `vale --minAlertLevel=error docs/en/workflows/branch-protection-audit.md` → `0 errors`.
+Local adaptations: the "or have a .github/settings.yml that does not parse" clause in the headline and the `::error::` appears only when a repository is `unparsable`, so existing messages stay byte-identical; `Unparsable` is raised outside the `except` block so `__context__` holds no PyYAML error either.
