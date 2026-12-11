@@ -1,6 +1,6 @@
 ---
 group_id: 2026-12-11-refresh-master-token-reads
-status: draft
+status: approved
 tier: 2
 mode: A
 kind: symptom
@@ -84,3 +84,7 @@ An administration-scoped token; changing the App's permissions; reading rulesets
 ## Open questions
 
 None beyond the plan gate.
+
+## Approval
+
+Operator, 2026-12-11T22:00:58Z: plan approved: option 1 of #540 (read protection.enabled, fall through when the field is missing); live read on a private repository stays unestablished, rest on documentation. Authorises the dispatch of both members as `authorised_by: 2026-12-11-refresh-master-token-reads/plan-approval`; lane, ends at `committed-locally`. Requirements gate: the group plan with its measured causes stands in for a requirement artefact (operator decision at this gate).
