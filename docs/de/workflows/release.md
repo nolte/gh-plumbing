@@ -151,14 +151,15 @@ jobs:
 
 !!! note "`GITHUB_TOKEN` und ein divergiertes Ziel"
     `GITHUB_TOKEN` kann die klassische Branch-Protection meist nicht lesen,
-    deshalb behandelt der Workflow sie als unbekannt. Ein Fast-Forward
-    gelingt trotzdem. Auf einem divergierten Ziel versucht der Workflow einen
-    Merge, wenn kein Ruleset Linear History verlangt, und setzt nie zurück.
-    Lehnt GitHub den Merge ab oder verlangt ein Ruleset Linear History,
-    scheitert der Lauf. Damit der Workflow aus der vollständigen Protection
-    wählen kann, `app-id` und `app-private-key` übergeben, sodass er das Token
-    der Portfolio-App nutzt, oder das Ziel zurück auf die Release-History
-    bringen, damit es wieder per Fast-Forward vorankommt.
+    deshalb behandelt der Workflow sie als unbekannt. Das Token der
+    Portfolio-App kann sie ebenso wenig lesen: Die App hat absichtlich keine
+    `administration`-Berechtigung, siehe das [Setup](../portfolio-app/setup.md).
+    Ein Fast-Forward gelingt trotzdem. Auf einem divergierten Ziel versucht
+    der Workflow einen Merge, wenn kein Ruleset Linear History verlangt, und
+    setzt nie zurück. Lehnt GitHub den Merge ab oder verlangt ein Ruleset
+    Linear History, scheitert der Lauf. Die Abhilfe, die in der Hand des
+    Aufrufers liegt: das Ziel zurück auf die Release-History bringen, damit es
+    wieder per Fast-Forward vorankommt.
 
 !!! warning "Direkte Commits auf master"
     Nicht direkt auf `master` committen. Ein Commit dort lässt den Branch vom nächsten Release abweichen, sodass dessen Refresh nicht vorspulen kann: Der Workflow mergt dann, setzt zurück und verwirft den Commit, oder verweigert, je nach Protection des Branches. Bis dahin lässt ein erneuter Lauf des aktuellen Releases den Branch, wo er ist.

@@ -149,13 +149,14 @@ jobs:
 
 !!! note "`GITHUB_TOKEN` and a diverged target"
     `GITHUB_TOKEN` usually can't read classic branch protection, so the
-    workflow treats it as unknown. A fast-forward still succeeds. On a
+    workflow treats it as unknown. The portfolio App token can't read it
+    either: the App holds no `administration` permission on purpose, see the
+    [setup](../portfolio-app/setup.md). A fast-forward still succeeds. On a
     diverged target the workflow attempts a merge when no ruleset requires
     linear history, and never resets. If GitHub rejects the merge, or a
-    ruleset requires linear history, the run fails. To let the workflow pick
-    from the full protection, pass `app-id` and `app-private-key` so it uses
-    the portfolio App token, or bring the target back onto the release
-    history so it can fast-forward again.
+    ruleset requires linear history, the run fails. The fix in the caller's
+    hands is to bring the target back onto the release history so it can
+    fast-forward again.
 
 !!! warning "Direct commits to master"
     Don't commit to `master` directly. A commit there diverges the branch from the next release, so that refresh can't fast-forward it: the workflow then merges, resets and discards the commit, or refuses, depending on the branch's protection. Until then, a re-run of the current release leaves the branch where it is.

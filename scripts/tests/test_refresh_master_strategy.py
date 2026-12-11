@@ -915,6 +915,7 @@ def test_a_rejected_fast_forward_with_nothing_read_names_no_token_that_could_rea
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ADR_001 = ("docs/en/decisions/adr-001-presentation-branch-reset.md",
            "docs/de/decisions/adr-001-presentation-branch-reset.md")
+RELEASE_DOCS = ("docs/en/workflows/release.md", "docs/de/workflows/release.md")
 # The claims #535 removed: that the portfolio App token reads classic branch
 # protection (it holds no `administration` permission, docs/*/portfolio-app/
 # setup.md), and the ruleset remedy, which this workflow can't honour: a
@@ -925,14 +926,16 @@ ADR_001 = ("docs/en/decisions/adr-001-presentation-branch-reset.md",
 OLD_CLAIMS = (
     re.compile(r"app token[^.]{0,80}?(?:can read the branch protection|reads the protection)", re.IGNORECASE),
     re.compile(r"\\?`app-id\\?` and \\?`app-private-key\\?` so", re.IGNORECASE),
-    re.compile(r"\\?`app-id\\?` und \\?`app-private-key\\?` übergeben, damit", re.IGNORECASE),
+    re.compile(r"\\?`app-id\\?` und \\?`app-private-key\\?` übergeben, (?:damit|sodass)", re.IGNORECASE),
+    re.compile(r"pick from the full protection", re.IGNORECASE),
+    re.compile(r"aus der vollständigen protection wählen", re.IGNORECASE),
     re.compile(r"token der portfolio-app[^.]{0,40}?protection liest", re.IGNORECASE),
     re.compile(r"\bmov(?:e|ing)\b[^.]{0,80}?\binto a ruleset", re.IGNORECASE),
     re.compile(r"in ein ruleset (?:verschieben|verlegen|überführen|umziehen)", re.IGNORECASE),
 )
 
 
-@pytest.mark.parametrize("relpath", [f".github/workflows/{WORKFLOW}", *ADR_001])
+@pytest.mark.parametrize("relpath", [f".github/workflows/{WORKFLOW}", *ADR_001, *RELEASE_DOCS])
 def test_no_text_claims_the_app_token_reads_classic_protection(relpath):
     text = " ".join((REPO / relpath).read_text(encoding="utf-8").split())
     found = [m.group(0) for claim in OLD_CLAIMS for m in claim.finditer(text)]
