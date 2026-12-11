@@ -6198,3 +6198,184 @@ def test_issue_523_many_heredoc_operators_on_a_line_joined_inside_a_word_are_rea
     start = time.monotonic()
     assert audit_lines(lines(4000)) == [guard.HEREDOC_OPENER_NAME]
     assert time.monotonic() - start < 15
+
+
+# --- #532 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<`true`", ": <<'Z'", "`true`", 'echo "$VALUE"'],
+    ["cat <<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
+])
+def test_issue_532_a_heredoc_delimiter_with_a_backtick_or_dollar_is_refused(lines):
+    # bash ends the heredoc on the literal word (`` `true` ``, `$E`), so
+    # `echo` prints the value; HEREDOC doesn't read that delimiter, and took
+    # `: <<'Z'` for an opener, the rest of the body for its data.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E", ": <<'Z'", "E", 'echo "$VALUE"'],
+    ["cat <<true", ": <<'Z'", "true", 'echo "$VALUE"'],
+])
+def test_issue_532_the_same_body_with_a_plain_delimiter_reads_as_before(lines):
+    assert sorted(audit_lines(lines)) == sorted(["VALUE", guard.LEADING])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<`true`", "`true`", 'echo "$VALUE"'],
+    ["cat <<$E", "$E", 'echo "$VALUE"'],
+])
+def test_issue_532_the_forms_without_an_inner_opener_keep_their_findings(lines):
+    # Refused before #532 by the print; the opener is refused as well now.
+    found = audit_lines(lines)
+    assert {"VALUE", guard.LEADING} <= set(found)
+    assert guard.PARTLY_QUOTED_NAME in found
+
+
+@pytest.mark.parametrize("opener, delimiter", [
+    ("cat <<1E", "1E"),
+    ("cat <<{E}", "{E}"),
+    ("cat <<+E", "+E"),
+    ("cat <<'$E'", "$E"),
+    ("cat <<'E F'", "E F"),
+    ('cat <<"1"', "1"),
+    ("cat <<$'E'", "E"),
+    ("cat <<-$E", "$E"),
+    ("cat << `true`", "`true`"),
+])
+def test_issue_532_another_delimiter_the_guard_cannot_read_is_refused(opener, delimiter):
+    # Each ends where bash's word does; the guard read no heredoc there.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([opener, ": <<'Z'", delimiter, 'echo "$VALUE"'])
+
+
+@pytest.mark.parametrize("opener", [
+    "cat <<E$x > /dev/null", "cat <<E`true` > /dev/null", "cat <<E\\$ > /dev/null", "cat <<E'$x' > /dev/null",
+    "cat <<E\"${x}\" > /dev/null",
+])
+def test_issue_532_a_delimiter_the_guard_reads_only_a_prefix_of_is_refused(opener):
+    # HEREDOC reads `E`, bash the whole word: the heredoc would end for the
+    # guard on `E`, after the print bash runs.
+    word = opener.split("<<")[1].split(" ")[0].replace("\\$", "$").replace("'", "").replace('"', "")
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([opener, word, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF", "hello", "EOF"],
+    ["cat <<'EOF'", "hello $x", "EOF"],
+    ["cat <<-EOF", "\thello", "\tEOF"],
+    ["cat <<\\EOF", "hello `x`", "EOF"],
+    ['cat <<"EOF"', "hello $x", "EOF"],
+    ["cat << 'E-1.x' > /dev/null", "E-1.x"],
+    ['cat <<<"x"'],
+    [': <<<"$E"'],
+    ["tr a b <<<$E"],
+    [": $(( 1 << 2 ))"],
+    ["(( x = 1 << $E )) || :"],
+    [": $[ 1<<$E ]"],
+    ["a[1<<$E]=x"],
+    [": \\<<$E"],
+    [': "use <<$E here"'],
+    [": 'use <<`true` here'"],
+    ['x=`echo "<<$E"`'],
+    [": ok # <<$E"],
+    [": ok # <<`true`"],
+    ["# cat <<$E"],
+])
+def test_issue_532_a_readable_delimiter_a_here_string_a_shift_or_text_is_not_refused(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("text, unreadable", [
+    ("cat <<`true`", True),
+    ("cat <<$E > f", True),
+    ("x=$(cat <<$E)", True),
+    ("cat <<EOF", False),
+    ("cat <<'EOF' | tee f", False),
+    ('cat <<"E"OF', False),  # #515's `partly_quoted_delimiter`
+    ("cat <<<$E", False),
+    ("cat <<", False),
+    ('echo "<<$E"', False),
+    # A first part HEREDOC reads, then no `$` or backtick: read as before
+    # (#523's `echo a[1<<true] > f`).
+    ("echo a[1<<true] > f", False),
+    ("cat <<E{x}", False),
+])
+def test_issue_532_unreadable_delimiter_reads_the_word_bash_takes(text, unreadable):
+    assert guard.unreadable_delimiter(text) is unreadable
+
+
+# Documented gaps (module docstring, "Not covered"): bash prints the value
+# in each, the guard accepts them. A change that starts refusing one, or
+# reads it otherwise, fails here and updates the docstring with it.
+
+
+@pytest.mark.parametrize("lines", [
+    ['<x="$VALUE"'],
+    ['cat <"$VALUE"'],
+])
+def test_issue_532_documented_gap_a_redirect_target_named_in_an_error_is_accepted(lines):
+    # bash: `x=<value>: No such file or directory`, on stderr -- the log.
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("opener", ["sh -s x <<'EOF'", "bash -s <<'EOF'", "sh <<'EOF'"])
+def test_issue_532_documented_gap_a_quoted_heredoc_run_by_an_inner_shell_is_accepted(opener):
+    # The heredoc's lines are data to the guard, code to the inner shell.
+    assert audit_lines([opener, 'echo "$VALUE"', "EOF"]) == []
+
+
+def test_issue_532_documented_gap_an_output_redirect_of_a_command_other_than_a_print_is_accepted():
+    # bash: `<value>: No such file or directory` where the path can't be
+    # opened; only a print's redirect target is read (#517).
+    assert audit_lines([': >"$VALUE"']) == []
+
+
+def test_issue_532_a_print_s_redirect_target_is_read():
+    assert "VALUE" in audit_lines(['echo a > "$VALUE"'])
+
+
+@pytest.mark.parametrize("lines", [
+    # A `<<` a line continuation splits, with a `$` in the delimiter: the
+    # guard reads no heredoc, and `: <<'Z'` swallows the print.
+    ["cat <\\", "<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
+    # A delimiter a line continuation splits: the guard ends it on `E`,
+    # bash on `E$x`.
+    ["cat <<E\\", "$x > /dev/null", "E$x", 'echo "$VALUE"', "E"],
+    # A first part the guard reads, then another character than `$` or a
+    # backtick: the guard ends it on `E`, bash on `E{x}`.
+    ["cat <<E{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
+    # A backslash-quoted rest: the guard ends it on `E`, bash on `E F`.
+    ["cat <<E\\ F > /dev/null", "E F", 'echo "$VALUE"', "E"],
+])
+def test_issue_532_documented_gap_a_delimiter_read_short_and_not_refused_is_accepted(lines):
+    # bash prints the value in each ("Not covered", #532).
+    assert audit_lines(lines) == []
+
+
+def _delimiter_findings(lines: list[str]) -> list[tuple[int, str]]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return [(f["line"], f["message"]) for f in guard.audit_body(body, entries=())]
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["python3 -c '", "x = 1 << 2", 'print("ok")', "'"], ["python3 - <<'PY'", "x = 1 << 2", 'print("ok")', "PY"]),
+    (["x=$((", "1 << 2", "))"], ["x=$(( 1 << 2 ))"]),
+])
+def test_issue_532_a_shift_on_a_line_inside_a_quote_or_arithmetic_left_open_is_refused_on_that_line(refused, advised):
+    # Refused although harmless ("Refused although harmless", #532): the
+    # line is read on its own too. Reported on the `<<` line only.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(2, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+def test_issue_532_the_delimiter_finding_states_why():
+    [(line, message)] = _delimiter_findings(["cat <<'E F'", "hello", "E F"])
+    assert line == 1
+    assert message == (
+        "`<heredoc delimiter>`: this heredoc's delimiter holds a '$' or a backtick, or doesn't begin with a name "
+        "the guard reads (a letter or '_', then letters, digits, '_', '.' or '-', bare, after one backslash or as "
+        "the whole text of one pair of quotes), so the guard can't tell where bash ends the heredoc and would read "
+        "the heredoc's lines as statements -- one that looks like a heredoc opener as one, and the lines after it "
+        "as its body. Use a plain delimiter (<<'EOF').")
