@@ -6323,3 +6323,59 @@ def test_issue_532_documented_gap_a_redirect_target_named_in_an_error_is_accepte
 def test_issue_532_documented_gap_a_quoted_heredoc_run_by_an_inner_shell_is_accepted(opener):
     # The heredoc's lines are data to the guard, code to the inner shell.
     assert audit_lines([opener, 'echo "$VALUE"', "EOF"]) == []
+
+
+def test_issue_532_documented_gap_an_output_redirect_of_a_command_other_than_a_print_is_accepted():
+    # bash: `<value>: No such file or directory` where the path can't be
+    # opened; only a print's redirect target is read (#517).
+    assert audit_lines([': >"$VALUE"']) == []
+
+
+def test_issue_532_a_print_s_redirect_target_is_read():
+    assert "VALUE" in audit_lines(['echo a > "$VALUE"'])
+
+
+@pytest.mark.parametrize("lines", [
+    # A `<<` a line continuation splits, with a `$` in the delimiter: the
+    # guard reads no heredoc, and `: <<'Z'` swallows the print.
+    ["cat <\\", "<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
+    # A delimiter a line continuation splits: the guard ends it on `E`,
+    # bash on `E$x`.
+    ["cat <<E\\", "$x > /dev/null", "E$x", 'echo "$VALUE"', "E"],
+    # A first part the guard reads, then another character than `$` or a
+    # backtick: the guard ends it on `E`, bash on `E{x}`.
+    ["cat <<E{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
+    # A backslash-quoted rest: the guard ends it on `E`, bash on `E F`.
+    ["cat <<E\\ F > /dev/null", "E F", 'echo "$VALUE"', "E"],
+])
+def test_issue_532_documented_gap_a_delimiter_read_short_and_not_refused_is_accepted(lines):
+    # bash prints the value in each ("Not covered", #532).
+    assert audit_lines(lines) == []
+
+
+def _delimiter_findings(lines: list[str]) -> list[tuple[int, str]]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return [(f["line"], f["message"]) for f in guard.audit_body(body, entries=())]
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["python3 -c '", "x = 1 << 2", 'print("ok")', "'"], ["python3 - <<'PY'", "x = 1 << 2", 'print("ok")', "PY"]),
+    (["x=$((", "1 << 2", "))"], ["x=$(( 1 << 2 ))"]),
+])
+def test_issue_532_a_shift_on_a_line_inside_a_quote_or_arithmetic_left_open_is_refused_on_that_line(refused, advised):
+    # Refused although harmless ("Refused although harmless", #532): the
+    # line is read on its own too. Reported on the `<<` line only.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(2, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+def test_issue_532_the_delimiter_finding_states_why():
+    [(line, message)] = _delimiter_findings(["cat <<'E F'", "hello", "E F"])
+    assert line == 1
+    assert message == (
+        "`<heredoc delimiter>`: this heredoc's delimiter holds a '$' or a backtick, or doesn't begin with a name "
+        "the guard reads (a letter or '_', then letters, digits, '_', '.' or '-', bare, after one backslash or as "
+        "the whole text of one pair of quotes), so the guard can't tell where bash ends the heredoc and would read "
+        "the heredoc's lines as statements -- one that looks like a heredoc opener as one, and the lines after it "
+        "as its body. Use a plain delimiter (<<'EOF').")
