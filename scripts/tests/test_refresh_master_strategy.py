@@ -516,7 +516,7 @@ def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, rep
     assert r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. "
+    assert line.startswith("::error::Could not confirm the refresh of 'master' to v1.0.0: the fast-forward push failed. "
                            f"{RERUN}The likely cause is the target's `pull_request` ruleset rule, which "
                            "requires every change to arrive through a pull request")
     assert "bypass list of the target's ruleset" in line and "relax the rule" in line
@@ -526,7 +526,9 @@ def test_a_pull_request_rule_without_a_bypass_fails_through_the_refusal(job, rep
     # Classic protection is unreadable here: a requirement there may be the
     # cause instead, and the ruleset remedy would not lift it.
     assert "Part of the target's protection could not be read with this token" in line
-    assert "### Presentation branch NOT refreshed" in r["summary"]
+    # #534: the write may have landed, so the summary does not say it did not.
+    assert "### Presentation branch refresh not confirmed" in r["summary"]
+    assert "NOT refreshed" not in r["summary"]
     assert "GH013" in r["summary"] and "##[" not in r["summary"]
 
 
@@ -557,7 +559,7 @@ def test_a_rejected_fast_forward_without_a_known_requirement_names_the_unread_pr
     assert "pull_request" not in r["outputs"]
     assert r["outputs"]["unread"] == "classic"
     [line] = commands(r["refuse"])
-    assert line.startswith("::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. "
+    assert line.startswith("::error::Could not confirm the refresh of 'master' to v1.0.0: the fast-forward push failed. "
                            f"{RERUN}The strategy step read no pull-request requirement, but the target's "
                            "branch protection could not be read with this token, so a requirement it holds may be "
                            "the cause")
@@ -591,7 +593,7 @@ def test_classic_and_ruleset_requirements_together_are_both_named_as_the_likely_
     assert r["refresh"].returncode == 0 and r["refresh_outputs"]["rejected"] == "fast-forward"
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: the fast-forward push failed. {RERUN}"
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: the fast-forward push failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule together with its classic "
                            "branch protection, which requires pull request reviews (`required_pull_request_reviews`)")
     assert "If the requirements are the cause, add the actor" in line
@@ -650,7 +652,7 @@ def test_a_diverged_target_under_a_pull_request_rule_attempts_the_fallback(job, 
     assert set(r["refresh_outputs"]) == {"rejected", "rejection"} and r["refresh_outputs"]["rejected"] == mode
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed. {RERUN}")
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: {what} failed. {RERUN}")
     assert "the target's `pull_request` ruleset rule" in line and "bypass list" in line
     assert "#?[warning]" in line
     assert "could not be read" not in line, "both protections were read"
@@ -686,7 +688,7 @@ def test_a_merge_conflict_under_a_pull_request_rule_is_not_blamed_on_the_rule(jo
     assert "GitHub rejected" not in r["refresh"].stdout
     assert "The write to 'master' failed. The next step reports why." in r["refresh"].stdout
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: the merge failed. {RERUN}"
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: the merge failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule")
     assert "GitHub rejected" not in line
     assert "If the requirement is the cause, add the actor" in line
@@ -717,7 +719,7 @@ def test_a_push_that_fails_for_another_reason_is_not_reported_as_rejected(job, r
     assert r["refresh"].returncode == 0 and commands(r["refresh"]) == []
     assert "GitHub rejected" not in r["refresh"].stdout
     [line] = commands(r["refuse"])
-    assert line.startswith(f"::error::Cannot refresh 'master' to v1.0.0: {what} failed. {RERUN}"
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: {what} failed. {RERUN}"
                            "The likely cause is the target's `pull_request` ruleset rule")
     assert "GitHub rejected" not in line
     assert ("Otherwise see the response: a moved target or a transient error needs a re-run or a manual "
@@ -739,6 +741,32 @@ def test_the_quoted_response_is_capped_and_stays_one_masked_line(job, repos):
     assert commands(r["refresh"]) == []
     [line] = commands(r["refuse"])
     assert line.endswith("Response: " + rejection)
+
+
+@pytest.mark.parametrize("rejected, heading, opening", [
+    # Nothing was written: the target is known not to be refreshed.
+    (False, "### Presentation branch NOT refreshed", "Cannot refresh "),
+    # A write reported failure but may have landed (#534): not confirmed.
+    (True, "### Presentation branch refresh not confirmed", "Could not confirm the refresh of "),
+])
+def test_the_error_line_and_the_summary_open_alike(job, repos, rejected, heading, opening):
+    if rejected:
+        repos["reject_pushes"]()
+        r = job({"STUB_RULES": PR_RULE})
+        assert r["refresh_outputs"]["rejected"] == "fast-forward"
+    else:
+        repos["diverge"]()
+        r = job({"STUB_RULES": '[{"type":"required_linear_history"}]'})
+        assert r["refresh_outputs"] == {"refused": "true"}
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    summary = r["summary"].splitlines()
+    assert summary[0] == heading and summary[1] == ""
+    sentence = summary[2]
+    assert line.startswith(f"::error::{opening}'master' to v1.0.0: ")
+    assert sentence.startswith(f"{opening}<code>master</code> to <code>v1&#46;0&#46;0</code>: ")
+    # Both open with the same words before the quoted target.
+    assert line.removeprefix("::error::").split("'", 1)[0] == sentence.split("<code>", 1)[0] == opening
 
 
 # --- a target that already contains the release (#525, G3) -------------------

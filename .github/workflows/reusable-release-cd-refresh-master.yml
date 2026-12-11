@@ -664,9 +664,12 @@ jobs:
             fi
           fi
           response="${REJECTION:-(none)}"
+          # A write that reported failure may have landed, so its message and
+          # summary say the refresh is not confirmed, not that it did not
+          # happen (#534); with no write attempted it did not.
           msg="Cannot refresh '${TARGET}' to ${FROM_REF}: ${lead}${reason}. ${remedy}${note}"
           if [ -n "${REJECTED:-}" ]; then
-            msg="${msg} Response: ${response}"
+            msg="Could not confirm the refresh of '${TARGET}' to ${FROM_REF}: ${lead}${reason}. ${remedy}${note} Response: ${response}"
           fi
           # msg quotes the caller's target_branch and from_branch, and
           # the response to a failed write; masked so none can start a
@@ -677,9 +680,15 @@ jobs:
           # its Markdown, as do lead, reason, remedy and note, literals of this
           # step.
           {
-            echo "### Presentation branch NOT refreshed"
-            echo
-            echo "Cannot refresh $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${lead}${reason}. ${remedy}${note}"
+            if [ -n "${REJECTED:-}" ]; then
+              echo "### Presentation branch refresh not confirmed"
+              echo
+              echo "Could not confirm the refresh of $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${lead}${reason}. ${remedy}${note}"
+            else
+              echo "### Presentation branch NOT refreshed"
+              echo
+              echo "Cannot refresh $(md_code "$TARGET") to $(md_code "$FROM_REF"): ${lead}${reason}. ${remedy}${note}"
+            fi
             echo
             echo "| Field | Value |"
             echo "|---|---|"
