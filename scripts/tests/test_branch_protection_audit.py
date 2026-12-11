@@ -775,11 +775,11 @@ def test_unparsable_is_a_failing_status():
     assert status == 1
     assert [m for m in messages if m.startswith("::error::")] == [
         "::error::2 repositories do not enforce their declared branch protection, "
-        "or have a .github/settings.yml that does not parse"
+        "or have a .github/settings.yml that does not parse as a settings mapping"
     ]
     plain = audit.render(results, markdown=False)
     assert ("**2 of 4** surveyed repositories do not enforce what they declare, "
-            "or have a .github/settings.yml that does not parse.") in plain
+            "or have a .github/settings.yml that does not parse as a settings mapping.") in plain
     rows = [line.split("`")[1] for line in plain.splitlines() if line.startswith("| `nolte/")]
     assert rows == ["nolte/c", "nolte/z", "nolte/b", "nolte/a"]
 
@@ -1265,6 +1265,7 @@ FIXED_ERRORS = [
     LISTING_UNREADABLE, RULES_NOT_A_LIST, RATE_LIMIT, REJECTED,
     # #539, defined below
     "REQUEST_FAILED", "NOT_JSON", "LISTING_MISSING",
+    "UNEXPECTED_STATUS_502", "UNEXPECTED_STATUS_500", "LISTING_FORBIDDEN", "INVALID_URL",
 ]
 
 SETTINGS_PATH = r"^repos/nolte/a/contents/\.github/settings\.yml$"
@@ -1329,6 +1330,17 @@ def raise_(exc):
     raise exc
 
 
+class FailingBody(io.BytesIO):
+    """A response whose body raises `exc` while it is read."""
+
+    def __init__(self, exc):
+        super().__init__()
+        self.exc = exc
+
+    def read(self, *args):
+        raise self.exc
+
+
 class SlowBody(io.BytesIO):
     """A response whose body times out while it is read."""
 
@@ -1355,6 +1367,20 @@ READ_FAULTS = {
                          "REQUEST_FAILED"),
     "commons-not-json": ({COMMONS_ROUTE: lambda req: io.BytesIO(f"<html>{MARKER_538}".encode())}, "NOT_JSON"),
     "listing-404": ({LISTING_ROUTE: http_error(404, MARKER_538.encode())}, "LISTING_MISSING"),
+    # the review of #539
+    "settings-ssl-error-reading-the-body": ({SETTINGS_PATH: lambda req: FailingBody(
+        __import__("ssl").SSLError(MARKER_538))}, "REQUEST_FAILED"),
+    "rules-ssl-eof-reading-the-body": ({RULES_ROUTE: lambda req: FailingBody(
+        __import__("ssl").SSLEOFError(MARKER_538))}, "REQUEST_FAILED"),
+    "protection-no-route-to-host": ({r"^repos/nolte/a/branches/": lambda req: raise_(OSError(113, MARKER_538))},
+                                    "REQUEST_FAILED"),
+    "protection-502": ({r"^repos/nolte/a/branches/": http_error(502, MARKER_538.encode())}, "UNEXPECTED_STATUS_502"),
+    "commons-500": ({COMMONS_ROUTE: http_error(500, MARKER_538.encode())}, "UNEXPECTED_STATUS_500"),
+    "listing-refused": ({LISTING_ROUTE: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="4999")},
+                        "LISTING_FORBIDDEN"),
+    "settings-invalid-url": ({SETTINGS_PATH: lambda req: raise_(
+        __import__("http.client").client.InvalidURL(MARKER_538))}, "INVALID_URL"),
+    "listing-null": ({LISTING_ROUTE: lambda req: io.BytesIO(b"null")}, "LISTING_MISSING"),
     "rules-not-a-list": ({RULES_ROUTE: {"message": MARKER_538}}, RULES_NOT_A_LIST),
     # #490 and before: a rate limit, a rejected token
     "rate-limit": ({SETTINGS_PATH: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="0")}, RATE_LIMIT),
@@ -1375,10 +1401,11 @@ READ_FAULTS = {
 @pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
 @pytest.mark.parametrize("routes, expected", READ_FAULTS.values(), ids=READ_FAULTS.keys())
 def test_every_read_fault_ends_in_a_status_or_a_fixed_error(monkeypatch, capsys, tmp_path, routes, expected, args):
-    """No read fault ends the audit with a traceback, and none reports its input.
+    """No fault in READ_FAULTS ends the audit with a traceback or reports its input.
 
-    Driven through main() with the real api() and read_yaml_file(): a new
-    read site without a handled path fails here, not in a scheduled run.
+    Driven through main() with the real api() and read_yaml_file(). It covers
+    the routes and faults listed above, not every read site: a new read site
+    is covered once its faults are added to READ_FAULTS.
     """
     monkeypatch.setattr(audit, "MAX_PAGES", 3)
     monkeypatch.setattr(audit.urllib.request, "urlopen", wire(routes))
@@ -1423,19 +1450,37 @@ NOT_JSON = (
     "answer must fail loudly, not guess what it said."
 )
 LISTING_MISSING = (
-    "::error::the owner's repository listing was not found (404). An audit "
+    "::error::the owner's repository listing answered nothing: not found "
+    "(404), or null. An audit that cannot list the portfolio must fail "
+    "loudly, not report an empty portfolio as healthy."
+)
+UNEXPECTED_STATUS = (
+    "::error::the API answered with an unexpected status ({}). An audit that "
+    "cannot read an answer must fail loudly, not guess what it said."
+)
+LISTING_FORBIDDEN = (
+    "::error::the token may not read the owner's repository listing. An audit "
     "that cannot list the portfolio must fail loudly, not report an empty "
     "portfolio as healthy."
 )
-MESSAGES_539 = {"REQUEST_FAILED": REQUEST_FAILED, "NOT_JSON": NOT_JSON, "LISTING_MISSING": LISTING_MISSING}
+INVALID_URL = (
+    "::error::a request path is not a valid URL, so the request was not sent. "
+    "An audit that cannot address what it reads must fail loudly, not guess "
+    "what it meant."
+)
+MESSAGES_539 = {
+    "REQUEST_FAILED": REQUEST_FAILED, "NOT_JSON": NOT_JSON, "LISTING_MISSING": LISTING_MISSING,
+    "LISTING_FORBIDDEN": LISTING_FORBIDDEN, "INVALID_URL": INVALID_URL,
+    "UNEXPECTED_STATUS_502": UNEXPECTED_STATUS.format(502), "UNEXPECTED_STATUS_500": UNEXPECTED_STATUS.format(500),
+}
 
 
 def floor(count):
     return (
         f"::error::no .github/settings.yml was read in any of the {count} surveyed "
-        "repositories: the token was refused or the file does not parse. An "
-        "audit that reads nothing must fail loudly, not report the portfolio as "
-        "healthy."
+        "repositories: the token was refused or the file does not parse as a "
+        "settings mapping. An audit that reads nothing must fail loudly, not "
+        "report the portfolio as healthy."
     )
 
 
@@ -1508,6 +1553,7 @@ def test_an_http_error_is_still_read_before_a_connection_failure(monkeypatch):
 @pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
 @pytest.mark.parametrize("pages", [{1: None}, {1: owner_page(1), 2: None}], ids=["first-page", "later-page"])
 def test_a_missing_listing_ends_the_run(listed, args, pages):
+    """None is a 404 or a JSON null: api() returns both alike, and the message names both."""
     """Read as "no repositories", a 404 reported an empty portfolio as healthy."""
     seen, audited, run = listed
     with pytest.raises(SystemExit) as caught:
@@ -1593,3 +1639,85 @@ def test_the_exit_zero_help_names_what_still_fails(capsys, monkeypatch):
         audit.main()
     text = " ".join(capsys.readouterr().out.split())
     assert "refused or unparsable" in text
+
+
+# --- the review of #539: the read faults left over ------------------------------
+
+@pytest.mark.parametrize("fault", [
+    lambda: __import__("ssl").SSLError(MARKER_538),
+    lambda: __import__("ssl").SSLEOFError(MARKER_538),
+    lambda: OSError(113, MARKER_538),
+], ids=["ssl-error", "ssl-eof", "no-route-to-host"])
+@pytest.mark.parametrize("where", ["open", "read"])
+def test_an_os_error_ends_the_run_as_a_request_that_did_not_answer(monkeypatch, fault, where):
+    def urlopen(req, timeout=None):
+        if where == "open":
+            raise fault()
+        return FailingBody(fault())
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
+    with pytest.raises(SystemExit) as caught:
+        audit.api("repos/nolte/example/contents/x", "t")
+
+    assert caught.value.code == REQUEST_FAILED
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert not leaks_538(caught.value)
+
+
+@pytest.mark.parametrize("code", [400, 409, 500, 502, 503])
+def test_an_unexpected_status_ends_the_run_with_its_code_only(monkeypatch, code):
+    def urlopen(req, timeout=None):
+        raise audit.urllib.error.HTTPError(req.full_url, code, MARKER_538, email.message.Message(),
+                                           io.BytesIO(MARKER_538.encode()))
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", urlopen)
+    with pytest.raises(SystemExit) as caught:
+        audit.api(f"repos/nolte/{MARKER_538}/contents/x", "t")
+
+    assert caught.value.code == UNEXPECTED_STATUS.format(code)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert not leaks_538(caught.value)
+
+
+def test_the_http_error_paths_keep_their_own_ends(monkeypatch):
+    """HTTPError is an OSError too: its branch stays first."""
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(404))
+    assert audit.api("x", "t") is None
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(403, x_ratelimit_remaining="4999"))
+    with pytest.raises(audit.Forbidden):
+        audit.api("x", "t")
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(429))
+    with pytest.raises(SystemExit, match=r"^::error::the API rate limit was hit\. "):
+        audit.api("x", "t")
+    monkeypatch.setattr(audit.urllib.request, "urlopen", refuse(401))
+    with pytest.raises(SystemExit, match=r"^::error::the token was rejected \(401\)"):
+        audit.api("x", "t")
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+def test_a_plain_403_on_the_listing_ends_the_run(monkeypatch, capsys, args):
+    monkeypatch.setattr(audit.urllib.request, "urlopen", wire({
+        LISTING_ROUTE: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="4999")}))
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr("sys.argv", ["audit", *args])
+    with pytest.raises(SystemExit) as caught:
+        audit.main()
+
+    assert caught.value.code == LISTING_FORBIDDEN
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert capsys.readouterr().out == ""
+
+
+def test_a_path_that_is_not_a_url_is_not_reported_as_a_timeout(monkeypatch):
+    """The real urlopen: http.client refuses the path before it connects, quoting it."""
+    def no_connection(*args, **kwargs):
+        raise AssertionError("a connection was attempted")
+
+    monkeypatch.setattr(audit.urllib.request.socket, "create_connection", no_connection)
+    with pytest.raises(SystemExit) as caught:
+        audit.api(f"repos/nolte/a/branches/a {MARKER_538}/protection", "t")
+
+    assert caught.value.code == INVALID_URL
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert not leaks_538(caught.value)

@@ -197,12 +197,27 @@ def api(path: str, token: str):
                 "cannot authenticate must fail loudly, not report an empty "
                 "portfolio as healthy."
             )
-        raise
-    # After HTTPError, which is a URLError too: a refusal is an answer, these
-    # are none. TimeoutError is socket.timeout; ConnectionError and
-    # http.client's exceptions also cover a connection lost while the body is
-    # read. Their messages may name the host or quote the answer: fixed text.
-    except (TimeoutError, ConnectionError, urllib.error.URLError, http.client.HTTPException):
+        # Any other status: the reason phrase is the server's text, so only
+        # the numeric code goes into the message.
+        raise SystemExit(
+            f"::error::the API answered with an unexpected status ({int(exc.code)}). "
+            "An audit that cannot read an answer must fail loudly, not guess "
+            "what it said."
+        ) from None
+    # Before HTTPException, its base: the path was never sent. Its message
+    # quotes the path, which carries repository and branch names.
+    except http.client.InvalidURL:
+        raise SystemExit(
+            "::error::a request path is not a valid URL, so the request was not "
+            "sent. An audit that cannot address what it reads must fail loudly, "
+            "not guess what it meant."
+        ) from None
+    # After HTTPError, which is an OSError too: a refusal is an answer, these
+    # are none. OSError covers socket.timeout, URLError, a lost or refused
+    # connection and ssl.SSLError; http.client's exceptions a connection lost
+    # while the body is read. Their messages may name the host or quote the
+    # answer: fixed text.
+    except (OSError, http.client.HTTPException):
         raise SystemExit(
             "::error::an API request timed out or lost its connection. An audit "
             "that cannot finish its reads must fail loudly, not hang or report "
@@ -237,9 +252,17 @@ LISTING_UNREADABLE = (
     "portfolio as all of it."
 )
 # A 404 on the owner's listing (#539): read as "no repositories", it reported
-# an empty portfolio as healthy.
+# an empty portfolio as healthy. api() returns None for a 404 and for a JSON
+# null alike, so the message names both.
 LISTING_MISSING = (
-    "::error::the owner's repository listing was not found (404). An audit "
+    "::error::the owner's repository listing answered nothing: not found "
+    "(404), or null. An audit that cannot list the portfolio must fail "
+    "loudly, not report an empty portfolio as healthy."
+)
+# A plain 403 on the owner's listing: Forbidden elsewhere is a status, here
+# there is no repository yet to give it to.
+LISTING_FORBIDDEN = (
+    "::error::the token may not read the owner's repository listing. An audit "
     "that cannot list the portfolio must fail loudly, not report an empty "
     "portfolio as healthy."
 )
@@ -639,8 +662,8 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
         messages.append(
             f"::error::no .github/settings.yml was read in any of the {len(results)} "
             "surveyed repositories: the token was refused or the file does not "
-            "parse. An audit that reads nothing must fail loudly, not report the "
-            "portfolio as healthy."
+            "parse as a settings mapping. An audit that reads nothing must fail "
+            "loudly, not report the portfolio as healthy."
         )
         return 1, messages
     failing = [r for r in results if r["status"] in FAILING]
@@ -650,7 +673,8 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
         messages.append(
             f"::error::{len(failing)} repositories do not enforce their declared "
             "branch protection"
-            + (", or have a .github/settings.yml that does not parse" if unparsable else "")
+            + (", or have a .github/settings.yml that does not parse as a settings mapping"
+               if unparsable else "")
         )
         return 1, messages
     return 0, messages
@@ -683,7 +707,7 @@ def render(results: list[dict], markdown: bool = True) -> str:
     lines.append(
         f"**{len(failing)} of {len(results)}** surveyed repositories do not enforce "
         "what they declare"
-        + (", or have a .github/settings.yml that does not parse"
+        + (", or have a .github/settings.yml that does not parse as a settings mapping"
            if any(r["status"] == "unparsable" for r in failing) else "")
         + "."
     )
@@ -772,7 +796,10 @@ def main() -> int:
             # silence it.
             if page > MAX_PAGES:
                 raise SystemExit(PAGE_CAP)
-            batch = api(f"users/{args.owner}/repos?per_page={PER_PAGE}&page={page}", token)
+            try:
+                batch = api(f"users/{args.owner}/repos?per_page={PER_PAGE}&page={page}", token)
+            except Forbidden:
+                raise SystemExit(LISTING_FORBIDDEN) from None
             # Neither is drift, so --exit-zero doesn't silence them.
             if batch is None:
                 raise SystemExit(LISTING_MISSING)
