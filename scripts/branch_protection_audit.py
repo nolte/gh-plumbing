@@ -194,6 +194,15 @@ def api(path: str, token: str):
 
 
 PER_PAGE = 100
+# Well above any real list in the portfolio: 10,000 items.
+MAX_PAGES = 100
+# Both list reads stop with it. The message stays fixed: no path, owner or
+# page content in it.
+PAGE_CAP = (
+    "::error::a list read did not end within the page cap. An audit that "
+    "cannot read a list to its end must fail loudly, not treat what it read "
+    "as the whole list."
+)
 
 
 def api_list(path: str, token: str) -> list:
@@ -206,12 +215,16 @@ def api_list(path: str, token: str) -> list:
     it means "nothing here", as with api()). A 403 on any page raises
     Forbidden carrying the items the earlier pages returned. Any other body
     that isn't a list ends the run: read as "no rules", it would report
-    enforcement as missing on evidence the audit never had.
+    enforcement as missing on evidence the audit never had. A list still
+    going after `MAX_PAGES` full pages ends the run too: read as the whole
+    list, the part read would be reported as all the rules.
     """
     items: list = []
     separator = "&" if "?" in path else "?"
     page = 1
     while True:
+        if page > MAX_PAGES:
+            raise SystemExit(PAGE_CAP)
         try:
             batch = api(f"{path}{separator}per_page={PER_PAGE}&page={page}", token)
         except Forbidden as exc:
@@ -651,6 +664,11 @@ def main() -> int:
         repos = []
         page = 1
         while True:
+            # A listing still going at the cap would audit part of the
+            # portfolio as all of it. Not drift, so --exit-zero doesn't
+            # silence it.
+            if page > MAX_PAGES:
+                raise SystemExit(PAGE_CAP)
             batch = api(f"users/{args.owner}/repos?per_page=100&page={page}", token) or []
             if not batch:
                 break
