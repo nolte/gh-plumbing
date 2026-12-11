@@ -1060,3 +1060,321 @@ def test_a_commons_file_that_fails_to_construct_ends_the_run(served, name):
 
     assert caught.value.code == COMMONS_UNPARSABLE
     assert not leaks(caught.value)
+
+
+# --- the remaining read faults (#538) -------------------------------------------
+
+# Each fault input carries this marker; a report, message or exception that
+# carries input text carries the marker.
+MARKER_538 = "MARKER-538-w4t"
+
+
+def leaks_538(text) -> bool:
+    return MARKER_538.lower() in str(text).lower()
+
+
+# A `contents` answer read_yaml_file() cannot turn into text.
+PAYLOAD_FAULTS = {
+    "no-content": {"name": MARKER_538, "encoding": "base64"},
+    "content-null": {"name": MARKER_538, "content": None},
+    "invalid-base64": {"content": MARKER_538 + "x"},
+    "non-ascii-base64": {"content": "ü" + MARKER_538},
+    "not-utf-8": {"content": base64.b64encode(b"\xff\xfe" + MARKER_538.encode()).decode()},
+    "a-directory": [{"name": MARKER_538, "type": "file"}],
+}
+
+
+@pytest.mark.parametrize("payload", PAYLOAD_FAULTS.values(), ids=PAYLOAD_FAULTS.keys())
+def test_a_payload_that_does_not_decode_is_unparsable_and_carries_nothing(monkeypatch, payload):
+    monkeypatch.setattr(audit, "api", lambda path, token: payload)
+
+    with pytest.raises(audit.Unparsable) as caught:
+        audit.read_yaml_file(REPO, ".github/settings.yml", "t")
+
+    assert caught.value.args == ()
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert not leaks_538(repr(caught.value))
+
+
+# YAML that parses, but not into the shape a settings file has: the reads in
+# declared_contexts(), entry_findings() and audit_repo() raised on it, or read
+# a string as a list of one-letter contexts.
+SHAPE_FAULTS = {
+    "a-list": f"- a\n- {MARKER_538}\n",
+    "a-string": f"{MARKER_538}\n",
+    "a-number": f"42\n# {MARKER_538}\n",
+    "branches-a-string": f"_extends: x\nbranches: {MARKER_538}\n",
+    "branches-a-number": f"_extends: x\nbranches: 7\nx: {MARKER_538}\n",
+    "branches-a-mapping": f"_extends: x\nbranches: {{{MARKER_538}: 1}}\n",
+    "an-entry-a-string": f"_extends: x\nbranches: [{MARKER_538}]\n",
+    "protection-a-list": f"_extends: x\nbranches:\n  - name: develop\n    protection: [{MARKER_538}]\n",
+    "checks-a-list": (
+        "_extends: x\nbranches:\n  - name: develop\n    protection:\n"
+        f"      required_status_checks: [{MARKER_538}]\n"
+    ),
+    "contexts-a-string": (
+        "_extends: x\nbranches:\n  - name: develop\n    protection:\n"
+        f"      required_status_checks:\n        contexts: {MARKER_538}\n"
+    ),
+    "a-context-a-number": (
+        f"_extends: x\nx: {MARKER_538}\nbranches:\n  - name: develop\n    protection:\n"
+        "      required_status_checks:\n        contexts: [1]\n"
+    ),
+}
+SHAPE_NOTE = (
+    "this repository's .github/settings.yml parses, but not as a settings "
+    "mapping, so what it declares is unknown"
+)
+
+
+@pytest.mark.parametrize("text", SHAPE_FAULTS.values(), ids=SHAPE_FAULTS.keys())
+def test_a_settings_file_of_the_wrong_shape_is_unparsable(served, text):
+    status, out, err, summary = served({"nolte/a": text, "nolte/b": HEALTHY})
+
+    assert status == 1
+    assert "| `nolte/a` | `develop` | 0 | 0 | unparsable |" in out
+    assert "| `nolte/b` | `develop` | 3 | 3 | ok |" in out
+    assert f"- {SHAPE_NOTE}" in out
+    assert len(commands(err, "error")) == 1
+    for report in (out, err, summary):
+        assert not leaks_538(report)
+
+
+@pytest.mark.parametrize("payload", PAYLOAD_FAULTS.values(), ids=PAYLOAD_FAULTS.keys())
+def test_a_settings_payload_that_does_not_decode_is_reported_and_the_audit_goes_on(monkeypatch, payload):
+    def api(path, token):
+        if path.startswith("repos/nolte/a/contents/"):
+            return payload
+        if "/contents/" in path:
+            return b64(HEALTHY)
+        return [] if "/rules/branches/" in path else classic_payload(*READ_ALL)
+
+    monkeypatch.setattr(audit, "api", api)
+    results = [audit.audit_repo("nolte/a", BRANCH, {}, "t"), audit.audit_repo("nolte/b", BRANCH, {}, "t")]
+
+    assert [r["status"] for r in results] == ["unparsable", "ok"]
+    for text in (audit.render(results, markdown=True), audit.render(results, markdown=False),
+                 *audit.verdict(results)[1]):
+        assert not leaks_538(text)
+
+
+# The repository extends the commons and declares no `develop` entry of its
+# own, so what it declares comes from the commons alone.
+EXTENDS_ONLY = "_extends: gh-plumbing:.github/commons-settings.yml\n"
+COMMONS_SHAPE = (
+    "::error::the commons settings file parses, but not as a settings mapping. "
+    "An audit that cannot read what repositories extend must fail loudly, not "
+    "audit them against nothing."
+)
+COMMONS_FORBIDDEN = (
+    "::error::the token may not read the commons settings file. An audit that "
+    "cannot read what repositories extend must fail loudly, not audit them "
+    "against nothing."
+)
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+@pytest.mark.parametrize("text", SHAPE_FAULTS.values(), ids=SHAPE_FAULTS.keys())
+def test_a_commons_file_of_the_wrong_shape_ends_the_run(served, text, args):
+    """A top-level one too: tolerated, it audited every extending repository against nothing."""
+    with pytest.raises(SystemExit) as caught:
+        served({"nolte/b": EXTENDS_ONLY}, *args, commons=text)
+
+    assert caught.value.code == COMMONS_SHAPE
+    assert not leaks_538(caught.value)
+    assert caught.value.__cause__ is None
+
+
+def test_a_top_level_non_mapping_commons_audited_against_nothing():
+    """Why the top-level case ends the run: the extending repository declared nothing."""
+    import yaml
+
+    assert audit.declared_contexts(yaml.safe_load(EXTENDS_ONLY), ["a"], BRANCH) == []
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+def test_a_refused_commons_file_ends_the_run(monkeypatch, served, args):
+    def refused(repo, path, token):
+        raise audit.Forbidden(f"repos/{repo}/contents/{MARKER_538}")
+
+    monkeypatch.setattr(audit, "read_yaml_file", refused)
+    with pytest.raises(SystemExit) as caught:
+        served({}, "nolte/b", *args)
+
+    assert caught.value.code == COMMONS_FORBIDDEN
+    assert not leaks_538(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+LISTING_UNREADABLE = (
+    "::error::the repository listing is not a list of repositories. An audit "
+    "that cannot read the listing must fail loudly, not audit part of the "
+    "portfolio as all of it."
+)
+LISTING_FAULTS = {
+    "a-mapping": {"message": MARKER_538},
+    "a-string": MARKER_538,
+    "an-element-a-string": [MARKER_538],
+    "an-element-without-full-name": [{"name": MARKER_538, "archived": False, "fork": False}],
+    "an-element-without-archived": [{"full_name": f"nolte/{MARKER_538}", "fork": False}],
+    "an-element-without-fork": [{"full_name": f"nolte/{MARKER_538}", "archived": False}],
+    "a-full-name-not-a-string": [{"full_name": [MARKER_538], "archived": False, "fork": False},
+                                 {"full_name": "nolte/b", "archived": False, "fork": False}],
+}
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+@pytest.mark.parametrize("body", LISTING_FAULTS.values(), ids=LISTING_FAULTS.keys())
+def test_a_listing_that_is_not_a_list_of_repositories_ends_the_run(listed, body, args):
+    seen, audited, run = listed
+    with pytest.raises(SystemExit) as caught:
+        run({1: body}, *args)
+
+    assert caught.value.code == LISTING_UNREADABLE
+    assert audited == []
+    assert caught.value.__cause__ is None
+    for text in (caught.value, run.out, run.err, run.summary):
+        assert not leaks_538(text)
+
+
+# --- every documented read fault through main() (#538) --------------------------
+
+RULES_NOT_A_LIST = (
+    "::error::a ruleset read returned something other than a list. An audit "
+    "that cannot parse the answer must fail loudly, not count it as no rules."
+)
+RATE_LIMIT = (
+    "::error::the API rate limit was hit. An audit that stopped reading "
+    "part-way must fail loudly, not report the rest of the portfolio as "
+    "unreadable."
+)
+REJECTED = (
+    "::error::the token was rejected (401). A scheduled audit that cannot "
+    "authenticate must fail loudly, not report an empty portfolio as healthy."
+)
+# Every message a read fault may end the run with. The guard compares the
+# whole text: a message that quotes anything is not in this list.
+FIXED_ERRORS = [
+    PAGE_CAP, COMMONS_UNPARSABLE, COMMONS_SHAPE, COMMONS_FORBIDDEN,
+    LISTING_UNREADABLE, RULES_NOT_A_LIST, RATE_LIMIT, REJECTED,
+]
+
+SETTINGS_PATH = r"^repos/nolte/a/contents/\.github/settings\.yml$"
+COMMONS_ROUTE = r"^repos/nolte/gh-plumbing/contents/"
+LISTING_ROUTE = r"^users/nolte/repos\b"
+RULES_ROUTE = r"^repos/nolte/a/rules/branches/"
+
+
+def b64(text: str) -> dict:
+    return {"content": base64.b64encode(text.encode()).decode()}
+
+
+def http_error(code, body=b"", **headers):
+    message = email.message.Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+
+    def answer(req):
+        raise audit.urllib.error.HTTPError(req.full_url, code, MARKER_538, message, io.BytesIO(body))
+
+    return answer
+
+
+def endless_listing(req):
+    return [{"full_name": f"nolte/{MARKER_538}-{i}", "archived": False, "fork": False} for i in range(100)]
+
+
+def endless_rules(req):
+    return [{"type": MARKER_538, "parameters": {}}] * 100
+
+
+def wire(routes):
+    """An urlopen serving the default portfolio -- nolte/a with HEALTHY, an empty
+    commons, no rulesets, classic protection enforcing READ_ALL -- with
+    `routes` ({pattern: answer}) taking precedence. An answer is JSON data, or
+    a callable taking the request that returns JSON data or raises."""
+    defaults = {
+        LISTING_ROUTE: lambda req: [{"full_name": "nolte/a", "archived": False, "fork": False}]
+        if req.full_url.endswith("&page=1") else [],
+        SETTINGS_PATH: b64(HEALTHY),
+        COMMONS_ROUTE: b64("branches: []\n"),
+        RULES_ROUTE: [],
+        r"^repos/nolte/a/branches/": classic_payload(*READ_ALL),
+    }
+
+    def urlopen(req, timeout=None):
+        path = req.full_url[len(audit.API) + 1:]
+        for table in (routes, defaults):
+            for pattern, answer in table.items():
+                if re.search(pattern, path):
+                    if callable(answer):
+                        answer = answer(req)
+                    if hasattr(answer, "read"):
+                        return answer
+                    return io.BytesIO(json.dumps(answer).encode())
+        raise AssertionError(f"unrouted {path}")
+
+    return urlopen
+
+
+# id: (routes, expected) -- expected is a fixed message the run ends with, or
+# the status the repository is reported with.
+READ_FAULTS = {
+    # #537: a settings file or commons file that doesn't parse
+    "settings-malformed": ({SETTINGS_PATH: b64(MALFORMED.replace(MARKER, MARKER_538))}, "unparsable"),
+    "settings-int-tag": ({SETTINGS_PATH: b64(f'x: !!int "{MARKER_538}"\n')}, "unparsable"),
+    "commons-malformed": ({COMMONS_ROUTE: b64(MALFORMED.replace(MARKER, MARKER_538))}, COMMONS_UNPARSABLE),
+    # #536: a list read that doesn't end, or a ruleset answer that isn't a list
+    "rules-endless": ({RULES_ROUTE: endless_rules}, PAGE_CAP),
+    "listing-endless": ({LISTING_ROUTE: endless_listing}, PAGE_CAP),
+    "rules-not-a-list": ({RULES_ROUTE: {"message": MARKER_538}}, RULES_NOT_A_LIST),
+    # #490 and before: a rate limit, a rejected token
+    "rate-limit": ({SETTINGS_PATH: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="0")}, RATE_LIMIT),
+    "rejected": ({LISTING_ROUTE: http_error(401, MARKER_538.encode())}, REJECTED),
+    # #538
+    **{f"settings-payload-{name}": ({SETTINGS_PATH: payload}, "unparsable")
+       for name, payload in PAYLOAD_FAULTS.items()},
+    **{f"settings-shape-{name}": ({SETTINGS_PATH: b64(text)}, "unparsable") for name, text in SHAPE_FAULTS.items()},
+    **{f"commons-shape-{name}": ({SETTINGS_PATH: b64(EXTENDS_ONLY), COMMONS_ROUTE: b64(text)}, COMMONS_SHAPE)
+       for name, text in SHAPE_FAULTS.items()},
+    "commons-payload-not-utf-8": ({COMMONS_ROUTE: PAYLOAD_FAULTS["not-utf-8"]}, COMMONS_UNPARSABLE),
+    "commons-refused": ({COMMONS_ROUTE: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="4999")},
+                        COMMONS_FORBIDDEN),
+    **{f"listing-{name}": ({LISTING_ROUTE: body}, LISTING_UNREADABLE) for name, body in LISTING_FAULTS.items()},
+}
+
+
+@pytest.mark.parametrize("args", [(), ("--exit-zero",)], ids=["default", "exit-zero"])
+@pytest.mark.parametrize("routes, expected", READ_FAULTS.values(), ids=READ_FAULTS.keys())
+def test_every_read_fault_ends_in_a_status_or_a_fixed_error(monkeypatch, capsys, tmp_path, routes, expected, args):
+    """No read fault ends the audit with a traceback, and none reports its input.
+
+    Driven through main() with the real api() and read_yaml_file(): a new
+    read site without a handled path fails here, not in a scheduled run.
+    """
+    monkeypatch.setattr(audit, "MAX_PAGES", 3)
+    monkeypatch.setattr(audit.urllib.request, "urlopen", wire(routes))
+    monkeypatch.setenv("GH_TOKEN", "t")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr("sys.argv", ["audit", *args])
+
+    try:
+        status = audit.main()
+    except SystemExit as caught:
+        ended = caught
+    else:
+        ended = None
+    out, err = capsys.readouterr()
+    report = summary.read_text(encoding="utf-8") if summary.exists() else ""
+
+    if expected in FIXED_ERRORS:
+        assert ended is not None, f"ended with {status}, not {expected}"
+        assert ended.code == expected
+        assert ended.code.startswith("::error::")
+    else:
+        assert ended is None, ended
+        assert f"| `nolte/a` | `develop` | 0 | 0 | {expected} |" in out
+        assert status == (0 if args else 1)
+    for text in (out, err, report, ended):
+        assert not leaks_538(text)

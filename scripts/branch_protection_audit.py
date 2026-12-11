@@ -31,8 +31,9 @@ so with its token the classic half stays unknown. Repositories it cannot read
 are reported as `unreadable` rather than skipped, since an unreadable repository
 is indistinguishable from an unprotected one otherwise -- but reported, with a
 warning, not failed (#490): the run fails on `drift`, `unprotected` and
-`unparsable` (a `.github/settings.yml` that is not valid YAML, #537), and when
-the token could not read a single repository's `.github/settings.yml`.
+`unparsable` (a `.github/settings.yml` that is not valid YAML, #537, or not a
+settings mapping, #538), and when the token could not read a single
+repository's `.github/settings.yml`.
 """
 
 from __future__ import annotations
@@ -122,7 +123,7 @@ class Forbidden(Exception):
 
 
 class Unparsable(Exception):
-    """A YAML file that safe_load() could not turn into data, for whatever reason.
+    """A YAML file that could not be decoded or safe_load() could not turn into data.
 
     Carries nothing: PyYAML's messages quote the file, which is another
     repository's content and would bypass log_text() and md_code().
@@ -203,6 +204,19 @@ PAGE_CAP = (
     "cannot read a list to its end must fail loudly, not treat what it read "
     "as the whole list."
 )
+# A listing page that isn't a list of repositories (#538). Fixed too: the
+# body is the API's, and the elements carry repository names.
+LISTING_UNREADABLE = (
+    "::error::the repository listing is not a list of repositories. An audit "
+    "that cannot read the listing must fail loudly, not audit part of the "
+    "portfolio as all of it."
+)
+
+
+def is_listing_entry(item) -> bool:
+    """A listing element main() can read: a mapping with a string `full_name`, `archived` and `fork`."""
+    return (isinstance(item, dict) and isinstance(item.get("full_name"), str)
+            and "archived" in item and "fork" in item)
 
 
 def api_list(path: str, token: str) -> list:
@@ -250,22 +264,31 @@ def api_list(path: str, token: str) -> list:
 def read_yaml_file(repo: str, path: str, token: str):
     """Fetch and parse a YAML file from a repository's default branch.
 
-    Raises Unparsable when safe_load() fails on the decoded text.
+    Raises Unparsable when the payload doesn't decode to UTF-8 text, or
+    safe_load() fails on that text.
     """
     payload = api(f"repos/{repo}/contents/{path}", token)
     if payload is None:
         return None
     import yaml  # imported late so --help works without the dependency
 
-    text = base64.b64decode(payload["content"]).decode()
     try:
-        return yaml.safe_load(text)
-    # Not yaml.YAMLError alone: the constructors raise ValueError (`!!int`, a
-    # bad date), KeyError (`!!bool`) and RecursionError (deep nesting), and
-    # their messages quote the file just the same.
-    except Exception:
-        pass
-    # Raised outside the handler, so not even __context__ holds the error.
+        text = base64.b64decode(payload["content"]).decode()
+    # KeyError: no `content`; TypeError: `content` null, or the payload a
+    # list (a directory); ValueError: binascii.Error (invalid base64), a
+    # non-ASCII `content`, and UnicodeDecodeError -- whose message quotes
+    # bytes of the file (#538).
+    except (KeyError, TypeError, ValueError):
+        text = None
+    if text is not None:
+        try:
+            return yaml.safe_load(text)
+        # Not yaml.YAMLError alone: the constructors raise ValueError (`!!int`, a
+        # bad date), KeyError (`!!bool`) and RecursionError (deep nesting), and
+        # their messages quote the file just the same.
+        except Exception:
+            pass
+    # Raised outside the handlers, so not even __context__ holds the error.
     raise Unparsable() from None
 
 
@@ -320,6 +343,38 @@ def _entry(doc, branch: str):
     return None
 
 
+def is_settings_mapping(doc, branch: str) -> bool:
+    """Whether `doc` has the shape the reads of a declaration assume for `branch`.
+
+    A mapping; its `branches` a list of mappings; in the entry named `branch`
+    a mapping `protection`, whose `required_status_checks` is a mapping with
+    a list of strings as `contexts`. Each may be absent, and null or empty
+    where the reads allow it. Anything else made declared_contexts(),
+    entry_findings() or audit_repo() raise, or read a string as a list of
+    one-letter contexts (#538).
+    """
+    if not isinstance(doc, dict):
+        return False
+    entries = doc.get("branches") or []
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return False
+    for entry in entries:
+        if entry.get("name") != branch:
+            continue
+        protection = entry.get("protection") or {}
+        if not isinstance(protection, dict):
+            return False
+        checks = protection.get("required_status_checks")
+        if checks is None:
+            continue
+        if not isinstance(checks, dict):
+            return False
+        contexts = checks.get("contexts") or []
+        if not isinstance(contexts, list) or not all(isinstance(c, str) for c in contexts):
+            return False
+    return True
+
+
 def entry_findings(settings, commons, branch: str) -> list[Note]:
     """Declaration faults that make a branch entry apply nothing, or race (#442).
 
@@ -370,6 +425,13 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
     if settings is None:
         result["status"] = "no-settings"
         result["notes"].append(note("no .github/settings.yml"))
+        return result
+    if not is_settings_mapping(settings, branch):
+        result["status"] = "unparsable"
+        result["notes"].append(note(
+            "this repository's .github/settings.yml parses, but not as a "
+            "settings mapping, so what it declares is unknown"
+        ))
         return result
 
     result["extends"] = settings.get("_extends") or "(none)"
@@ -674,6 +736,9 @@ def main() -> int:
             if page > MAX_PAGES:
                 raise SystemExit(PAGE_CAP)
             batch = api(f"users/{args.owner}/repos?per_page=100&page={page}", token) or []
+            # Not drift either, so --exit-zero doesn't silence it.
+            if not isinstance(batch, list) or not all(is_listing_entry(r) for r in batch):
+                raise SystemExit(LISTING_UNREADABLE)
             if not batch:
                 break
             repos += [
@@ -695,6 +760,23 @@ def main() -> int:
             "that cannot read what repositories extend must fail loudly, not "
             "audit them against nothing."
         ) from None
+    except Forbidden:
+        # The same as above, refused rather than unparsable (#538).
+        raise SystemExit(
+            "::error::the token may not read the commons settings file. An audit "
+            "that cannot read what repositories extend must fail loudly, not "
+            "audit them against nothing."
+        ) from None
+    # A commons file that parses into something other than a settings mapping
+    # -- at the top level too, which declared_contexts() reads as declaring
+    # nothing -- audits every extending repository against nothing as well
+    # (#538). An absent or empty commons file stays tolerated, as before.
+    if commons is not None and not is_settings_mapping(commons, args.branch):
+        raise SystemExit(
+            "::error::the commons settings file parses, but not as a settings "
+            "mapping. An audit that cannot read what repositories extend must "
+            "fail loudly, not audit them against nothing."
+        )
 
     results = [audit_repo(repo, args.branch, commons, token) for repo in repos]
     print(render(results, markdown=False))
