@@ -148,16 +148,19 @@ jobs:
 ```
 
 !!! note "`GITHUB_TOKEN` and a diverged target"
-    `GITHUB_TOKEN` usually can't read classic branch protection, so the
-    workflow treats it as unknown. The portfolio App token can't read it
-    either: the App holds no `administration` permission on purpose, see the
-    [setup](../portfolio-app/setup.md). A fast-forward still succeeds. On a
-    diverged target the workflow attempts a merge when no ruleset requires
-    linear history, and never resets. If GitHub rejects the merge, or a
-    ruleset requires linear history, the run fails and names the likely
-    cause and what the caller can do about it. A target brought back onto
-    the release history fast-forwards again, unless a requirement forbids
-    direct writes to it.
+    `GITHUB_TOKEN` usually can't read classic branch protection, so the workflow
+    treats it as unknown. The portfolio App token can't read it either: the App
+    holds no `administration` permission on purpose, see the
+    [setup](../portfolio-app/setup.md). That concerns only a target that has
+    classic protection. A target protected by rulesets alone reports
+    `protection.enabled: false` in its branch response, and the workflow reads
+    that as no classic protection. A fast-forward still succeeds. On a diverged
+    target whose classic protection it can't read, the workflow attempts a merge
+    when no ruleset requires linear history, and never resets. If GitHub rejects
+    the merge, or a ruleset requires linear history, the run fails and names the
+    likely cause and what the caller can do about it. A target brought back onto
+    the release history fast-forwards again, unless a requirement forbids direct
+    writes to it.
 
 !!! warning "Direct commits to master"
     Don't commit to `master` directly. A commit there diverges the branch from the next release, so that refresh can't fast-forward it: the workflow then merges, resets and discards the commit, or refuses, depending on the branch's protection. Until then, a re-run of the current release leaves the branch where it is.

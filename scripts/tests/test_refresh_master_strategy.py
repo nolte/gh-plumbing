@@ -83,6 +83,15 @@ RERUN = ("It may have reached the target anyway; a re-run is safe, since it leav
 # is given can read it, the portfolio App's included.
 NEITHER = ("Neither `GITHUB_TOKEN` nor the portfolio App token can read classic branch protection (the App holds no "
            "`administration` permission on purpose)")
+# What holds for unreadable ruleset rules (#541): the endpoint needs the
+# "Metadata" repository permission (read), per GitHub's REST docs "Get rules
+# for a branch", and every token valid for the repository has it: a classic
+# token needs the scope for a private repository and, under SAML SSO, the
+# organisation's authorisation, which "valid for this repository" covers
+# (review N4).
+RULESETS = ("The rulesets endpoint needs only metadata read access, which every token valid for this repository "
+            "has, so an unreadable answer is a failed request: re-run the job, and if it repeats, check that the "
+            "token is valid for this repository.")
 
 # What GitHub answers a push that a ruleset or branch protection forbids,
 # shaped like GH013/GH006, with a line that would open a workflow command if
@@ -372,7 +381,9 @@ def test_diverged_target_with_nothing_readable_is_refused_naming_both(job, repos
     [line] = commands(r["refuse"])
     assert "neither the target's branch protection nor its ruleset rules could be read" in line
     assert NEITHER in line and "app-id" not in line
-    assert "`contents: read` for the rulesets endpoint and re-run" in line and "fast-forwarded (issue #524)." in line
+    assert RULESETS in line and "`contents: read`" not in line
+    assert line.endswith("Alternatively, bring the target back onto the release history so it can be fast-forwarded "
+                         "(issue #524).")
 
 
 @pytest.mark.parametrize("protection", ['{"url":"x"}', '{"required_linear_history":"x","allow_force_pushes":[]}'])
@@ -482,7 +493,8 @@ def test_unreadable_rules_never_reset_and_do_not_point_at_the_app(job, repos):
     assert r["refuse"].returncode == 1
     assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
     [line] = commands(r["refuse"])
-    assert "the run only fast-forwards" in line and "`contents: read`" in line and "re-run" in line
+    assert RULESETS + " Until the rules are readable the run only fast-forwards (issue #524)." in line
+    assert "`contents: read`" not in line
     assert "app-id" not in line
 
 
@@ -908,8 +920,133 @@ def test_a_rejected_fast_forward_with_nothing_read_names_no_token_that_could_rea
     assert r["refuse"].returncode == 1
     [line] = commands(r["refuse"])
     assert NEITHER in line and "app-id" not in line
-    assert "`contents: read` for the rulesets endpoint and re-run the job" in line
-    assert "check the target's branch protection against this token's actor" in line and "(issue #525)." in line
+    assert RULESETS + " Then check the target's branch protection against this token's actor in the repository " \
+        "settings (issue #525)." in line
+    assert "`contents: read`" not in line
+
+
+def test_a_rejected_fast_forward_with_unreadable_rules_names_the_metadata_read(job, repos):
+    # #541: the rulesets endpoint needs metadata read, not contents read.
+    repos["reject_pushes"]()
+    r = job({"STUB_PROT": MERGE_OK, "STUB_PROT_EXIT": "0", "STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["unread"] == "rules" and "pull_request" not in r["outputs"]
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    assert ("The strategy step read no pull-request requirement, but the target's ruleset rules could not be "
+            "read, so a rule may be the cause. " + RULESETS + " Then check the target's rulesets against this "
+            "token's actor (issue #525).") in line
+    assert "`contents: read`" not in line and NEITHER not in line
+
+
+# --- a ruleset-only target has no classic protection (#540) -----------------
+# GitHub's branch response for a branch protected by a ruleset alone, measured
+# on 2026-12-11 (nolte/vale-style `develop`): `protected` is true, because a
+# ruleset applies, and `protection.enabled` is false, because no classic
+# protection exists. Its `/protection` endpoint answers 404 "Branch not
+# protected" even to an admin.
+RULESET_ONLY = '{"protected":true,"protection":{"enabled":false}}'
+ABSENT_BY_ENABLED = "  classic protection readable: yes (none: the branch reports protection.enabled=false)"
+# The rules that branch carries.
+VALE_STYLE_RULES = '[{"type":"deletion"},{"type":"non_fast_forward"}]'
+
+
+def strategy_only(run, env: dict[str, str]):  # noqa: F811
+    proc, out, _ = run(WORKFLOW, STRATEGY, {"TARGET": "master", "NOT_FOUND": NOT_FOUND, **env},
+                       stubs_extra={"gh": GH_STUB})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc, outputs(out)
+
+
+def gh_calls(tmp_path) -> list[str]:
+    log = tmp_path / "gh.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_a_ruleset_only_target_is_read_as_having_no_classic_protection(run, tmp_path):  # noqa: F811
+    proc, o = strategy_only(run, {"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": VALE_STYLE_RULES})
+    assert not any(call.endswith("/protection") for call in gh_calls(tmp_path)), "no /protection read"
+    # On develop: classic unknown, so a merge attempted unverified with
+    # `unread=classic`. Now: classic absent, rules readable without a
+    # linear-history rule, so merge commits are known permitted.
+    assert o == {"mode": "merge", "cause": "", "reason": "merge commits are permitted"}
+    assert ABSENT_BY_ENABLED in proc.stdout.splitlines()
+    assert "  ruleset rules: deletion,non_fast_forward" in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("branch", [
+    '{"protected":true,"protection":{"enabled":true}}',      # classic protection present
+    '{"protected":true}',                                     # field missing
+    '{"protected":true,"protection":{}}',                     # field missing in the object
+    '{"protected":true,"protection":{"enabled":null}}',       # null is not false
+    '{"protected":true,"protection":{"enabled":"false"}}',    # a string is not the boolean
+    '{"protected":true,"protection":"false"}',                # not an object
+    '{"protection":{"enabled":false}}',                       # `protected` missing: not the measured shape
+    # Two documents (review N1): only a response of exactly one counts, so a
+    # second document cannot override the first.
+    '{"protected":true,"protection":{"enabled":true}}\n{"protected":true,"protection":{"enabled":false}}',
+    '{"protected":true,"protection":{"enabled":false}}\n{"protected":true,"protection":{"enabled":false}}',
+])
+def test_a_branch_response_without_the_boolean_false_reads_the_protection_as_today(run, tmp_path, branch):  # noqa: F811
+    _, today = strategy_only(run, {})
+    (tmp_path / "gh.log").unlink()
+    proc, o = strategy_only(run, {"STUB_BRANCH": branch})
+    assert any(call.endswith("/protection") for call in gh_calls(tmp_path)), "the /protection read is made"
+    assert o == today == {"mode": "merge", "cause": "unverified", "reason": today["reason"], "unread": "classic"}
+    assert "  classic protection readable: no (absent or unreadable)" in proc.stdout.splitlines()
+
+
+def test_protected_false_still_reads_as_absent_without_the_protection_read(run, tmp_path):  # noqa: F811
+    proc, o = strategy_only(run, {"STUB_BRANCH": '{"protected":false}'})
+    assert not any(call.endswith("/protection") for call in gh_calls(tmp_path))
+    assert o == {"mode": "merge", "cause": "", "reason": "merge commits are permitted"}
+    assert "  classic protection readable: yes (none: the branch reports protected=false)" in proc.stdout.splitlines()
+
+
+def test_a_diverged_ruleset_only_target_without_a_linear_rule_is_merged_as_permitted(job, repos):
+    # The vale-style shape. On develop the merge was attempted as unverified;
+    # a rejection then blamed classic protection the branch does not have.
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": VALE_STYLE_RULES})
+    assert r["outputs"] == {"mode": "merge", "cause": "", "reason": "merge commits are permitted"}
+    assert "gh api repos/owner/repo/merges -f base=master -f head=" + repos["release"] in r["gh"]
+    assert pushes(r["git"]) == [] and r["refuse"] is None
+    assert r["master"] == side, "the stub merges nothing"
+    assert "(merged) |" in r["summary"]
+
+
+def test_a_diverged_ruleset_only_target_requiring_linear_history_is_reset(job, repos):
+    # On develop: refused, `cause=unreadable`, because the classic force-push
+    # setting of a branch without classic protection counted as unknown.
+    # Now both mechanisms are known: the rules allow force pushes, and there
+    # is no classic protection, so the reset runs with a lease.
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": '[{"type":"required_linear_history"}]'})
+    assert r["outputs"] == {"mode": "reset", "cause": "",
+                            "reason": "merge commits are forbidden, force pushes are permitted"}
+    assert ABSENT_BY_ENABLED in r["strategy"].stdout.splitlines()
+    assert "/merges" not in r["gh"] and r["refuse"] is None
+    [push] = pushes(r["git"])
+    assert push == f"git push --force-with-lease=master:{side} origin {repos['release']}:refs/heads/master"
+    assert r["master"] == repos["release"]
+    assert "(reset) |" in r["summary"]
+
+
+def test_a_diverged_ruleset_only_target_forbidding_both_is_refused_without_an_unread_part(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY,
+             "STUB_RULES": '[{"type":"required_linear_history"},{"type":"non_fast_forward"}]'})
+    assert r["outputs"] == {"mode": "refuse", "cause": "forbidden",
+                            "reason": "the target forbids merge commits and force pushes alike"}
+    assert r["refuse"].returncode == 1
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
+
+
+def test_a_ruleset_only_target_with_unreadable_rules_names_only_the_rules(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["mode"] == "refuse" and r["outputs"]["cause"] == "rules_unreadable"
+    assert r["outputs"]["unread"] == "rules"
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
 
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -932,6 +1069,13 @@ OLD_CLAIMS = (
     re.compile(r"pick from the full protection", re.IGNORECASE),
     re.compile(r"aus der vollständigen protection wählen", re.IGNORECASE),
     re.compile(r"token der portfolio-app[^.]{0,40}?protection liest", re.IGNORECASE),
+    # #541: the rulesets endpoint needs the "Metadata" repository permission
+    # (read) per GitHub's REST docs "Get rules for a branch", not
+    # `contents: read`. Only the quoted permission in one sentence with the
+    # endpoint matches: a caller's `permissions:` block and a sentence about
+    # contents access for the write or the branch read do not.
+    re.compile(r"rulesets endpoint[^.]{0,80}?\\?`contents: read\\?`", re.IGNORECASE),
+    re.compile(r"\\?`contents: read\\?`[^.]{0,20}?\bfor the rulesets endpoint", re.IGNORECASE),
 )
 
 # The false sentences as they stood on develop before #535, whitespace
@@ -960,11 +1104,34 @@ FALSE_CLAIMS = (
     "Damit der Workflow aus der vollständigen Protection wählen kann, `app-id` und `app-private-key` übergeben, "
     "sodass er das Token der Portfolio-App nutzt, oder das Ziel zurück auf die Release-History bringen, damit es "
     "wieder per Fast-Forward vorankommt.",
+    # The four rulesets remedies #541 replaced, as the workflow carried them.
+    r"The rulesets endpoint needs only read access, not the App: check that the token has \`contents: read\` and "
+    r"re-run the job, since a transient API error clears on a re-run. Until the rules are readable the run only "
+    r"fast-forwards (issue #524).",
+    r"Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no "
+    r"\`administration\` permission on purpose). Check that the token has \`contents: read\` for the rulesets "
+    r"endpoint and re-run, or bring the target back onto the release history so it can be fast-forwarded "
+    r"(issue #524).",
+    r"The rulesets endpoint needs only read access: check that the token has \`contents: read\` and re-run the job, "
+    r"then check the target's rulesets against this token's actor (issue #525).",
+    r"Neither \`GITHUB_TOKEN\` nor the portfolio App token can read classic branch protection (the App holds no "
+    r"\`administration\` permission on purpose). Check that the token has \`contents: read\` for the rulesets "
+    r"endpoint and re-run the job, then check the target's branch protection against this token's actor in the "
+    r"repository settings (issue #525).",
 )
 LEGITIMATE = (
     "Pass `app-id` and `app-private-key` so the write uses the App token.",
     "`app-id` und `app-private-key` übergeben, damit der Push als App erfolgt.",
     "We decided against moving the protection into a ruleset (#540).",
+    # A caller's permissions block, as release.md shows it, whitespace joined.
+    "permissions: contents: read jobs: refresh_presentation_branch: permissions: contents: read",
+    # True sentences about contents access for the write and the branch read.
+    "A token that holds only `contents: read` can't push to the target; the write needs `contents: write`.",
+    "The branch response needs `contents: read`; the rulesets endpoint needs only metadata read access.",
+    # The #541 wording itself.
+    "The rulesets endpoint needs only metadata read access, which every token valid for this repository has, so "
+    "an unreadable answer is a failed request: re-run the job, and if it repeats, check that the token is valid "
+    "for this repository.",
 )
 
 

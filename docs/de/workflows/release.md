@@ -154,11 +154,15 @@ jobs:
     deshalb behandelt der Workflow sie als unbekannt. Das Token der
     Portfolio-App kann sie ebenso wenig lesen: Die App hat absichtlich keine
     `administration`-Berechtigung, siehe das [Setup](../portfolio-app/setup.md).
-    Ein Fast-Forward gelingt trotzdem. Auf einem divergierten Ziel versucht
-    der Workflow einen Merge, wenn kein Ruleset Linear History verlangt, und
-    setzt nie zurück. Lehnt GitHub den Merge ab oder verlangt ein Ruleset
-    Linear History, scheitert der Lauf und nennt die wahrscheinliche Ursache
-    und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
+    Das betrifft nur ein Ziel mit klassischer Protection. Ein Ziel, das allein
+    durch Rulesets geschützt ist, meldet in seiner Branch-Antwort
+    `protection.enabled: false`, und der Workflow liest das als „keine
+    klassische Protection". Ein Fast-Forward gelingt trotzdem. Auf einem
+    divergierten Ziel, dessen klassische Protection er nicht lesen kann,
+    versucht der Workflow einen Merge, wenn kein Ruleset Linear History
+    verlangt, und setzt nie zurück. Lehnt GitHub den Merge ab oder verlangt ein
+    Ruleset Linear History, scheitert der Lauf und nennt die wahrscheinliche
+    Ursache und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
     Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern
     keine Anforderung direkte Schreibzugriffe darauf verbietet.
 
