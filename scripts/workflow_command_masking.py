@@ -446,7 +446,9 @@ text in the line as bash joins it opening nothing, and the carried
 readings above taken on those lines -- the line readings themselves
 unchanged; and a `<<` or delimiter such a join splits (`cat <\\`, then
 `<EOF`; `cat <<E\\`, then `F`) is refused as `<heredoc opener>`
-(`split_heredoc_openers`).
+(`split_heredoc_openers`). That reading finds a line by its text as the
+guard joins it, so another line of exactly the same text is read joined
+too -- in that reading only, and towards more findings, failing closed.
 
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
@@ -841,7 +843,10 @@ Not covered (each would need a parser this script doesn't have):
   * a time bound for one constructed line: reading is linear in the number
     of `<<` on a line where they stand in a quote, a backtick, an array
     subscript or a `$[` read flat (`echo "`, then `<<a ` 2000 times, then
-    `"`: under a second) and in the number of summary writes (2000 lines
+    `"`: under a second) -- on a line joined at a continuation inside a
+    word too, read as bash joins it with the scan carried from one `<<` to
+    the next (`scan_prefix`: `x=\\`, then `1 a[` and `1<<b` 2000 times: about
+    a second) -- and in the number of summary writes (2000 lines
     `echo a >> "$GITHUB_STEP_SUMMARY"`: about a second), but not every line
     is: a `<<` inside a backtick followed by a comment and then only an
     escaped backtick (``: `cat <<a <<a ... # \\` ``) is read in time
@@ -853,6 +858,13 @@ Not covered (each would need a parser this script doesn't have):
     by `process_substitutions` once for all readings of the body), a `$[`
     nested thousands of `(` deep and a line of thousands of `)` that close
     nothing;
+  * a comment inside a backtick that ends in a backslash (``x=`x=a #
+    c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
+    bash ends the comment at the line end and reads the next line as a
+    statement of its own, where the `<<` is a subscript's text; the guard
+    joins the two lines at the backslash and takes the `<<` for a heredoc
+    opener, as before #523 -- the joins bash makes are read from the line's
+    end, not from what a backtick's text holds;
   * a redirect a line continuation inside a word splits, on a line that
     opens no heredoc (`echo "x $V" > /dev/null >\\`, then `&2`; `&\\`, then
     `>/dev/stderr`): bash joins the operator with nothing and prints to
@@ -2574,9 +2586,36 @@ def stray_at(text: str, at: int, stack: tuple[str, ...] = (),
         return False
     token = STRAY_TIGHT.set(None)
     try:
-        return stray_at(joined, where[at], stack)
+        return stray_at(joined, where[at], stack, scan_prefix(joined, where[at], stack))
     finally:
         STRAY_TIGHT.reset(token)
+
+
+@lru_cache(maxsize=256)
+def _scan_checkpoints(text: str, stack: tuple[str, ...]) -> tuple[list[int], list[tuple[tuple[str, ...], int | None]]]:
+    """The `<<` a text's scan reached so far (`scan_prefix`), ascending, and `context_scan` up to each."""
+    return [], []
+
+
+def scan_prefix(text: str, at: int, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None]:
+    """`context_scan(text[:at], stack)` as `stray_at` reads it, for a `<<` at text[at], resumed from an earlier `<<` (#523).
+
+    Read on from the latest `<<` of the same text an earlier call scanned
+    up to, as `real_heredoc` carries the scan along a line: a `<<` is a
+    no-op to the scan, so the text up to one and the text from it on read
+    as the whole; after a comment nothing more is read (`cut` stays set,
+    the contexts those at the comment). So a line of many `<<`, read as
+    bash joins it (STRAY_TIGHT), is scanned once, not once per `<<`.
+    """
+    lengths, states = _scan_checkpoints(text, stack)
+    k = bisect_right(lengths, at)
+    done, scanned = (lengths[k - 1], states[k - 1]) if k else (0, (stack, None))
+    if scanned[1] is None and done < at:
+        scanned = context_scan(text[done:at], scanned[0])
+    if not k or lengths[k - 1] != at:
+        lengths.insert(k, at)
+        states.insert(k, scanned)
+    return scanned
 
 
 def nested_stray(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
@@ -2913,7 +2952,7 @@ def split_heredoc_openers(units: list[Logical]) -> list[int]:
             for m in HEREDOC.finditer(joined):
                 split = redirect or any(p not in back or (p > m.start() and back.get(p - 1, -2) != back[p] - 1)
                                         for p in range(m.start(), m.end()))
-                if split and not stray_at(joined, m.start()):
+                if split and not stray_at(joined, m.start(), (), scan_prefix(joined, m.start())):
                     out.append(k)
                     break
         finally:

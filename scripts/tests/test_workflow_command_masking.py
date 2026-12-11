@@ -6182,3 +6182,19 @@ def test_issue_523_tight_lines_joins_a_word_as_bash_does():
     assert guard.tight_lines(["x\\\\", "y"]) == {}
     assert guard.tight_lines(["x # a\\", "y"]) == {}
     assert guard.tight_lines(["echo 'a\\", "b'"]) == {}
+
+
+@pytest.mark.parametrize("lines", [
+    lambda n: ["x=\\", "1 a[" + "1<<b" * n + "1]=x"],
+    lambda n: ["a[1\\"] + ["<<b+1\\"] * n + ["]=x"],
+])
+def test_issue_523_many_heredoc_operators_on_a_line_joined_inside_a_word_are_read_in_linear_time(lines):
+    # Read as bash joins the line (STRAY_TIGHT), each `<<` scanned the
+    # joined text from its start again: quadratic, 69 s and 31 s for these
+    # lines at 4000 on an idle machine; 2 s and 3.5 s since the scan is
+    # carried from one `<<` to the next (`scan_prefix`). Refused as before:
+    # the guard reads more than one `<<` on the line.
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines(4000)) == [guard.HEREDOC_OPENER_NAME]
+    assert time.monotonic() - start < 15
