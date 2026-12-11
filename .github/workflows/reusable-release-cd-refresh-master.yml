@@ -164,13 +164,28 @@ jobs:
           # #524 took `{"message":"Not Found"}` for readable protection with
           # every restriction off.
           #
-          # Classic protection: a branch reporting `protected: false` (readable
-          # with contents: read) has none. Otherwise the protection endpoint
-          # needs administration: read, which GITHUB_TOKEN lacks; unreadable
-          # means unknown, and unknown is restricted (#421).
+          # Classic protection: the branch response (contents read per GitHub's
+          # REST docs; served unauthenticated for a public repository) tells
+          # whether there is any. `protected: false`: none at all. A branch
+          # protected by a ruleset alone reports `protected: true` with
+          # `protection.enabled: false` (#540): no classic protection either.
+          # Only the JSON boolean false counts; a missing field, null or any
+          # other value falls through to the protection endpoint. That one
+          # needs administration: read, which neither GITHUB_TOKEN nor the
+          # portfolio App token holds, so classic protection that exists stays
+          # unreadable; unreadable means unknown, and unknown is restricted
+          # (#421). If the field were ever wrong, GitHub still rejects a write
+          # its protection forbids, and the run fails (see ADR-001).
           classic='{}'
-          if branch=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}" 2>/dev/null) &&
-             [ "$(echo "$branch" | jq -r '.protected' 2>/dev/null)" = "false" ]; then
+          classic_none=""
+          if branch=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}" 2>/dev/null); then
+            if [ "$(echo "$branch" | jq -r '.protected' 2>/dev/null)" = "false" ]; then
+              classic_none=protected
+            elif echo "$branch" | jq -e 'type == "object" and .protected == true and (.protection | type == "object" and .enabled == false)' > /dev/null 2>&1; then
+              classic_none=enabled
+            fi
+          fi
+          if [ -n "$classic_none" ]; then
             classic_state=absent
           elif classic=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${TARGET}/protection" 2>/dev/null) &&
                echo "$classic" | jq -e 'type == "object"' > /dev/null 2>&1; then
@@ -330,7 +345,12 @@ jobs:
               else
                 echo "  classic protection readable: yes"
               fi ;;
-            absent) echo "  classic protection readable: yes (none: the branch reports protected=false)" ;;
+            absent)
+              if [ "$classic_none" = "enabled" ]; then
+                echo "  classic protection readable: yes (none: the branch reports protection.enabled=false)"
+              else
+                echo "  classic protection readable: yes (none: the branch reports protected=false)"
+              fi ;;
             *) echo "  classic protection readable: no (absent or unreadable)" ;;
           esac
           if [ "$rules_state" = "readable" ]; then

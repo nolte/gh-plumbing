@@ -151,7 +151,10 @@ jobs:
     `GITHUB_TOKEN` usually can't read classic branch protection, so the
     workflow treats it as unknown. The portfolio App token can't read it
     either: the App holds no `administration` permission on purpose, see the
-    [setup](../portfolio-app/setup.md). A fast-forward still succeeds. On a
+    [setup](../portfolio-app/setup.md). That concerns only a target that has
+    classic protection. A target protected by rulesets alone reports
+    `protection.enabled: false` in its branch response, and the workflow
+    reads that as no classic protection. A fast-forward still succeeds. On a
     diverged target the workflow attempts a merge when no ruleset requires
     linear history, and never resets. If GitHub rejects the merge, or a
     ruleset requires linear history, the run fails and names the likely

@@ -1,6 +1,6 @@
 # ADR-001: Choose the presentation-branch write strategy from the target
 
-**Status:** Revised (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525)
+**Status:** Revised (2026-09-14, 2026-12-09, 2026-12-11) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540)
 
 !!! warning "What this revision changes"
     The original decision—always reset with a force-with-lease push—held
@@ -39,6 +39,14 @@
     release commit now stays put. Before, a re-run of an older
     tag's release reset such a target backwards or called `/merges` with
     nothing to merge. The ruleset rules are now read across all pages.
+
+!!! warning "What the #540 revision changes (2026-12-11)"
+    A target protected by rulesets alone no longer counts as having
+    unreadable classic protection. The branch response reports
+    `protection.enabled: false` for it, and the workflow takes that as no
+    classic protection. Such a target now merges where its rules permit merge
+    commits, and resets where they forbid merges but permit force pushes.
+    Before, the merge ran as unverified, and the reset was refused.
 
 ## Context
 
@@ -122,6 +130,31 @@ standard output ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
 The ruleset rules are read across all pages. A page that isn't a list makes the
 whole read unknown ([#525](https://github.com/nolte/gh-plumbing/issues/525)).
 
+A branch protected by rulesets alone has no classic protection, and the step
+learns that from the branch response: it reports `protected: true`, because a
+ruleset applies, and `protection.enabled: false`
+([#540](https://github.com/nolte/gh-plumbing/issues/540)). Only the JSON
+boolean `false` counts. A missing field, `null` or any other value falls
+through to the protection endpoint, as before. Classic protection therefore
+stays unreadable only where it exists and the token lacks
+`administration: read`.
+
+If that field were ever wrong, the step would pick a write the classic
+protection might forbid. GitHub enforces classic protection on the server, so
+it rejects such a write, and the run fails. A rejected push fails through the
+refusal step, which reports the refresh as not confirmed. A rejected merge
+fails through the refresh step's own error. A write GitHub accepts is one the
+protection permits for this token's actor, so a wrong field can't make the
+run do something the protection forbids.
+
+### What each read needs and how it was established
+
+| Read | Permission | Evidence |
+|---|---|---|
+| `GET /repos/{owner}/{repo}/branches/{branch}`, including `protection.enabled` | "Contents" repository permission (read), per GitHub's REST docs "Get a branch"; none for a public repository | Measured 2026-12-11 without a token: `nolte/vale-style` `develop`, rulesets only, reports `protected: true` and `protection.enabled: false`; `nolte/gh-plumbing` `master` and `develop`, classic protection, report `protected: true` and `protection.enabled: true`. A private repository with a token that holds contents read only: **not measured**. |
+| `GET /repos/{owner}/{repo}/branches/{branch}/protection` | "Administration" repository permission (read), per GitHub's REST docs "Get branch protection" | Measured 2026-12-11 on `nolte/vale-style` `develop`, rulesets only: 404 "Branch not protected" for an admin, 401 without a token. |
+| `GET /repos/{owner}/{repo}/rules/branches/{branch}` | "Metadata" repository permission (read), per GitHub's REST docs "Get rules for a branch"; none for a public repository | Measured 2026-12-11 on `nolte/vale-style` `develop`: 200 without a token. |
+
 ## Alternatives considered
 
 **Exempt the release App from the ruleset.** Rejected in the original decision,
@@ -173,8 +206,10 @@ branches that forbid merges keep the rewrite.
 A caller that passes only `GITHUB_TOKEN` usually can't read classic branch
 protection, because that endpoint needs `administration: read`. The portfolio
 App token can't read it either: the App holds no `administration` permission
-on purpose, see the [setup](../portfolio-app/setup.md). For a target that can
-still fast-forward, that doesn't matter. For a diverged target, the run
+on purpose, see the [setup](../portfolio-app/setup.md). That concerns only a
+target that has classic protection: a target protected by rulesets alone is
+recognised from the branch response as having none. For a target that can
+still fast-forward, it doesn't matter either. For a diverged target, the run
 attempts the merge when the readable rulesets require no linear history, and
 never resets. When GitHub rejects that merge, or a ruleset requires linear
 history, the run fails and names the likely cause and what the caller can do

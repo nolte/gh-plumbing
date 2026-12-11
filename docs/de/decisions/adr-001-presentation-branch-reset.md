@@ -1,6 +1,6 @@
 # ADR-001: Die Schreibstrategie für den Präsentationsbranch aus dem Ziel ableiten
 
-**Status:** Überarbeitet (2026-09-14, 2026-12-09) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525)
+**Status:** Überarbeitet (2026-09-14, 2026-12-09, 2026-12-11) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540)
 
 !!! warning "Was diese Überarbeitung ändert"
     Die ursprüngliche Entscheidung — immer mit `force-with-lease` zurücksetzen —
@@ -42,6 +42,15 @@
     bleibt jetzt, wo es ist. Vorher setzte der erneute Lauf eines älteren
     Tags ein solches Ziel zurück oder rief `/merges` ohne etwas zu mergen auf.
     Die Ruleset-Regeln werden jetzt über alle Seiten gelesen.
+
+!!! warning "Was die Überarbeitung zu #540 ändert (2026-12-11)"
+    Ein Ziel, das allein durch Rulesets geschützt ist, gilt nicht mehr als
+    Ziel mit nicht lesbarer klassischer Protection. Die Branch-Antwort meldet
+    dafür `protection.enabled: false`, und der Workflow nimmt das als „keine
+    klassische Protection". Ein solches Ziel wird jetzt gemergt, wo seine
+    Regeln Merge-Commits erlauben, und zurückgesetzt, wo sie Merges verbieten,
+    aber Force-Pushes erlauben. Vorher lief der Merge als unbestätigt, und das
+    Zurücksetzen wurde verweigert.
 
 ## Kontext
 
@@ -129,6 +138,33 @@ Die Ruleset-Regeln werden über alle Seiten gelesen. Eine Seite, die keine Liste
 ist, macht das ganze Lesen unbekannt
 ([#525](https://github.com/nolte/gh-plumbing/issues/525)).
 
+Ein Branch, der allein durch Rulesets geschützt ist, hat keine klassische
+Protection, und der Schritt erkennt das an der Branch-Antwort: Sie meldet
+`protected: true`, weil ein Ruleset greift, und `protection.enabled: false`
+([#540](https://github.com/nolte/gh-plumbing/issues/540)). Nur das
+JSON-Boolean `false` zählt. Ein fehlendes Feld, `null` oder jeder andere Wert
+führt wie bisher zum Protection-Endpunkt. Klassische Protection bleibt daher
+nur dort nicht lesbar, wo es sie gibt und dem Token `administration: read`
+fehlt.
+
+Wäre dieses Feld je falsch, wählte der Schritt einen Schreibzugriff, den die
+klassische Protection verbieten könnte. GitHub erzwingt klassische Protection
+serverseitig, lehnt einen solchen Schreibzugriff also ab, und der Lauf
+scheitert. Ein abgelehnter Push scheitert über den Verweigerungsschritt, der
+die Aktualisierung als nicht bestätigt meldet. Ein abgelehnter Merge scheitert
+über die eigene Fehlermeldung des Aktualisierungsschritts. Ein
+Schreibzugriff, den GitHub annimmt, ist einer, den die Protection dem Actor
+dieses Tokens erlaubt; ein falsches Feld kann den Lauf also nichts tun
+lassen, was die Protection verbietet.
+
+### Was jedes Lesen braucht und wie das festgestellt wurde
+
+| Lesen | Berechtigung | Beleg |
+|---|---|---|
+| `GET /repos/{owner}/{repo}/branches/{branch}`, einschließlich `protection.enabled` | Repository-Berechtigung „Contents" (read) laut GitHubs REST-Doku „Get a branch"; keine für ein öffentliches Repository | Gemessen am 2026-12-11 ohne Token: `nolte/vale-style` `develop`, nur Rulesets, meldet `protected: true` und `protection.enabled: false`; `nolte/gh-plumbing` `master` und `develop`, klassische Protection, melden `protected: true` und `protection.enabled: true`. Ein privates Repository mit einem Token, das nur Contents read hält: **nicht gemessen**. |
+| `GET /repos/{owner}/{repo}/branches/{branch}/protection` | Repository-Berechtigung „Administration" (read) laut GitHubs REST-Doku „Get branch protection" | Gemessen am 2026-12-11 auf `nolte/vale-style` `develop`, nur Rulesets: 404 „Branch not protected" für einen Admin, 401 ohne Token. |
+| `GET /repos/{owner}/{repo}/rules/branches/{branch}` | Repository-Berechtigung „Metadata" (read) laut GitHubs REST-Doku „Get rules for a branch"; keine für ein öffentliches Repository | Gemessen am 2026-12-11 auf `nolte/vale-style` `develop`: 200 ohne Token. |
+
 ## Erwogene Alternativen
 
 **Die Release-App vom Ruleset ausnehmen.** In der ursprünglichen Entscheidung
@@ -184,16 +220,18 @@ Release keinen History-Rewrite mehr, sondern wieder einen Merge-Commit wie vor
 
 Ein Aufrufer, der nur `GITHUB_TOKEN` übergibt, kann die klassische
 Branch-Protection meist nicht lesen, denn dieser Endpunkt verlangt
-`administration: read`. Das Token der Portfolio-App kann sie ebenso wenig
-lesen: Die App hat absichtlich keine `administration`-Berechtigung, siehe das
-[Setup](../portfolio-app/setup.md). Für ein Ziel, das sich noch per
-Fast-Forward bewegen lässt, spielt das keine Rolle. Für ein divergiertes Ziel
-versucht der Lauf den Merge, wenn die lesbaren Rulesets keine Linear History
-verlangen, und setzt nie zurück. Lehnt GitHub diesen Merge ab oder verlangt ein
-Ruleset Linear History, scheitert der Lauf und nennt die wahrscheinliche Ursache
-und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
-Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern
-keine Anforderung direkte Schreibzugriffe darauf verbietet.
+`administration: read`. Das Token der Portfolio-App kann sie ebenso wenig lesen:
+Die App hat absichtlich keine `administration`-Berechtigung, siehe das
+[Setup](../portfolio-app/setup.md). Das betrifft nur ein Ziel mit klassischer
+Protection: Ein Ziel, das allein durch Rulesets geschützt ist, erkennt der
+Workflow an der Branch-Antwort als Ziel ohne sie. Für ein Ziel, das sich noch
+per Fast-Forward bewegen lässt, spielt es ebenfalls keine Rolle. Für ein
+divergiertes Ziel versucht der Lauf den Merge, wenn die lesbaren Rulesets keine
+Linear History verlangen, und setzt nie zurück. Lehnt GitHub diesen Merge ab
+oder verlangt ein Ruleset Linear History, scheitert der Lauf und nennt die
+wahrscheinliche Ursache und was der Aufrufer dagegen tun kann. Ein Ziel, das
+zurück auf die Release-History gebracht wird, kommt wieder per Fast-Forward
+voran, sofern keine Anforderung direkte Schreibzugriffe darauf verbietet.
 
 Ein per Merge aktualisiertes Ziel bleibt divergiert: Der Merge-Commit erreicht
 `develop` nie, also nimmt jedes spätere Release wieder den Merge-Pfad. Den

@@ -912,6 +912,113 @@ def test_a_rejected_fast_forward_with_nothing_read_names_no_token_that_could_rea
     assert "check the target's branch protection against this token's actor" in line and "(issue #525)." in line
 
 
+# --- a ruleset-only target has no classic protection (#540) -----------------
+# GitHub's branch response for a branch protected by a ruleset alone, measured
+# on 2026-12-11 (nolte/vale-style `develop`): `protected` is true, because a
+# ruleset applies, and `protection.enabled` is false, because no classic
+# protection exists. Its `/protection` endpoint answers 404 "Branch not
+# protected" even to an admin.
+RULESET_ONLY = '{"protected":true,"protection":{"enabled":false}}'
+ABSENT_BY_ENABLED = "  classic protection readable: yes (none: the branch reports protection.enabled=false)"
+# The rules that branch carries.
+VALE_STYLE_RULES = '[{"type":"deletion"},{"type":"non_fast_forward"}]'
+
+
+def strategy_only(run, env: dict[str, str]):  # noqa: F811
+    proc, out, _ = run(WORKFLOW, STRATEGY, {"TARGET": "master", "NOT_FOUND": NOT_FOUND, **env},
+                       stubs_extra={"gh": GH_STUB})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return proc, outputs(out)
+
+
+def gh_calls(tmp_path) -> list[str]:
+    log = tmp_path / "gh.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_a_ruleset_only_target_is_read_as_having_no_classic_protection(run, tmp_path):  # noqa: F811
+    proc, o = strategy_only(run, {"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": VALE_STYLE_RULES})
+    assert not any(call.endswith("/protection") for call in gh_calls(tmp_path)), "no /protection read"
+    # On develop: classic unknown, so a merge attempted unverified with
+    # `unread=classic`. Now: classic absent, rules readable without a
+    # linear-history rule, so merge commits are known permitted.
+    assert o == {"mode": "merge", "cause": "", "reason": "merge commits are permitted"}
+    assert ABSENT_BY_ENABLED in proc.stdout.splitlines()
+    assert "  ruleset rules: deletion,non_fast_forward" in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("branch", [
+    '{"protected":true,"protection":{"enabled":true}}',      # classic protection present
+    '{"protected":true}',                                     # field missing
+    '{"protected":true,"protection":{}}',                     # field missing in the object
+    '{"protected":true,"protection":{"enabled":null}}',       # null is not false
+    '{"protected":true,"protection":{"enabled":"false"}}',    # a string is not the boolean
+    '{"protected":true,"protection":"false"}',                # not an object
+    '{"protection":{"enabled":false}}',                       # `protected` missing: not the measured shape
+])
+def test_a_branch_response_without_the_boolean_false_reads_the_protection_as_today(run, tmp_path, branch):  # noqa: F811
+    _, today = strategy_only(run, {})
+    (tmp_path / "gh.log").unlink()
+    proc, o = strategy_only(run, {"STUB_BRANCH": branch})
+    assert any(call.endswith("/protection") for call in gh_calls(tmp_path)), "the /protection read is made"
+    assert o == today == {"mode": "merge", "cause": "unverified", "reason": today["reason"], "unread": "classic"}
+    assert "  classic protection readable: no (absent or unreadable)" in proc.stdout.splitlines()
+
+
+def test_protected_false_still_reads_as_absent_without_the_protection_read(run, tmp_path):  # noqa: F811
+    proc, o = strategy_only(run, {"STUB_BRANCH": '{"protected":false}'})
+    assert not any(call.endswith("/protection") for call in gh_calls(tmp_path))
+    assert o == {"mode": "merge", "cause": "", "reason": "merge commits are permitted"}
+    assert "  classic protection readable: yes (none: the branch reports protected=false)" in proc.stdout.splitlines()
+
+
+def test_a_diverged_ruleset_only_target_without_a_linear_rule_is_merged_as_permitted(job, repos):
+    # The vale-style shape. On develop the merge was attempted as unverified;
+    # a rejection then blamed classic protection the branch does not have.
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": VALE_STYLE_RULES})
+    assert r["outputs"] == {"mode": "merge", "cause": "", "reason": "merge commits are permitted"}
+    assert "gh api repos/owner/repo/merges -f base=master -f head=" + repos["release"] in r["gh"]
+    assert pushes(r["git"]) == [] and r["refuse"] is None
+    assert r["master"] == side, "the stub merges nothing"
+    assert "(merged) |" in r["summary"]
+
+
+def test_a_diverged_ruleset_only_target_requiring_linear_history_is_reset(job, repos):
+    # On develop: refused, `cause=unreadable`, because the classic force-push
+    # setting of a branch without classic protection counted as unknown.
+    # Now both mechanisms are known: the rules allow force pushes, and there
+    # is no classic protection, so the reset runs with a lease.
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": '[{"type":"required_linear_history"}]'})
+    assert r["outputs"] == {"mode": "reset", "cause": "",
+                            "reason": "merge commits are forbidden, force pushes are permitted"}
+    assert ABSENT_BY_ENABLED in r["strategy"].stdout.splitlines()
+    assert "/merges" not in r["gh"] and r["refuse"] is None
+    [push] = pushes(r["git"])
+    assert push == f"git push --force-with-lease=master:{side} origin {repos['release']}:refs/heads/master"
+    assert r["master"] == repos["release"]
+    assert "(reset) |" in r["summary"]
+
+
+def test_a_diverged_ruleset_only_target_forbidding_both_is_refused_without_an_unread_part(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY,
+             "STUB_RULES": '[{"type":"required_linear_history"},{"type":"non_fast_forward"}]'})
+    assert r["outputs"] == {"mode": "refuse", "cause": "forbidden",
+                            "reason": "the target forbids merge commits and force pushes alike"}
+    assert r["refuse"].returncode == 1
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
+
+
+def test_a_ruleset_only_target_with_unreadable_rules_names_only_the_rules(job, repos):
+    side = repos["diverge"]()
+    r = job({"STUB_BRANCH": RULESET_ONLY, "STUB_RULES": NOT_FOUND, "STUB_RULES_EXIT": "1"})
+    assert r["outputs"]["mode"] == "refuse" and r["outputs"]["cause"] == "rules_unreadable"
+    assert r["outputs"]["unread"] == "rules"
+    assert r["master"] == side and pushes(r["git"]) == [] and "/merges" not in r["gh"]
+
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ADR_001 = ("docs/en/decisions/adr-001-presentation-branch-reset.md",
            "docs/de/decisions/adr-001-presentation-branch-reset.md")
