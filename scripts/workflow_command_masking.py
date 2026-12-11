@@ -593,12 +593,19 @@ Not covered (each would need a parser this script doesn't have):
     the log -- whatever the command's output does: `[[ "$V" -eq 1 ]]`,
     `test "$V" -gt 0`, `$(( V ))`, `let`, `declare -i`, `exit "$V"`, `shift
     "$V"`, `read -t "$V"`, `seq "$V"`, `cd "$V"`, a command named by a value
-    (`"$V"` alone: `command not found`), and every other program's (#515):
-    only bash's printf, by its numeric conversions, is read;
+    (`"$V"` alone: `command not found`), an input redirect from a file a
+    value names (`cat <"$V"`, `<x="$V"`: `x=<value>: No such file or
+    directory`, #532; a stdout redirect's target is read, #517), and every
+    other program's (#515): only bash's printf, by its numeric
+    conversions, is read;
   * shell code built from a value other than through `eval`: `bash -c "$V"`,
     `sh -c`, `source <(echo "$V")`, `trap "echo $V" EXIT`, `xargs sh -c`,
     an alias whose text holds one (`alias x="echo $V"`, refused only where
-    it voids a mask, see above);
+    it voids a mask, see above), and a quoted heredoc fed to an inner shell
+    (`sh -s x <<'EOF'`, `bash -s <<'EOF'`, `sh <<'EOF'`, #532): its lines
+    are data to the guard, code to the shell, which runs them, `echo "$V"`
+    too -- telling which command is a shell is the interpreter reading,
+    left as it is;
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is

@@ -6303,3 +6303,23 @@ def test_issue_532_a_readable_delimiter_a_here_string_a_shift_or_text_is_not_ref
 ])
 def test_issue_532_unreadable_delimiter_reads_the_word_bash_takes(text, unreadable):
     assert guard.unreadable_delimiter(text) is unreadable
+
+
+# Documented gaps (module docstring, "Not covered"): bash prints the value
+# in each, the guard accepts them. A change that starts refusing one, or
+# reads it otherwise, fails here and updates the docstring with it.
+
+
+@pytest.mark.parametrize("lines", [
+    ['<x="$VALUE"'],
+    ['cat <"$VALUE"'],
+])
+def test_issue_532_documented_gap_a_redirect_target_named_in_an_error_is_accepted(lines):
+    # bash: `x=<value>: No such file or directory`, on stderr -- the log.
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("opener", ["sh -s x <<'EOF'", "bash -s <<'EOF'", "sh <<'EOF'"])
+def test_issue_532_documented_gap_a_quoted_heredoc_run_by_an_inner_shell_is_accepted(opener):
+    # The heredoc's lines are data to the guard, code to the inner shell.
+    assert audit_lines([opener, 'echo "$VALUE"', "EOF"]) == []
