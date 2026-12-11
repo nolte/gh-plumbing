@@ -544,6 +544,12 @@ ALLOWED entry that no line needs is reported too, and an entry bound to a check
 (`after`, `source`) only holds while that check is a non-comment line, so the
 list can't keep a reason after its check is gone.
 
+A comment line starts with `#`; with `//` only in a Node heredoc (#543): in
+bash `//bin/echo "$V"` runs `/bin/echo`, in Python a line starting with `//`
+goes on with a floor division (`x = (1`, then `// 1, print(v))`), so both are
+read as code. A `source` check is matched on a sibling step's raw lines,
+whose language isn't read there: a line that starts with `//` is no check.
+
 Selector: every `run:` step of every `.github/workflows/reusable-*.y*ml` and
 of every composite action under `actions/` (its `action.y*ml` and the `*.sh`
 scripts beside it; files under a directory named exactly `test` are fixtures
@@ -4127,13 +4133,18 @@ def is_literal(rhs: str | None) -> bool:
     return "$" not in rhs and not re.search(r"(?<!\\)`", rhs)
 
 
-def is_comment(text: str) -> bool:
-    return text.lstrip().startswith(("#", "//"))
+def is_comment(text: str, slashes: bool = False) -> bool:
+    """A comment line: `#` starts one, `//` only where `slashes` holds -- a JavaScript unit's (#543).
+
+    In bash `//bin/echo` is a path, in Python a line starting with `//` goes
+    on with a floor division: both are code.
+    """
+    return text.lstrip().startswith(("#", "//") if slashes else "#")
 
 
 def is_comment_unit(unit: Logical) -> bool:
     """A comment line: a shell heredoc's line is data the shell expands, `#` and all (#513)."""
-    return unit.lang != "sh-heredoc" and is_comment(unit.text)
+    return unit.lang != "sh-heredoc" and is_comment(unit.text, unit.lang == "js")
 
 
 TO_STDERR = re.compile(r"(?<![0-9])>&\s*2|&>|/dev/std(?:err|out)")
@@ -6135,7 +6146,7 @@ class Checker:
             if unit.lang not in ("py", "js"):
                 continue
             ok = self.canonical_shown(k)
-            if not ok and not is_comment(unit.text) and unit.text.strip() != PY_SHOWN_RETURN \
+            if not ok and not is_comment(unit.text, unit.lang == "js") and unit.text.strip() != PY_SHOWN_RETURN \
                     and (PY_SHOWN_NAME if unit.lang == "py" else JS_SHOWN_NAME).search(unit.text):
                 rebound.add(key)
             self.shown[key] = self.shown.get(key, False) or ok
@@ -6259,7 +6270,7 @@ class Checker:
         reached by a subscript, it writes to a stream the guard can't tell.
         """
         unit = self.units[k]
-        if unit.lang not in ("py", "js") or is_comment(unit.text) or self.helper_line(k):
+        if unit.lang not in ("py", "js") or is_comment(unit.text, unit.lang == "js") or self.helper_line(k):
             return False
         refs = [PY_PRINT_REF if unit.lang == "py" else JS_PRINT_REF]
         if unit.dest in ("envfile", "summary") or unit.stdout_logged():
@@ -6289,7 +6300,8 @@ class Checker:
                 if not shell and entry.env not in body.env.values():
                     continue
             if entry.after is not None:
-                anchors = [j for j, u in enumerate(self.units) if entry.after in u.text and not is_comment(u.text)]
+                anchors = [j for j, u in enumerate(self.units)
+                           if entry.after in u.text and not is_comment(u.text, u.lang == "js")]
                 if not anchors or block_end(self.units, anchors[0]) >= k:
                     continue
             if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
@@ -6299,7 +6311,10 @@ class Checker:
                 continue
             if entry.source is not None:
                 step, text = entry.source
-                if not any(b.step == step and any(text in line and not is_comment(line) for line in b.lines)
+                # A raw line of a sibling, its language unread: `//` read as a
+                # comment too, as before #543, so a line that starts with it
+                # constrains nothing.
+                if not any(b.step == step and any(text in line and not is_comment(line, True) for line in b.lines)
                            for b in self.siblings):
                     continue
             found.append(entry)
@@ -8342,7 +8357,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "lines after it as statements, while the guard would read them as the heredoc's. Use $(...) "
                 "instead of the backtick, or close the backtick after the delimiter."))
     for k, unit in enumerate(checker.units):
-        if unit.lang not in ("py", "js") or is_comment(unit.text):
+        if unit.lang not in ("py", "js") or is_comment(unit.text, unit.lang == "js"):
             continue
         line = body.first_line + unit.index
         if checker.unknown_writer(k) and not checker.allowed(UNKNOWN_WRITER, k, shell=False):

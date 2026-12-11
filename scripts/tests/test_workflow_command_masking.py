@@ -6379,3 +6379,40 @@ def test_issue_532_the_delimiter_finding_states_why():
         "the whole text of one pair of quotes), so the guard can't tell where bash ends the heredoc and would read "
         "the heredoc's lines as statements -- one that looks like a heredoc opener as one, and the lines after it "
         "as its body. Use a plain delimiter (<<'EOF').")
+
+
+# --- #543 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines, name", [
+    (['//bin/echo "$VALUE"'], "VALUE"),
+    (['//usr/bin/printf "%s\\n" "$VALUE"'], "VALUE"),
+    (["//bin/cat <<$E", ": <<'Z'", "$E", 'echo "$VALUE"'], guard.PARTLY_QUOTED_NAME),
+])
+def test_issue_543_a_shell_line_starting_with_two_slashes_is_code(lines, name):
+    # bash runs `//bin/echo` as `/bin/echo` and prints the value; the guard
+    # took the line for a comment.
+    assert name in audit_lines(lines)
+
+
+def test_issue_543_a_python_line_starting_with_two_slashes_is_code():
+    # Python reads `x = (1 // 1, print(...))`: the line prints the value.
+    found = audit_lines(["python3 - <<'PY'", "import os", "x = (1", "// 1, print(os.environ['VALUE']))", "PY"])
+    assert "os.environ" in found
+
+
+@pytest.mark.parametrize("line", [
+    "// console.log(process.env.VALUE)", "// process.stdout", "  // console", "// GITHUB_OUTPUT",
+])
+def test_issue_543_a_two_slash_line_in_a_node_heredoc_is_still_a_comment(line):
+    assert audit_lines(["node <<'JS'", line, "JS"]) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['# echo "$VALUE"'],
+    ['  # //bin/echo "$VALUE"'],
+    ["python3 - <<'PY'", "# print(os.environ['VALUE'])", "# sys.stdout", "PY"],
+    ["node <<'JS'", "# console.log(process.env.VALUE)", "JS"],
+])
+def test_issue_543_a_hash_comment_reads_as_before(lines):
+    assert audit_lines(lines) == []
