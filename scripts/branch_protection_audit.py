@@ -31,14 +31,16 @@ so with its token the classic half stays unknown. Repositories it cannot read
 are reported as `unreadable` rather than skipped, since an unreadable repository
 is indistinguishable from an unprotected one otherwise -- but reported, with a
 warning, not failed (#490): the run fails on `drift`, `unprotected` and
-`unparsable` (a `.github/settings.yml` that is not valid YAML, #537), and when
-the token could not read a single repository's `.github/settings.yml`.
+`unparsable` (a `.github/settings.yml` that is not valid YAML, #537, or not a
+settings mapping, #538), and when no repository's `.github/settings.yml` was
+read, because the token was refused it or it doesn't parse (#539).
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -47,6 +49,10 @@ import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
+# Seconds a request may take to connect, and then between reads of its answer.
+# Without it a request that hangs kept the audit running until the job
+# timeout, with no report written (#539).
+REQUEST_TIMEOUT = 30
 COMMONS_REPO = "nolte/gh-plumbing"
 COMMONS_PATH = ".github/commons-settings.yml"
 
@@ -122,7 +128,7 @@ class Forbidden(Exception):
 
 
 class Unparsable(Exception):
-    """A YAML file that safe_load() could not turn into data, for whatever reason.
+    """A YAML file that could not be decoded or safe_load() could not turn into data.
 
     Carries nothing: PyYAML's messages quote the file, which is another
     repository's content and would bypass log_text() and md_code().
@@ -155,7 +161,8 @@ def api(path: str, token: str):
     administration, every repository would otherwise look unprotected, which is
     the most dangerous possible false negative for this script. A rate limit
     ends the run instead: every 429, and a 403 that is_rate_limited() says is
-    one.
+    one. So does a request that times out or loses its connection, and an
+    answer that isn't JSON (#539); there is no retry.
     """
     req = urllib.request.Request(
         f"{API}/{path}",
@@ -167,8 +174,8 @@ def api(path: str, token: str):
         },
     )
     try:
-        with urllib.request.urlopen(req) as resp:
-            return json.load(resp)
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            body = resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
@@ -190,7 +197,41 @@ def api(path: str, token: str):
                 "cannot authenticate must fail loudly, not report an empty "
                 "portfolio as healthy."
             )
-        raise
+        # Any other status: the reason phrase is the server's text, so only
+        # the numeric code goes into the message.
+        raise SystemExit(
+            f"::error::the API answered with an unexpected status ({int(exc.code)}). "
+            "An audit that cannot read an answer must fail loudly, not guess "
+            "what it said."
+        ) from None
+    # Before HTTPException, its base: the path was never sent. Its message
+    # quotes the path, which carries repository and branch names.
+    except http.client.InvalidURL:
+        raise SystemExit(
+            "::error::a request path is not a valid URL, so the request was not "
+            "sent. An audit that cannot address what it reads must fail loudly, "
+            "not guess what it meant."
+        ) from None
+    # After HTTPError, which is an OSError too: a refusal is an answer, these
+    # are none. OSError covers socket.timeout, URLError, a lost or refused
+    # connection and ssl.SSLError; http.client's exceptions a connection lost
+    # while the body is read. Their messages may name the host or quote the
+    # answer: fixed text.
+    except (OSError, http.client.HTTPException):
+        raise SystemExit(
+            "::error::an API request timed out or lost its connection. An audit "
+            "that cannot finish its reads must fail loudly, not hang or report "
+            "what it read as the portfolio."
+        ) from None
+    try:
+        return json.loads(body)
+    # JSONDecodeError and UnicodeDecodeError are ValueErrors; JSONDecodeError
+    # holds the body.
+    except ValueError:
+        raise SystemExit(
+            "::error::an API response is not JSON. An audit that cannot parse "
+            "the answer must fail loudly, not guess what it said."
+        ) from None
 
 
 PER_PAGE = 100
@@ -203,6 +244,34 @@ PAGE_CAP = (
     "cannot read a list to its end must fail loudly, not treat what it read "
     "as the whole list."
 )
+# A listing page that isn't a list of repositories (#538). Fixed too: the
+# body is the API's, and the elements carry repository names.
+LISTING_UNREADABLE = (
+    "::error::the repository listing is not a list of repositories. An audit "
+    "that cannot read the listing must fail loudly, not audit part of the "
+    "portfolio as all of it."
+)
+# A 404 on the owner's listing (#539): read as "no repositories", it reported
+# an empty portfolio as healthy. api() returns None for a 404 and for a JSON
+# null alike, so the message names both.
+LISTING_MISSING = (
+    "::error::the owner's repository listing answered nothing: not found "
+    "(404), or null. An audit that cannot list the portfolio must fail "
+    "loudly, not report an empty portfolio as healthy."
+)
+# A plain 403 on the owner's listing: Forbidden elsewhere is a status, here
+# there is no repository yet to give it to.
+LISTING_FORBIDDEN = (
+    "::error::the token may not read the owner's repository listing. An audit "
+    "that cannot list the portfolio must fail loudly, not report an empty "
+    "portfolio as healthy."
+)
+
+
+def is_listing_entry(item) -> bool:
+    """A listing element main() can read: a mapping with a string `full_name`, `archived` and `fork`."""
+    return (isinstance(item, dict) and isinstance(item.get("full_name"), str)
+            and "archived" in item and "fork" in item)
 
 
 def api_list(path: str, token: str) -> list:
@@ -250,22 +319,31 @@ def api_list(path: str, token: str) -> list:
 def read_yaml_file(repo: str, path: str, token: str):
     """Fetch and parse a YAML file from a repository's default branch.
 
-    Raises Unparsable when safe_load() fails on the decoded text.
+    Raises Unparsable when the payload doesn't decode to UTF-8 text, or
+    safe_load() fails on that text.
     """
     payload = api(f"repos/{repo}/contents/{path}", token)
     if payload is None:
         return None
     import yaml  # imported late so --help works without the dependency
 
-    text = base64.b64decode(payload["content"]).decode()
     try:
-        return yaml.safe_load(text)
-    # Not yaml.YAMLError alone: the constructors raise ValueError (`!!int`, a
-    # bad date), KeyError (`!!bool`) and RecursionError (deep nesting), and
-    # their messages quote the file just the same.
-    except Exception:
-        pass
-    # Raised outside the handler, so not even __context__ holds the error.
+        text = base64.b64decode(payload["content"]).decode()
+    # KeyError: no `content`; TypeError: `content` null, or the payload a
+    # list (a directory); ValueError: binascii.Error (invalid base64), a
+    # non-ASCII `content`, and UnicodeDecodeError -- whose message quotes
+    # bytes of the file (#538).
+    except (KeyError, TypeError, ValueError):
+        text = None
+    if text is not None:
+        try:
+            return yaml.safe_load(text)
+        # Not yaml.YAMLError alone: the constructors raise ValueError (`!!int`, a
+        # bad date), KeyError (`!!bool`) and RecursionError (deep nesting), and
+        # their messages quote the file just the same.
+        except Exception:
+            pass
+    # Raised outside the handlers, so not even __context__ holds the error.
     raise Unparsable() from None
 
 
@@ -320,6 +398,38 @@ def _entry(doc, branch: str):
     return None
 
 
+def is_settings_mapping(doc, branch: str) -> bool:
+    """Whether `doc` has the shape the reads of a declaration assume for `branch`.
+
+    A mapping; its `branches` a list of mappings; in the entry named `branch`
+    a mapping `protection`, whose `required_status_checks` is a mapping with
+    a list of strings as `contexts`. Each may be absent, and null or empty
+    where the reads allow it. Anything else made declared_contexts(),
+    entry_findings() or audit_repo() raise, or read a string as a list of
+    one-letter contexts (#538).
+    """
+    if not isinstance(doc, dict):
+        return False
+    entries = doc.get("branches") or []
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return False
+    for entry in entries:
+        if entry.get("name") != branch:
+            continue
+        protection = entry.get("protection") or {}
+        if not isinstance(protection, dict):
+            return False
+        checks = protection.get("required_status_checks")
+        if checks is None:
+            continue
+        if not isinstance(checks, dict):
+            return False
+        contexts = checks.get("contexts") or []
+        if not isinstance(contexts, list) or not all(isinstance(c, str) for c in contexts):
+            return False
+    return True
+
+
 def entry_findings(settings, commons, branch: str) -> list[Note]:
     """Declaration faults that make a branch entry apply nothing, or race (#442).
 
@@ -370,6 +480,13 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
     if settings is None:
         result["status"] = "no-settings"
         result["notes"].append(note("no .github/settings.yml"))
+        return result
+    if not is_settings_mapping(settings, branch):
+        result["status"] = "unparsable"
+        result["notes"].append(note(
+            "this repository's .github/settings.yml parses, but not as a "
+            "settings mapping, so what it declares is unknown"
+        ))
         return result
 
     result["extends"] = settings.get("_extends") or "(none)"
@@ -534,15 +651,19 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
             "be read completely; their status is unreadable, which is unknown "
             "rather than proven drift, and doesn't fail the run"
         )
-    # The floor under the rule above: a token that read no repository's
-    # settings has audited nothing, and must not produce a green run. Like a
-    # 401, this isn't drift, so --exit-zero doesn't silence it. An empty
-    # survey (no repository at all) is not caught here and passes as before.
-    if results and all(r.get("settings_refused") for r in results):
+    # The floor under the rule above: a run that read no repository's
+    # declaration has audited nothing, and must not produce a green run. A
+    # declaration is unread when the token was refused it or it doesn't parse
+    # (#539); `no-settings` counts as read, since the read succeeded and found
+    # that the repository declares nothing. Like a 401, this isn't drift, so
+    # --exit-zero doesn't silence it. An empty survey (no repository at all)
+    # is not caught here and passes as before.
+    if results and all(r.get("settings_refused") or r["status"] == "unparsable" for r in results):
         messages.append(
-            f"::error::the token could not read .github/settings.yml in any of the "
-            f"{len(results)} surveyed repositories. An audit that reads nothing "
-            "must fail loudly, not report the portfolio as healthy."
+            f"::error::no .github/settings.yml was read in any of the {len(results)} "
+            "surveyed repositories: the token was refused or the file does not "
+            "parse as a settings mapping. An audit that reads nothing must fail "
+            "loudly, not report the portfolio as healthy."
         )
         return 1, messages
     failing = [r for r in results if r["status"] in FAILING]
@@ -552,7 +673,8 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
         messages.append(
             f"::error::{len(failing)} repositories do not enforce their declared "
             "branch protection"
-            + (", or have a .github/settings.yml that does not parse" if unparsable else "")
+            + (", or have a .github/settings.yml that does not parse as a settings mapping"
+               if unparsable else "")
         )
         return 1, messages
     return 0, messages
@@ -585,7 +707,7 @@ def render(results: list[dict], markdown: bool = True) -> str:
     lines.append(
         f"**{len(failing)} of {len(results)}** surveyed repositories do not enforce "
         "what they declare"
-        + (", or have a .github/settings.yml that does not parse"
+        + (", or have a .github/settings.yml that does not parse as a settings mapping"
            if any(r["status"] == "unparsable" for r in failing) else "")
         + "."
     )
@@ -654,7 +776,8 @@ def main() -> int:
         "--exit-zero",
         action="store_true",
         help="report drift without failing; for an initial survey, not for the schedule. "
-             "A token that reads no repository's settings still fails the run",
+             "A run that reads no repository's settings, each refused or unparsable, "
+             "still fails, and so does a read that ends the run",
     )
     args = parser.parse_args()
 
@@ -673,9 +796,15 @@ def main() -> int:
             # silence it.
             if page > MAX_PAGES:
                 raise SystemExit(PAGE_CAP)
-            batch = api(f"users/{args.owner}/repos?per_page=100&page={page}", token) or []
-            if not batch:
-                break
+            try:
+                batch = api(f"users/{args.owner}/repos?per_page={PER_PAGE}&page={page}", token)
+            except Forbidden:
+                raise SystemExit(LISTING_FORBIDDEN) from None
+            # Neither is drift, so --exit-zero doesn't silence them.
+            if batch is None:
+                raise SystemExit(LISTING_MISSING)
+            if not isinstance(batch, list) or not all(is_listing_entry(r) for r in batch):
+                raise SystemExit(LISTING_UNREADABLE)
             repos += [
                 r["full_name"]
                 for r in batch
@@ -683,6 +812,9 @@ def main() -> int:
                 # signal; archived repositories cannot be fixed.
                 if not r["archived"] and not r["fork"]
             ]
+            # A short or empty page is the last one, as in api_list().
+            if len(batch) < PER_PAGE:
+                break
             page += 1
 
     try:
@@ -695,6 +827,23 @@ def main() -> int:
             "that cannot read what repositories extend must fail loudly, not "
             "audit them against nothing."
         ) from None
+    except Forbidden:
+        # The same as above, refused rather than unparsable (#538).
+        raise SystemExit(
+            "::error::the token may not read the commons settings file. An audit "
+            "that cannot read what repositories extend must fail loudly, not "
+            "audit them against nothing."
+        ) from None
+    # A commons file that parses into something other than a settings mapping
+    # -- at the top level too, which declared_contexts() reads as declaring
+    # nothing -- audits every extending repository against nothing as well
+    # (#538). An absent or empty commons file stays tolerated, as before.
+    if commons is not None and not is_settings_mapping(commons, args.branch):
+        raise SystemExit(
+            "::error::the commons settings file parses, but not as a settings "
+            "mapping. An audit that cannot read what repositories extend must "
+            "fail loudly, not audit them against nothing."
+        )
 
     results = [audit_repo(repo, args.branch, commons, token) for repo in repos]
     print(render(results, markdown=False))

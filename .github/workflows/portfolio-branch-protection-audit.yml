@@ -6,10 +6,12 @@ name: Portfolio — Branch Protection Audit
 # applied, and no commit marks the moment it does.
 #
 # A red run here means some repository declares protection GitHub is not
-# enforcing, or the token could not read a single repository's settings.
-# Treat it as a real finding, not as flakiness -- see issue #387, where the
-# same condition went unnoticed long enough that a merge which should have
-# been blocked went through. A repository that could only be read in part is
+# enforcing, or has a settings file the audit cannot parse; that no
+# repository's settings could be read; or that a read the audit depends on
+# (the listing, the commons, an API answer) failed. Treat it as a real
+# finding, not as flakiness -- see issue #387, where the same condition went
+# unnoticed long enough that a merge which should have been blocked went
+# through. A repository that could only be read in part is
 # reported as unreadable with a warning and keeps the run green (#490).
 
 on:

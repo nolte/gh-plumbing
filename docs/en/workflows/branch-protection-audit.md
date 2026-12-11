@@ -62,7 +62,7 @@ jobs:
 | `ok` | Everything declared is enforced, by either mechanism. |
 | `drift` | A declared context is enforced by neither. This is the finding the audit exists for. |
 | `unprotected` | Contexts are declared and nothing enforces anything. |
-| `unparsable` | The repository's `.github/settings.yml` isn't valid YAML, so what it declares is unknown. The report quotes nothing from the file. |
+| `unparsable` | The repository's `.github/settings.yml` can't be decoded, isn't valid YAML, or parses into something other than a settings mapping, such as a list or a branch entry that isn't a mapping. What it declares is unknown. The report quotes nothing from the file. |
 | `unreadable` | At least one endpoint refused the read, so part of the answer is unknown. The run reports it with a warning and doesn't fail on it. |
 | `no-settings` | The repository has no `.github/settings.yml`. |
 
@@ -71,7 +71,7 @@ jobs:
 !!! warning "The portfolio App can't read classic protection"
     Reading classic branch protection requires `administration: read`. The ruleset endpoint doesn't. The portfolio App holds no `administration` permission on purpose, see the [setup](../portfolio-app/setup.md). With its token the classic half stays unknown. A repository whose declared contexts a ruleset doesn't cover is then `unreadable`, with the ruleset contexts counted. See [issue #387](https://github.com/nolte/gh-plumbing/issues/387).
 
-    `unreadable` doesn't fail the run. The summary counts it apart from the failures, and the run prints a warning with the count. The run still fails when a repository is `drift`, `unprotected` or `unparsable`, and when the token can't read `.github/settings.yml` in any surveyed repository, since such a token audits nothing. It also fails when the API rate limit is hit, a ruleset read returns something that isn't a list, a list read doesn't end within 100 pages, or the commons file isn't valid YAML. See [issue #490](https://github.com/nolte/gh-plumbing/issues/490).
+    `unreadable` doesn't fail the run. The summary counts it apart from the failures, and the run prints a warning with the count. The run still fails when a repository is `drift`, `unprotected` or `unparsable`, and when no surveyed repository's `.github/settings.yml` was read, since such a run audits nothing. A file the token was refused counts as unread, and so does an `unparsable` one; a missing file (`no-settings`) counts as read. It also fails when the API rate limit is hit, a request gets no answer for 30 seconds or loses its connection, a request path isn't a valid URL, the API answers with an unexpected status, a response isn't JSON, a ruleset read returns something that isn't a list, the owner's repository listing is refused, answers nothing or isn't a list of repositories, a list read doesn't end within 100 pages, or the commons file can't be read with the token, isn't valid YAML or isn't a settings mapping. The script's `--exit-zero` flag, meant for a one-off survey, silences the failing statuses, but none of the other reasons. See [issue #490](https://github.com/nolte/gh-plumbing/issues/490).
 
 ---
 
