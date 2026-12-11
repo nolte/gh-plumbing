@@ -1,6 +1,6 @@
 ---
 group_id: 2026-12-11-audit-honest-verdict
-status: draft
+status: approved
 tier: 2
 mode: A
 kind: class
@@ -77,3 +77,7 @@ Retries and backoff; auditing rulesets; anything in `reusable-branch-protection-
 ## Open questions
 
 1. `timeout-minutes: 30` on the reusable audit job: yes or no.
+
+## Approval
+
+Operator, 2026-12-11T22:00:58Z: plan approved as proposed, with timeout-minutes: 30 on the reusable audit job. Authorises the dispatch of both members as `authorised_by: 2026-12-11-audit-honest-verdict/plan-approval`; lane, ends at `committed-locally`. Requirements gate: the group plan with its measured causes stands in for a requirement artefact (operator decision at this gate).
