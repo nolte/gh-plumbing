@@ -376,20 +376,25 @@ A heredoc opener whose delimiter is quoted in part (`<<"E"OF`, `<<P"Y"`,
 the whole word with its quotes removed (`EOF`, `PY`), the guard would read
 only the first part (`E`, `P`) and every line after the heredoc as its body
 -- as data, unread, after a quoted first part. One whose backslash quotes
-another character (`<<E\\ F`, `<<'E'\\'`) is not (see "Not covered", #532).
-So, on the opener's line, is one whose delimiter holds a `$` or a backtick
-(`<<$E`, ``<<`true` ``, `<<E$x`, `<<'$E'`) or doesn't begin with a name the
-guard reads -- a letter or `_`, then letters, digits, `_`, `.` or `-`, bare,
-after one backslash or as the whole text of one pair of quotes (`<<1E`,
-`<<{E}`, `<<!`, `<<'E F'`), #532: bash ends it on the word as written, the
-guard reads no heredoc there or one that ends on its first part (`E`), and
-so the heredoc's lines as statements -- one that looks like an opener (`:
-<<'Z'`) as a heredoc of its own, the lines after it as that one's body. A
-`<<` that is text or a shift to bash (`stray_at`) opens nothing and isn't
-read so. Not refused are such a delimiter split from its `<<` or in itself
-by a line continuation (`cat <\\`, then `<$E`; `cat <<E\\`, then `$x`), and
-one the guard reads a first part of followed by another character than `$`
-or a backtick (`<<E{x}`): see "Not covered".
+another character (`<<E\\ F`, `<<'E'\\'`) is refused by the check that
+follows (#542). So, on the opener's line, is one whose delimiter holds a
+`$`, a backtick (`<<$E`, ``<<`true` ``, `<<E$x`, `<<'$E'`) or a
+backslash-quoted character other than a letter, digit, `_`, `.` or `-`
+(`<<E\\ F`, `<<E\\'`, `<<E\\\\`, `<<'E'\\'`, #542), or doesn't begin with a
+name the guard reads -- a letter or `_`, then letters, digits, `_`, `.` or
+`-`, bare, after one backslash or as the whole text of one pair of quotes
+(`<<1E`, `<<{E}`, `<<!`, `<<'E F'`), #532: bash ends it on the word as
+written, the guard reads no heredoc there or one that ends on its first
+part (`E`), and so the heredoc's lines as statements -- one that looks like
+an opener (`: <<'Z'`) as a heredoc of its own, the lines after it as that
+one's body. A `<<` that is text or a shift to bash (`stray_at`) opens
+nothing and isn't read so. So is such a delimiter a line continuation
+splits from its `<<` or in itself, read on the line as bash joins it
+(STRAY_TIGHT; `cat <\\`, then `<$E`; `cat <<E\\`, then `$x`; #542). Not
+refused is one the guard reads a first part of followed by another
+character than `$`, a backtick or a backslash, where that isn't a quoted
+part of letters, digits, `_`, `.` and `-` (`<<E{x}`, `<<E" F"`, `echo
+a[1<<true]`): see "Not covered".
 
 A line that opens more than one heredoc, or where the heredoc's
 destination would be read from another statement's redirect, is refused
@@ -461,8 +466,9 @@ text in the line as bash joins it opening nothing, and the carried
 readings above taken on those lines -- the line readings themselves
 unchanged; and a `<<` or delimiter such a join splits (`cat <\\`, then
 `<EOF`; `cat <<E\\`, then `F`) is refused as `<heredoc opener>`
-(`split_heredoc_openers`) -- not where the joined delimiter holds a `$`
-(`cat <\\`, then `<$E`; `cat <<E\\`, then `$x`: see "Not covered", #532).
+(`split_heredoc_openers`) -- and where the joined delimiter holds a `$`
+(`cat <\\`, then `<$E`; `cat <<E\\`, then `$x`) as `<heredoc delimiter>`,
+its word read on the line as bash joins it (#542, above).
 That reading finds a line by its text as the guard joins it, so another
 line of exactly the same text is read joined too -- in that reading only,
 and towards more findings, failing closed.
@@ -624,21 +630,19 @@ Not covered (each would need a parser this script doesn't have):
     are data to the guard, code to the shell, which runs them, `echo "$V"`
     too -- telling which command is a shell is the interpreter reading,
     left as it is;
-  * a heredoc delimiter the guard reads short or not at all and doesn't
-    refuse (#532): one that runs on past the name the guard reads with a
-    character other than `$` or a backtick (`<<E{x}`, `<<E@`, `<<E:`,
+  * a heredoc delimiter the guard reads short and doesn't refuse (#532,
+    #542): one that runs on past the name the guard reads with a character
+    other than `$`, a backtick or a backslash (`<<E{x}`, `<<E@`, `<<E:`,
     `<<E/x`, `<<E%`, `<<E=x`, `<<E+x`, `<<E,x`, `<<E~`, `<<E!`, `<<E[x]`,
-    `<<E*`, `<<E?`, `<<E^`, and `echo a[1<<true]`, which ends on `true]`)
-    or with a backslash-quoted character other than a letter, digit, `_`,
-    `.` or `-` (`<<E\\ F`, `<<E\\'`, `<<E\\"`, `<<E\\\\`, `<<'E'\\'`,
-    `<<'E'\\ F`): the guard ends the heredoc on the first part (`E`,
-    `true`), bash on the whole word, so a line between the two (`E{x}`, then
-    `echo "$V"`, then `E`) runs as a statement the guard reads as heredoc
-    data; and one a line continuation splits, with a `$` in the delimiter:
-    `cat <\\`, then `<$E` opens no heredoc to the guard, so a later line that
-    looks like an opener (`: <<'Z'`) takes the lines after it as its data,
-    and `cat <<E\\`, then `$x > /dev/null` one that ends on `E`, not on
-    `E$x`;
+    `<<E*`, `<<E?`, `<<E^`, and `echo a[1<<true]`, which ends on `true]`),
+    or with a quoted part that holds another character than a letter,
+    digit, `_`, `.` or `-` (`<<E" F"`, `<<E'x y'`): the guard ends the
+    heredoc on the first part (`E`, `true`), bash on the whole word, so a
+    line between the two (`E{x}`, then `echo "$V"`, then `E`) runs as a
+    statement the guard reads as heredoc data. Refusing such a word changes
+    readings #523 and #532 pin: `echo a[1<<true] > f` is read as a heredoc
+    that ends on `true`, and `unreadable_delimiter` reads `<<E{x}` as
+    before;
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
@@ -1387,6 +1391,17 @@ can't read errs towards a finding, #532):
   * a delimiter bash reads that is quoted text with a blank (`<<"END OF
     FILE"`) or doesn't begin with a name (`<<!`) -- use a plain delimiter
     (`<<'EOF'`).
+
+Refused although harmless (the reading of a heredoc delimiter on the line as
+bash joins it, and of a backslash-quoted character in it, errs towards a
+finding, #542):
+
+  * a delimiter with a `$` or a backtick that a line continuation splits
+    from its `<<` or in itself (`cat <\\`, then `<$E > f`; `cat <<E\\`, then
+    `$x > f`), and one with a backslash-quoted character other than a
+    letter, digit, `_`, `.` or `-` (`<<E\\ F`, `<<'E'\\'`), also where a
+    line that is exactly the word bash reads (`$E`, `E$x`, `E F`, `E'`) ends
+    the heredoc -- use a plain delimiter on the `<<`'s line (`<<'EOF'`).
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -2343,18 +2358,22 @@ def unreadable_delimiter(text: str) -> bool:
     heredoc there, or one that ends on the first part (`E`), so the guard
     reads the heredoc's lines as statements -- and one of them that looks
     like an opener (`: <<'Z'`) as a heredoc of its own, the lines after it
-    as its data -- refused instead (`<heredoc delimiter>`). A `<<` that is
-    text or a shift to bash (`stray_at`, read as under STRAY_EXTENDED and
+    as its data -- refused instead (`<heredoc delimiter>`). So is a word
+    with a backslash-quoted character other than a letter, digit, `_`, `.`
+    or `-` (`<<E\\ F` ends on `E F`, `<<'E'\\'` on `E'`, #542). A `<<` that
+    is text or a shift to bash (`stray_at`, read as under STRAY_EXTENDED and
     STRAY_NESTED) opens nothing and isn't read. A word HEREDOC reads a first
-    part of, followed by a character other than `$` or a backtick, is read
-    as before: in part quoted by `partly_quoted_delimiter` (#515), otherwise
-    (`echo a[1<<true] > f`, #523) not at all.
+    part of, followed by another character than `$`, a backtick or such a
+    backslash, is read as before: in part quoted by
+    `partly_quoted_delimiter` (#515), otherwise (`echo a[1<<true] > f`, #523;
+    `<<E{x}`, "Not covered") not at all.
     """
     if "<<" not in text:
         return False
     # Whether the rest of a word, read on from (offset, open quote), holds a
-    # `$` or a backtick: kept for the line, so each is read once, not once
-    # per `<<` whose word runs over it.
+    # `$`, a backtick or a backslash-quoted character other than a letter,
+    # digit, `_`, `.` or `-` (#542): kept for the line, so each is read once,
+    # not once per `<<` whose word runs over it.
     seen: dict[tuple[int, str | None], bool] = {}
     tokens = STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
     try:
@@ -2378,7 +2397,7 @@ def unreadable_delimiter(text: str) -> bool:
                     elif quote == "'":
                         quote = None if c == "'" else quote
                     elif c == "\\":
-                        held = True if text[i + 1:i + 2] in ("$", "`") else None
+                        held = None if re.fullmatch(r"[A-Za-z0-9_.-]?", text[i + 1:i + 2]) else True
                         i += 1
                     elif quote == '"':
                         quote = None if c == '"' else quote
@@ -8294,14 +8313,21 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "heredoc on the whole word with its quotes removed (<<\"E\"OF ends on EOF), while the guard "
                 "would read only its first part and the lines after the heredoc as its body. Quote the "
                 "whole delimiter (<<'EOF') or none of it."))
-        if unit.lang == "sh" and not is_comment(unit.text) and unreadable_delimiter(unit.text):
+        # Under STRAY_TIGHT on the line as bash joins it too: a `<<` or a
+        # delimiter a line continuation splits (`cat <\`, then `<$E`; `cat
+        # <<E\`, then `$x`), #542.
+        if unit.lang == "sh" and not is_comment(unit.text) and (
+                unreadable_delimiter(unit.text)
+                or (joined := tight_units([unit])[0].text) != unit.text and unreadable_delimiter(joined)):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
-                f"`{PARTLY_QUOTED_NAME}`: this heredoc's delimiter holds a '$' or a backtick, or doesn't begin "
-                "with a name the guard reads (a letter or '_', then letters, digits, '_', '.' or '-', bare, after "
-                "one backslash or as the whole text of one pair of quotes), so the guard can't tell where bash "
-                "ends the heredoc and would read the heredoc's lines as statements -- one that looks like a "
-                "heredoc opener as one, and the lines after it as its body. Use a plain delimiter (<<'EOF')."))
+                f"`{PARTLY_QUOTED_NAME}`: this heredoc's delimiter holds a '$', a backtick or a backslash-quoted "
+                "character other than a letter, digit, '_', '.' or '-', or doesn't begin with a name the guard "
+                "reads (a letter or '_', then letters, digits, '_', '.' or '-', bare, after one backslash or as the "
+                "whole text of one pair of quotes), so the guard can't tell where bash ends the heredoc and would "
+                "read the heredoc's lines as statements -- one that looks like a heredoc opener as one, and the "
+                "lines after it as its body -- or the lines up to the word's first part as the heredoc's. Use a "
+                "plain delimiter (<<'EOF')."))
         if unit.lang in ("py", "js") and unit.expands and re.search(r"[$`]", unit.text):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
