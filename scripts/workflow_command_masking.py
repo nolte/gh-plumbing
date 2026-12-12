@@ -467,8 +467,12 @@ readings above taken on those lines -- the line readings themselves
 unchanged; and a `<<` or delimiter such a join splits (`cat <\\`, then
 `<EOF`; `cat <<E\\`, then `F`) is refused as `<heredoc opener>`
 (`split_heredoc_openers`) -- and where the joined delimiter holds a `$`
-(`cat <\\`, then `<$E`; `cat <<E\\`, then `$x`) as `<heredoc delimiter>`,
-its word read on the line as bash joins it (#542, above).
+(`cat <\\`, then `<$E`; `cat <<E\\`, then `$x`) or is quoted in part
+(`cat <<E\\`, then `\\F` or `'F'`; `cat <<"E"\\`, then `OF`) as `<heredoc
+delimiter>`, its word read on the line as bash joins it (#542, above). Not
+refused is a joined delimiter that runs on past the name with another
+character (`cat <<E\\`, then `{x}`, `@`, `:`, `/x`, `[x]` or `' F'`): see
+"Not covered".
 That reading finds a line by its text as the guard joins it, so another
 line of exactly the same text is read joined too -- in that reading only,
 and towards more findings, failing closed.
@@ -553,8 +557,13 @@ list can't keep a reason after its check is gone.
 A comment line starts with `#`; with `//` only in a Node heredoc (#543): in
 bash `//bin/echo "$V"` runs `/bin/echo`, in Python a line starting with `//`
 goes on with a floor division (`x = (1`, then `// 1, print(v))`), so both are
-read as code. A `source` check is matched on a sibling step's raw lines,
-whose language isn't read there: a line that starts with `//` is no check.
+read as code. An `after` check is read with `//` starting a comment in
+every language, as before #543, failing closed: such a line anchors no
+check; and a `source` check is matched on a sibling step's raw lines, whose
+language isn't read there: a line that starts with `//` is no check either.
+The reading is line by line, by a line's first characters: a line the
+language reads as code although it starts with its comment marker is read
+as a comment (see "Not covered").
 
 Selector: every `run:` step of every `.github/workflows/reusable-*.y*ml` and
 of every composite action under `actions/` (its `action.y*ml` and the `*.sh`
@@ -642,7 +651,17 @@ Not covered (each would need a parser this script doesn't have):
     statement the guard reads as heredoc data. Refusing such a word changes
     readings #523 and #532 pin: `echo a[1<<true] > f` is read as a heredoc
     that ends on `true`, and `unreadable_delimiter` reads `<<E{x}` as
-    before;
+    before. So too such a word a line continuation splits (`cat <<E\\`,
+    then `{x}`, `@`, `:`, `/x`, `[x]` or `' F'`): the line as bash joins it
+    is read by the same rules;
+  * a line that starts with a comment marker the language reads as code
+    there (#543): the guard reads comments line by line, by a line's first
+    characters, not by what a line before left open -- a Node line that
+    ends a block comment and goes on (`/* x`, then `// */ console.log(v)`),
+    one inside a template literal (`` `${0} ``, then `//${console.log(v)}`)
+    or a backslash-continued string, a Python line inside a triple-quoted
+    f-string (`f'''`, then `# {print(v)}`): read as a comment, its print
+    not seen;
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
@@ -1398,10 +1417,12 @@ finding, #542):
 
   * a delimiter with a `$` or a backtick that a line continuation splits
     from its `<<` or in itself (`cat <\\`, then `<$E > f`; `cat <<E\\`, then
-    `$x > f`), and one with a backslash-quoted character other than a
+    `$x > f`), one such a split leaves quoted in part (`cat <<E\\`, then
+    `'F' > f`), and one with a backslash-quoted character other than a
     letter, digit, `_`, `.` or `-` (`<<E\\ F`, `<<'E'\\'`), also where a
-    line that is exactly the word bash reads (`$E`, `E$x`, `E F`, `E'`) ends
-    the heredoc -- use a plain delimiter on the `<<`'s line (`<<'EOF'`).
+    line that is exactly the word bash reads (`$E`, `E$x`, `EF`, `E F`,
+    `E'`) ends the heredoc -- use a plain delimiter on the `<<`'s line
+    (`<<'EOF'`).
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -6215,8 +6236,10 @@ class Checker:
         if unit.lang != "py" or PY_SHOWN.match(unit.text) is None:
             return False
         key = self.heredoc_id(k)
+        # `//` skipped as before #543, failing closed: a line starting with
+        # it doesn't stop the walk up to a decorator.
         code = [j for j, u in enumerate(self.units)
-                if self.heredoc_id(j) == key and u.text.strip() and not is_comment(u.text)]
+                if self.heredoc_id(j) == key and u.text.strip() and not is_comment(u.text, True)]
         at = code.index(k)
         body = self.units[code[at + 1]].text.strip() if at + 1 < len(code) else ""
         if body != PY_SHOWN_RETURN:
@@ -6319,8 +6342,10 @@ class Checker:
                 if not shell and entry.env not in body.env.values():
                     continue
             if entry.after is not None:
+                # `//` read as a comment in every language, as before #543,
+                # failing closed: such a line anchors no check.
                 anchors = [j for j, u in enumerate(self.units)
-                           if entry.after in u.text and not is_comment(u.text, u.lang == "js")]
+                           if entry.after in u.text and not is_comment(u.text, True)]
                 if not anchors or block_end(self.units, anchors[0]) >= k:
                     continue
             if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
@@ -8306,7 +8331,12 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "statement or command that the guard would read as the heredoc's own, so it can't tell where the "
                 "heredoc's lines go. Open one heredoc per line, as the only statement there "
                 "(cat <<EOF >> \"$GITHUB_OUTPUT\"), and put other statements on lines of their own."))
-        if unit.lang == "sh" and not is_comment(unit.text) and partly_quoted_delimiter(unit.text):
+        # Under STRAY_TIGHT on the line as bash joins it too: a delimiter a
+        # line continuation splits before a quoted part (`cat <<E\`, then
+        # `\F`; `cat <<"E"\`, then `OF`), #542.
+        if unit.lang == "sh" and not is_comment(unit.text) and (
+                partly_quoted_delimiter(unit.text)
+                or (joined := tight_units([unit])[0].text) != unit.text and partly_quoted_delimiter(joined)):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
                 f"`{PARTLY_QUOTED_NAME}`: this heredoc's delimiter is quoted in part, so bash ends the "
