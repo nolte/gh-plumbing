@@ -340,6 +340,9 @@ def portfolio(monkeypatch, capsys, tmp_path):
         def fake_api(path, token):
             if path.startswith("users/"):
                 return []
+            if re.fullmatch(r"repos/[^/]+/[^/]+", path):
+                # The repository itself (#549): it exists for the token.
+                return {"full_name": path[len("repos/"):]}
             payload = answers(path)[1 if "/rules/branches/" in path else 2]
             if payload is audit.Forbidden:
                 raise audit.Forbidden(path)
@@ -867,19 +870,32 @@ def test_endless_full_pages_stop_at_the_real_cap(paged):
         audit.api_list(RULES_PATH, "t")
 
     assert caught.value.code == PAGE_CAP
-    assert seen == list(range(1, 101))
+    assert seen == list(range(1, 102)), "the cap, and the one page that says the list goes on"
 
 
-@pytest.mark.parametrize("after", [FILLER, [], None], ids=["full", "empty", "404"])
-def test_a_list_still_full_at_the_cap_ends_the_run(paged, small_cap, after):
-    """Whatever page cap + 1 would say, it isn't read and nothing is returned."""
+@pytest.mark.parametrize("after", [FILLER, ruleset_payload(*READ_ALL)], ids=["full", "short"])
+def test_a_list_still_going_after_the_cap_ends_the_run(paged, small_cap, after):
+    """An item on page cap + 1 is past the cap, and nothing is returned."""
     seen = paged({page: FILLER for page in range(1, small_cap + 1)}, beyond=after)
 
     with pytest.raises(SystemExit) as caught:
         audit.api_list(RULES_PATH, "t")
 
     assert caught.value.code == PAGE_CAP
-    assert seen == [1, 2, 3], "exactly MAX_PAGES reads, none past the cap"
+    assert seen == [1, 2, 3, 4], "one read past the cap, none after it"
+
+
+@pytest.mark.parametrize("after", [[], None], ids=["empty", "404"])
+def test_a_list_exactly_full_at_the_cap_is_complete(paged, small_cap, after):
+    """MAX_PAGES full pages and nothing after them is a whole list (#549).
+
+    Before, page cap + 1 wasn't read, and a complete list ended the run."""
+    seen = paged({page: FILLER for page in range(1, small_cap + 1)}, beyond=after)
+
+    items = audit.api_list(RULES_PATH, "t")
+
+    assert seen == [1, 2, 3, 4]
+    assert items == FILLER * 3
 
 
 def test_the_cap_ends_the_run_through_the_audit(paged, small_cap):
@@ -976,7 +992,7 @@ def test_an_endless_repository_listing_ends_the_run(listed, small_cap, args):
         run({}, *args, beyond=owner_page(0))
 
     assert caught.value.code == PAGE_CAP
-    assert seen == [1, 2, 3], "exactly MAX_PAGES reads, none past the cap"
+    assert seen == [1, 2, 3, 4], "one read past the cap, none after it"
     assert audited == [], "no repository of the partial listing is audited"
     assert run.out == "" and run.summary == ""
 
@@ -995,14 +1011,23 @@ def test_a_listing_that_ends_on_the_last_allowed_page_is_complete(listed, small_
     assert f"**0 of {len(expected)}** surveyed repositories" in out
 
 
-def test_a_listing_still_full_on_the_last_allowed_page_ends_the_run(listed, small_cap):
-    """Its end would be page MAX_PAGES + 1, which isn't read (#536)."""
+def test_a_listing_exactly_full_at_the_cap_is_complete(listed, small_cap):
+    """Its end is page MAX_PAGES + 1, which is read (#549; not read before, #536)."""
+    seen, audited, run = listed
+    status, _, _, _ = run({1: owner_page(1), 2: owner_page(2), 3: owner_page(3), 4: []}, beyond=owner_page(0))
+
+    assert status == 0
+    assert seen == [1, 2, 3, 4]
+    assert sorted(set(audited)) == ["nolte/r1", "nolte/r2", "nolte/r3"]
+
+
+def test_a_listing_still_going_after_the_cap_ends_the_run(listed, small_cap):
     seen, audited, run = listed
     with pytest.raises(SystemExit) as caught:
-        run({1: owner_page(1), 2: owner_page(2), 3: owner_page(3), 4: []})
+        run({1: owner_page(1), 2: owner_page(2), 3: owner_page(3), 4: owner_page(4, full=False)})
 
     assert caught.value.code == PAGE_CAP
-    assert seen == [1, 2, 3]
+    assert seen == [1, 2, 3, 4]
     assert audited == []
 
 
@@ -1258,11 +1283,36 @@ REJECTED = (
     "::error::the token was rejected (401). A scheduled audit that cannot "
     "authenticate must fail loudly, not report an empty portfolio as healthy."
 )
+# #549
+NESTED_TOO_DEEPLY = (
+    "::error::an API response is nested too deeply to decode. An audit that "
+    "cannot parse the answer must fail loudly, not guess what it said."
+)
+RULES_UNREADABLE = (
+    "::error::a ruleset read returned a rule the audit cannot read. An audit "
+    "that cannot parse the answer must fail loudly, not count it as no rules."
+)
+PROTECTION_UNREADABLE = (
+    "::error::a classic branch protection read returned something the audit "
+    "cannot read. An audit that cannot parse the answer must fail loudly, not "
+    "guess what is enforced."
+)
+REPOSITORY_UNREADABLE = (
+    "::error::a repository read returned something other than a repository. "
+    "An audit that cannot parse the answer must fail loudly, not guess "
+    "whether the repository can be read."
+)
+COMMONS_MISSING = (
+    "::error::the commons settings file is missing, empty or was not "
+    "delivered. An audit that cannot read what repositories extend must fail "
+    "loudly, not audit them against nothing."
+)
 # Every message a read fault may end the run with. The guard compares the
 # whole text: a message that quotes anything is not in this list.
 FIXED_ERRORS = [
     PAGE_CAP, COMMONS_UNPARSABLE, COMMONS_SHAPE, COMMONS_FORBIDDEN,
     LISTING_UNREADABLE, RULES_NOT_A_LIST, RATE_LIMIT, REJECTED,
+    NESTED_TOO_DEEPLY, RULES_UNREADABLE, PROTECTION_UNREADABLE, REPOSITORY_UNREADABLE, COMMONS_MISSING,
     # #539, defined below
     "REQUEST_FAILED", "NOT_JSON", "LISTING_MISSING",
     "UNEXPECTED_STATUS_502", "UNEXPECTED_STATUS_500", "LISTING_FORBIDDEN", "INVALID_URL",
@@ -1272,6 +1322,8 @@ SETTINGS_PATH = r"^repos/nolte/a/contents/\.github/settings\.yml$"
 COMMONS_ROUTE = r"^repos/nolte/gh-plumbing/contents/"
 LISTING_ROUTE = r"^users/nolte/repos\b"
 RULES_ROUTE = r"^repos/nolte/a/rules/branches/"
+PROTECTION_ROUTE = r"^repos/nolte/a/branches/"
+REPOSITORY_ROUTE = r"^repos/nolte/a$"
 
 
 def b64(text: str) -> dict:
@@ -1309,6 +1361,7 @@ def wire(routes):
         COMMONS_ROUTE: b64("branches: []\n"),
         RULES_ROUTE: [],
         r"^repos/nolte/a/branches/": classic_payload(*READ_ALL),
+        REPOSITORY_ROUTE: {"full_name": "nolte/a"},
     }
 
     def urlopen(req, timeout=None):
@@ -1348,8 +1401,74 @@ class SlowBody(io.BytesIO):
         raise TimeoutError(MARKER_538)
 
 
-# id: (routes, expected) -- expected is a fixed message the run ends with, or
-# the status the repository is reported with.
+def status_rule(parameters):
+    """A rules answer holding one `required_status_checks` rule with `parameters`."""
+    return first_page([{"type": "required_status_checks", "parameters": parameters}])
+
+
+def first_page(items):
+    """A list answer: `items` on page 1, nothing after it."""
+    return lambda req: items if req.full_url.endswith("&page=1") else []
+
+
+def full_until(last, page):
+    """A list answer: `page(n)` up to page `last`, nothing after it."""
+    return lambda req: page(req) if int(req.full_url.rsplit("=", 1)[1]) <= last else []
+
+
+def one_audited_repository(req):
+    """A full listing page: nolte/a, and 99 forks the audit leaves out."""
+    return [{"full_name": "nolte/a", "archived": False, "fork": False}] + [
+        {"full_name": f"nolte/{MARKER_538}-{i}", "archived": False, "fork": True} for i in range(99)]
+
+
+DECLARES_WITH_CHECKS = (
+    "branches:\n"
+    "  - name: develop\n"
+    "    protection:\n"
+    "      required_status_checks:\n"
+    "        strict: true\n"
+    "        checks:\n"
+    "          - context: static / Static CI Tests\n"
+)
+# A ruleset rule or a classic-protection answer of another shape than the
+# audit reads: each ended audit_repo() in an AttributeError or TypeError, or
+# was read as something it isn't (#549).
+RULE_FAULTS = {
+    "a-rule-a-string": first_page([MARKER_538]),
+    "a-rule-null": first_page([None]),
+    "parameters-a-string": status_rule(MARKER_538),
+    "parameters-a-list": status_rule([MARKER_538]),
+    "parameters-null": status_rule(None),
+    "checks-a-number": status_rule({"required_status_checks": 5, "x": MARKER_538}),
+    "checks-a-mapping": status_rule({"required_status_checks": {MARKER_538: 1}}),
+    "a-check-a-string": status_rule({"required_status_checks": [MARKER_538]}),
+    "a-context-a-number": status_rule({"required_status_checks": [{"context": 1, "x": MARKER_538}]}),
+    "a-context-a-list": status_rule({"required_status_checks": [{"context": [MARKER_538]}]}),
+    "no-context": status_rule({"required_status_checks": [{"integration_id": 1, "x": MARKER_538}]}),
+}
+PROTECTION_FAULTS = {
+    "a-list": [MARKER_538],
+    "an-empty-list": [],
+    "a-string": MARKER_538,
+    "false": False,
+    "null": lambda req: io.BytesIO(b"null"),
+    "status-checks-a-string": {"required_status_checks": MARKER_538},
+    "status-checks-a-list": {"required_status_checks": [MARKER_538]},
+    "contexts-a-string": {"required_status_checks": {"contexts": MARKER_538}},
+    "a-context-a-number": {"required_status_checks": {"contexts": [1], "x": MARKER_538}},
+    "checks-a-string": {"required_status_checks": {"checks": MARKER_538}},
+    "a-check-a-string": {"required_status_checks": {"checks": [MARKER_538]}},
+    "a-check-context-a-number": {"required_status_checks": {"checks": [{"context": 1, "x": MARKER_538}]}},
+    "enforce-admins-a-string": {**classic_payload(*READ_ALL), "enforce_admins": MARKER_538},
+    "enforce-admins-a-list": {**classic_payload(*READ_ALL), "enforce_admins": [MARKER_538]},
+}
+DEEP = b"[" * 200000
+
+# id: (routes, expected) -- expected is a fixed message the run ends with, the
+# status the repository is reported with (nothing declared, nothing enforced,
+# and the floor fails the run), or a row: (declared, enforced, status, exit
+# status, exit status with --exit-zero).
 READ_FAULTS = {
     # #537: a settings file or commons file that doesn't parse
     "settings-malformed": ({SETTINGS_PATH: b64(MALFORMED.replace(MARKER, MARKER_538))}, "unparsable"),
@@ -1395,6 +1514,66 @@ READ_FAULTS = {
     "commons-refused": ({COMMONS_ROUTE: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="4999")},
                         COMMONS_FORBIDDEN),
     **{f"listing-{name}": ({LISTING_ROUTE: body}, LISTING_UNREADABLE) for name, body in LISTING_FAULTS.items()},
+    # #549, item 1: a ruleset rule or a classic-protection answer of the wrong shape
+    **{f"rules-{name}": ({RULES_ROUTE: answer}, RULES_UNREADABLE) for name, answer in RULE_FAULTS.items()},
+    **{f"protection-{name}": ({PROTECTION_ROUTE: answer}, PROTECTION_UNREADABLE)
+       for name, answer in PROTECTION_FAULTS.items()},
+    "rules-null": ({RULES_ROUTE: lambda req: io.BytesIO(b"null")}, RULES_NOT_A_LIST),
+    # item 2: JSON nested deeper than the decoder follows
+    "settings-nested-too-deeply": ({SETTINGS_PATH: lambda req: io.BytesIO(DEEP)}, NESTED_TOO_DEEPLY),
+    "listing-nested-too-deeply": ({LISTING_ROUTE: lambda req: io.BytesIO(DEEP)}, NESTED_TOO_DEEPLY),
+    "rules-nested-too-deeply": ({RULES_ROUTE: lambda req: io.BytesIO(DEEP)}, NESTED_TOO_DEEPLY),
+    "protection-nested-too-deeply": ({PROTECTION_ROUTE: lambda req: io.BytesIO(DEEP)}, NESTED_TOO_DEEPLY),
+    "commons-nested-too-deeply": ({COMMONS_ROUTE: lambda req: io.BytesIO(DEEP)}, NESTED_TOO_DEEPLY),
+    # item 3: no commons file, or one that holds nothing
+    "commons-404": ({SETTINGS_PATH: b64(EXTENDS_ONLY), COMMONS_ROUTE: http_error(404, MARKER_538.encode())},
+                    COMMONS_MISSING),
+    "commons-empty": ({SETTINGS_PATH: b64(EXTENDS_ONLY), COMMONS_ROUTE: b64("")}, COMMONS_MISSING),
+    "commons-a-comment": ({SETTINGS_PATH: b64(EXTENDS_ONLY), COMMONS_ROUTE: b64(f"# {MARKER_538}\n")},
+                          COMMONS_MISSING),
+    "commons-yaml-null": ({COMMONS_ROUTE: b64(f"null  # {MARKER_538}\n")}, COMMONS_MISSING),
+    "commons-over-1-mb": ({COMMONS_ROUTE: {"content": "", "encoding": "none", "size": 2000000,
+                                           "name": MARKER_538}}, COMMONS_MISSING),
+    "commons-json-null": ({COMMONS_ROUTE: lambda req: io.BytesIO(b"null")}, COMMONS_MISSING),
+    # item 4: a settings file the API sent no content for, or that holds nothing
+    "settings-over-1-mb": ({SETTINGS_PATH: {"content": "", "encoding": "none", "size": 2000000,
+                                            "name": MARKER_538}}, "unparsable"),
+    "settings-encoding-none": ({SETTINGS_PATH: {"content": "", "encoding": "none", "name": MARKER_538}},
+                               "unparsable"),
+    "settings-404-repository-no-name": ({SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+                                         REPOSITORY_ROUTE: {MARKER_538: 1}}, REPOSITORY_UNREADABLE),
+    "settings-no-content-for-a-size": ({SETTINGS_PATH: {"content": "", "encoding": "base64", "size": 7,
+                                                        "name": MARKER_538}}, "unparsable"),
+    "settings-empty": ({SETTINGS_PATH: {"content": "", "encoding": "base64", "size": 0, "name": MARKER_538}},
+                       "unparsable"),
+    "settings-a-comment": ({SETTINGS_PATH: b64(f"# {MARKER_538}\n")}, "unparsable"),
+    "settings-yaml-null": ({SETTINGS_PATH: b64(f"~  # {MARKER_538}\n")}, "unparsable"),
+    "settings-json-null": ({SETTINGS_PATH: lambda req: io.BytesIO(b"null")}, "unparsable"),
+    # item 5: a 404 on the settings file of a repository that answers 404 itself
+    "settings-404-repository-404": ({SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+                                     REPOSITORY_ROUTE: http_error(404, MARKER_538.encode())}, "unreadable"),
+    "settings-404-repository-refused": ({
+        SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+        REPOSITORY_ROUTE: http_error(403, MARKER_538.encode(), x_ratelimit_remaining="4999")}, "unreadable"),
+    "settings-404-repository-null": ({SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+                                      REPOSITORY_ROUTE: lambda req: io.BytesIO(b"null")}, REPOSITORY_UNREADABLE),
+    "settings-404-repository-a-list": ({SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+                                        REPOSITORY_ROUTE: [MARKER_538]}, REPOSITORY_UNREADABLE),
+    "settings-404-repository-read": ({SETTINGS_PATH: http_error(404, MARKER_538.encode())},
+                                     (0, 0, "no-settings", 0, 0)),
+    # item 6: `checks:` where the audit read `contexts:` only
+    "settings-checks-nothing-enforced": ({SETTINGS_PATH: b64(DECLARES_WITH_CHECKS),
+                                          PROTECTION_ROUTE: http_error(404, MARKER_538.encode())},
+                                         (1, 0, "unprotected", 1, 0)),
+    "settings-checks-a-string": ({SETTINGS_PATH: b64(
+        DECLARES_WITH_CHECKS.replace("          - context: static / Static CI Tests\n", f"          - {MARKER_538}\n"))},
+        "unparsable"),
+    "settings-checks-a-context-a-number": ({SETTINGS_PATH: b64(
+        DECLARES_WITH_CHECKS.replace("static / Static CI Tests", f"7  # {MARKER_538}"))}, "unparsable"),
+    # item 7: a list exactly full at the page cap (3 here) is complete
+    "rules-exactly-full-at-the-cap": ({RULES_ROUTE: full_until(3, endless_rules)}, (3, 3, "ok", 0, 0)),
+    "listing-exactly-full-at-the-cap": ({LISTING_ROUTE: full_until(3, one_audited_repository)},
+                                        (3, 3, "ok", 0, 0)),
 }
 
 
@@ -1423,6 +1602,14 @@ def test_every_read_fault_ends_in_a_status_or_a_fixed_error(monkeypatch, capsys,
     out, err = capsys.readouterr()
     report = summary.read_text(encoding="utf-8") if summary.exists() else ""
 
+    if isinstance(expected, tuple):
+        declared, enforced, reported, *exits = expected
+        assert ended is None, ended
+        assert f"| `nolte/a` | `develop` | {declared} | {enforced} | {reported} |" in out
+        assert status == exits[bool(args)]
+        for text in (out, err, report):
+            assert not leaks_538(text)
+        return
     expected = MESSAGES_539.get(expected, expected)
     if expected in FIXED_ERRORS or expected in MESSAGES_539.values():
         assert ended is not None, f"ended with {status}, not {expected}"
@@ -1478,9 +1665,9 @@ MESSAGES_539 = {
 def floor(count):
     return (
         f"::error::no .github/settings.yml was read in any of the {count} surveyed "
-        "repositories: the token was refused or the file does not parse as a "
-        "settings mapping. An audit that reads nothing must fail loudly, not "
-        "report the portfolio as healthy."
+        "repositories: the token was refused, the repository was not found, or "
+        "the file does not parse as a settings mapping. An audit that reads "
+        "nothing must fail loudly, not report the portfolio as healthy."
     )
 
 
@@ -1581,7 +1768,7 @@ def test_the_listing_asks_for_per_page_items(monkeypatch, capsys):
 
     monkeypatch.setattr(audit, "PER_PAGE", 7)
     monkeypatch.setattr(audit, "api", fake_api)
-    monkeypatch.setattr(audit, "read_yaml_file", lambda *a: None)
+    monkeypatch.setattr(audit, "read_yaml_file", lambda *a: {})
     monkeypatch.setenv("GH_TOKEN", "t")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setattr("sys.argv", ["audit"])
@@ -1638,7 +1825,7 @@ def test_the_exit_zero_help_names_what_still_fails(capsys, monkeypatch):
     with pytest.raises(SystemExit):
         audit.main()
     text = " ".join(capsys.readouterr().out.split())
-    assert "refused or unparsable" in text
+    assert "refused, not found or unparsable" in text
 
 
 # --- the review of #539: the read faults left over ------------------------------
@@ -1721,3 +1908,161 @@ def test_a_path_that_is_not_a_url_is_not_reported_as_a_timeout(monkeypatch):
     assert caught.value.code == INVALID_URL
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
     assert not leaks_538(caught.value)
+
+
+# --- the read faults #538/#539 left open (#549) ---------------------------------
+
+def run_wired(monkeypatch, capsys, routes, *args):
+    """main() over wire(routes); returns (exit, stdout, stderr)."""
+    monkeypatch.setattr(audit.urllib.request, "urlopen", wire(routes))
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr("sys.argv", ["audit", *args])
+    status = audit.main()
+    out, err = capsys.readouterr()
+    return status, out, err
+
+
+def test_every_549_row_is_in_the_guard():
+    """The acceptance criterion of #549: each handled item has its rows in READ_FAULTS."""
+    for row in (
+        "rules-a-rule-a-string", "protection-a-list", "protection-enforce-admins-a-string",  # item 1
+        "settings-nested-too-deeply",  # item 2
+        "commons-404", "commons-a-comment",  # item 3
+        "settings-over-1-mb", "settings-empty", "settings-json-null",  # item 4
+        "settings-404-repository-404",  # item 5
+        "settings-checks-nothing-enforced",  # item 6
+        "rules-exactly-full-at-the-cap", "listing-exactly-full-at-the-cap",  # item 7
+    ):
+        assert row in READ_FAULTS, row
+
+
+def test_a_json_null_is_not_a_404(monkeypatch):
+    """api() returned None for both, so "sent nothing" read as "there is nothing"."""
+    monkeypatch.setattr(audit.urllib.request, "urlopen", lambda req, timeout=None: io.BytesIO(b"null"))
+    assert audit.api("x", "t") is audit.NULL
+
+    monkeypatch.setattr(audit.urllib.request, "urlopen", lambda req, timeout=None: http_error(404)(req))
+    assert audit.api("x", "t") is None
+
+
+@pytest.mark.parametrize("payload, raised", [
+    ({"content": "", "encoding": "none", "size": 2000000}, "Undelivered"),
+    ({"content": "", "encoding": "base64", "size": 12}, "Undelivered"),
+    ({"content": "", "encoding": "base64", "size": 0}, "Empty"),
+    ({"content": ""}, "Empty"),
+    ({"content": "", "encoding": "none"}, "Undelivered"),
+    ({"content": "", "size": True}, "Empty"),
+    ({"content": base64.b64encode(b"# only a comment\n").decode()}, "Empty"),
+    ({"content": base64.b64encode(b"null\n").decode()}, "Empty"),
+], ids=["over-1-mb", "no-content-for-a-size", "empty", "empty-no-size", "encoding-none", "size-a-boolean",
+        "a-comment", "yaml-null"])
+def test_a_file_without_a_document_is_not_a_missing_file(monkeypatch, payload, raised):
+    """read_yaml_file() returns None for a 404 only (#549)."""
+    monkeypatch.setattr(audit, "api", lambda path, token: payload)
+
+    with pytest.raises(getattr(audit, raised)) as caught:
+        audit.read_yaml_file(REPO, ".github/settings.yml", "t")
+
+    assert type(caught.value) is getattr(audit, raised)
+    assert isinstance(caught.value, audit.Unparsable)
+    assert caught.value.args == ()
+
+
+@pytest.mark.parametrize("payload, line", [
+    ({"content": "", "encoding": "none", "size": 2000000},
+     "- the contents API sent no content for this repository's .github/settings.yml, as it does for a "
+     "file over 1 MB, so what it declares is unknown"),
+    ({"content": "", "encoding": "base64", "size": 0},
+     "- this repository's .github/settings.yml is empty: it holds no settings mapping, so it declares "
+     "nothing the audit can compare"),
+], ids=["over-1-mb", "empty"])
+def test_an_undelivered_or_empty_settings_file_says_which(monkeypatch, capsys, payload, line):
+    status, out, _ = run_wired(monkeypatch, capsys, {SETTINGS_PATH: payload})
+
+    assert status == 1
+    assert "| `nolte/a` | `develop` | 0 | 0 | unparsable |" in out
+    assert line in out
+    assert "no .github/settings.yml" not in out
+
+
+def test_a_repository_that_answers_404_is_unreadable_not_no_settings(monkeypatch, capsys):
+    """GitHub answers 404, not 403, for a private repository outside the token's reach."""
+    status, out, err = run_wired(monkeypatch, capsys, {
+        r"^repos/nolte/b/contents/\.github/settings\.yml$": http_error(404),
+        r"^repos/nolte/b$": http_error(404),
+    }, "nolte/a", "nolte/b")
+
+    assert status == 0, "unreadable is reported, not failed (#490), and nolte/a was read"
+    assert "| `nolte/b` | `develop` | 0 | 0 | unreadable |" in out
+    assert "it does not exist, or it is private and outside what the token reads" in out
+    assert "| `nolte/a` | `develop` | 3 | 3 | ok |" in out
+    assert len(commands(err, "warning")) == 1 and commands(err, "error") == []
+
+
+def test_a_repository_without_a_settings_file_is_still_no_settings(monkeypatch, capsys):
+    asked = []
+
+    def repository(req):
+        asked.append(req.full_url)
+        return {"full_name": "nolte/a"}
+
+    status, out, _ = run_wired(monkeypatch, capsys, {SETTINGS_PATH: http_error(404), REPOSITORY_ROUTE: repository})
+
+    assert status == 0
+    assert "| `nolte/a` | `develop` | 0 | 0 | no-settings |" in out
+    assert "- no .github/settings.yml" in out
+    assert asked == [f"{audit.API}/repos/nolte/a"]
+
+
+def test_the_repository_is_only_asked_when_the_settings_file_is_missing(monkeypatch, capsys):
+    status, _, _ = run_wired(monkeypatch, capsys, {REPOSITORY_ROUTE: lambda req: raise_(AssertionError("asked"))})
+
+    assert status == 0
+
+
+def test_checks_declare_contexts_as_contexts_do():
+    """The branch-protection API takes either field; the audit read `contexts` only."""
+    settings = {"branches": [{"name": BRANCH, "protection": {"required_status_checks": {
+        "contexts": ["a", "b"],
+        "checks": [{"context": "b", "app_id": 1}, {"context": "c"}],
+    }}}]}
+
+    assert audit.is_settings_mapping(settings, BRANCH)
+    assert audit.declared_contexts(settings, {}, BRANCH) == ["a", "b", "c"]
+
+
+def test_checks_in_the_commons_are_declared_for_an_extending_repository():
+    commons = {"branches": [{"name": BRANCH, "protection": {"required_status_checks": {
+        "checks": [{"context": "a"}]}}}]}
+
+    assert audit.declared_contexts({"_extends": "x"}, commons, BRANCH) == ["a"]
+
+
+def test_checks_in_a_classic_answer_count_as_enforced(stub):
+    stub([], {"required_status_checks": {"checks": [
+        {"context": c, "app_id": 15368} for c in DECLARES_THREE["branches"][0]["protection"][
+            "required_status_checks"]["contexts"]]}})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert result["status"] == "ok"
+    assert len(result["classic"]) == 3
+
+
+def test_a_rule_of_another_type_is_not_read_beyond_its_type(stub):
+    """Only `required_status_checks` rules are held to a shape: others have other parameters, or none."""
+    stub([{"type": "deletion"}, {"type": "pull_request", "parameters": "x"}, *ruleset_payload(*READ_ALL)], None)
+
+    assert audit.audit_repo(REPO, BRANCH, {}, "t")["status"] == "ok"
+
+
+def test_an_empty_context_name_enforces_nothing(stub):
+    """In a ruleset rule and in a classic `checks` entry alike."""
+    stub([{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": ""}]}}],
+         {"required_status_checks": {"checks": [{"context": ""}]}})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert result["ruleset"] == [] and result["classic"] == [] and result["live"] == []
+    assert result["status"] == "drift"
