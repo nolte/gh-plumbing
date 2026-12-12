@@ -394,14 +394,19 @@ splits from its `<<` or in itself, read on the line as bash joins it
 #552, is one whose word runs on past the name the guard reads: by
 another character than a letter, digit, `_`, `.`, `-`, a quote or a
 backslash (`<<E{x}`, `<<E@`, `<<E:`, `<<E/x`, `<<E[x]`, `<<E*`, `<<E?`,
-`<<E^`, `<<E]`), or by a quoted part that holds another character than
-those (`<<E" F"`, `<<E'x y'`): bash ends the heredoc on the whole word
-(`E{x}`, `E F`), the guard on the name (`E`), and so read a line between
-the two (`E{x}`, then `echo "$V"`, then `E`) as heredoc data where bash
-runs it. A blank or one of `|&;()<>` ends the word, in bash as in that
-reading (`<<EOF)`, `<<EOF;`, `<<EOF&&`, `<<EOF|tee f`, `<<EOF>f`). Not
-refused is a word whose name a `]` follows that closes a `[` the text
-before the `<<` left open (`echo a[1<<true] > f`): see "Not covered".
+`<<E^`, `<<E]`), by a `<(` or `>(` (`<<E<(x)`, `<<E>(x)`), or by a
+quoted part that holds another character than a letter, digit, `_`, `.`
+or `-` (`<<E" F"`, `<<E'x y'`; `<<E"\\a"`, whose backslash bash keeps
+between double quotes): bash ends the heredoc on the whole word (`E{x}`,
+`E<(x)`, `E F`, `E\\a`), the guard on the name (`E`), and so read a line
+between the two (`E{x}`, then `echo "$V"`, then `E`) as heredoc data
+where bash runs it. A blank or one of `|&;()<>` ends the word, in bash as
+in that reading, but for a `<` or `>` right before a `(`: a process
+substitution, which goes on with the word (`<<EOF)`, `<<EOF;`,
+`<<EOF&&`, `<<EOF|tee f`, `<<EOF>f`, `<<EOF>>f`, `<<EOF 2>&1` and
+`<<EOF<<<x` end on `EOF`). Not refused is a word whose name a `]` follows
+that closes a `[` the text before the `<<` left open (`echo a[1<<true] >
+f`): see "Not covered".
 
 A line that opens more than one heredoc, or where the heredoc's
 destination would be read from another statement's redirect, is refused
@@ -651,8 +656,11 @@ Not covered (each would need a parser this script doesn't have):
     the two (`true]`, then `echo "$V"`, then `true`) runs as a statement the
     guard reads as heredoc data; so with whatever follows the `]` in the
     word (`: >f a[1<<'true']=x` ends on `true]=x`, `echo a[1<<true]{x}` on
-    `true]{x}`). Refusing them changes the readings #523 pins, a heredoc
-    that ends on `true`;
+    `true]{x}`). The `[` is counted by its text since a blank or one of
+    `|&;()`, a quoted or escaped one too, and one that is a word of its own
+    to bash: `echo [<<E]{x}`, `echo "["<<E]` and `echo \\[<<E]@` end on
+    `E]{x}`, `E]` and `E]@` in bash, on `E` in the guard. Refusing them
+    changes the readings #523 pins, a heredoc that ends on `true`;
   * a line that starts with a comment marker the language reads as code
     there (#543): the guard reads comments line by line, by a line's first
     characters, not by what a line before left open -- a Node line that
@@ -1428,11 +1436,11 @@ past the name the guard reads errs towards a finding, #552):
 
   * a delimiter that runs on past the name with another character, or with
     a quoted part that holds one (`<<E{x}`, `<<E@`, `<<E:`, `<<E/x`,
-    `<<E[x]`, `<<E*`, `<<E?`, `<<E^`, `<<E]`, `<<E" F"`, `<<E'x y'`) or
-    one a line continuation splits (`cat <<E\\`, then `{x} > f`), also
-    where nothing after the opener prints (`cat <<E{x} > f`, then `E{x}`)
-    -- use a plain delimiter of letters, digits, `_`, `.` and `-`
-    (`<<'EOF'`).
+    `<<E[x]`, `<<E*`, `<<E?`, `<<E^`, `<<E]`, `<<E<(x)`, `<<E" F"`,
+    `<<E'x y'`, `<<E"\\a"`) or one a line continuation splits (`cat
+    <<E\\`, then `{x} > f`), also where nothing after the opener prints
+    (`cat <<E{x} > f`, then `E{x}`) -- use a plain delimiter, a letter or
+    `_`, then letters, digits, `_`, `.` or `-` (`<<'EOF'`).
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -2358,6 +2366,8 @@ OTHER_FD_TO_ENV_FILE = re.compile(
 HEREDOC_WORD = re.compile(
     r"""(?<!<)(<<-?\s*)((?:[A-Za-z0-9_.-]|\\[A-Za-z0-9_.-]|'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")+)""")
 PARTLY_QUOTED_NAME = "<heredoc delimiter>"
+# The start of the finding of a delimiter that runs on past the name (#552).
+RUNS_ON_FINDING = f"`{PARTLY_QUOTED_NAME}`: this heredoc's delimiter runs on"
 
 
 def partly_quoted_delimiter(text: str) -> bool:
@@ -2384,7 +2394,8 @@ def unreadable_delimiter(text: str) -> bool:
     """A heredoc opener on the line whose delimiter word HEREDOC reads none of, or that holds `$` or a backtick (#532).
 
     bash takes the word after `<<` up to a blank or `|&;()<>` outside a
-    quote as the delimiter, as written: ``<<`true` `` ends on `` `true` ``,
+    quote (but a `<(` or `>(`, #552) as the delimiter, as written:
+    ``<<`true` `` ends on `` `true` ``,
     `<<$E` on `$E`, `<<1E` on `1E`, `<<E$x` on `E$x`. HEREDOC reads no
     heredoc there, or one that ends on the first part (`E`), so the guard
     reads the heredoc's lines as statements -- and one of them that looks
@@ -2407,15 +2418,20 @@ def delimiter_runs_on(text: str) -> bool:
     """A heredoc opener on the line whose delimiter runs on past the name HEREDOC reads (#552).
 
     bash takes the word after `<<` up to a blank or `|&;()<>` outside a
-    quote as the delimiter: `<<E{x}` ends on `E{x}`, `<<E" F"` on `E F`.
+    quote, but for a `<(` or `>(`, a process substitution that goes on with
+    the word, as the delimiter: `<<E{x}` ends on `E{x}`, `<<E<(x)` on
+    `E<(x)`, `<<E" F"` on `E F`.
     HEREDOC reads the name (`E`) only, so the heredoc would end for the
     guard on `E`, and a line between the two that bash runs as a statement
     (`echo "$V"`) is read as its data -- refused instead (`<heredoc
     delimiter>`). Running on is a character after the name other than a
-    letter, digit, `_`, `.`, `-`, a quote or a backslash outside a quote, or
-    other than those and the closing quote inside one; a `$`, a backtick or
-    such a backslash first is `unreadable_delimiter`'s, a quoted part of
-    those characters `partly_quoted_delimiter`'s (#515). Not read so: a `]`
+    letter, digit, `_`, `.`, `-`, a quote or a backslash outside a quote, a
+    `<(` or `>(`, or inside one a character other than a letter, digit,
+    `_`, `.`, `-` and the closing quote -- a backslash before a letter
+    between double quotes too, which bash keeps (`<<E"\\a"` ends on
+    `E\\a`); a `$`, a backtick or a backslash-quoted other character
+    first is `unreadable_delimiter`'s, a quoted part of letters, digits,
+    `_`, `.` and `-` `partly_quoted_delimiter`'s (#515). Not read so: a `]`
     that closes a `[` the text before the `<<` left open since a blank or
     one of `|&;()`, and the rest of the word after it (`echo a[1<<true] > f`
     ends on `true]` in bash, `: >f a[1<<'true']=x` on `true]=x`: the
@@ -2498,6 +2514,10 @@ def delimiter_faults(text: str) -> tuple[bool, bool]:
                     elif c == "\\":
                         if not re.fullmatch(r"[A-Za-z0-9_.-]?", text[i + 1:i + 2]):
                             end = True, False
+                        elif quote == '"' and i + 1 < len(text):
+                            # Kept between double quotes: `<<E"\a"` ends on
+                            # `E\a`.
+                            on = True
                         i += 1
                     elif quote == '"':
                         if c == '"':
@@ -2507,6 +2527,9 @@ def delimiter_faults(text: str) -> tuple[bool, bool]:
                     elif c in "'\"":
                         quote = c
                     elif c in WORD_END:
+                        # A `<(` or `>(` goes on with the word, a process
+                        # substitution: `<<E<(x)` ends on `E<(x)`.
+                        on = c in "<>" and text[i + 1:i + 2] == "("
                         end = False, False
                     elif c == "]" and depth > 0:
                         # Closes a `[` before the `<<` (`echo a[1<<true]`,
@@ -2520,8 +2543,8 @@ def delimiter_faults(text: str) -> tuple[bool, bool]:
                 for state, on in reversed(walked):
                     runs_on = runs_on or on
                     seen[state] = held, runs_on
-                if not held and not runs_on:
-                    continue
+                if not held and (not runs_on or runs_on_found):
+                    continue  # read already: only an unreadable one counts on
             if stray_at(text, m.start(), (), scan_prefix(text, m.start())):
                 continue
             if held:
@@ -8324,7 +8347,13 @@ def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allo
                 flag.reset(token)
         seen = {tuple(f.items()) for f in findings}
         findings = findings + [f for f in other if tuple(f.items()) not in seen]
-    return findings
+    # A delimiter that runs on (#552) is reported once on a line another
+    # reading refuses as `<heredoc delimiter>` already (`cat <<E:\ `, which
+    # the line readings join at the backslash, bash doesn't).
+    refused = {(f["path"], f["line"], f["step"]) for f in findings
+               if f["message"].startswith(f"`{PARTLY_QUOTED_NAME}`") and not f["message"].startswith(RUNS_ON_FINDING)}
+    return [f for f in findings
+            if not (f["message"].startswith(RUNS_ON_FINDING) and (f["path"], f["line"], f["step"]) in refused)]
 
 
 def reads_on(lines: list[str]) -> bool:
@@ -8462,11 +8491,12 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
         elif faults[1] and not partly:
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
-                f"`{PARTLY_QUOTED_NAME}`: this heredoc's delimiter runs on past the name the guard reads (a letter "
+                f"{RUNS_ON_FINDING} past the name the guard reads (a letter "
                 "or '_', then letters, digits, '_', '.' or '-') with another character, or has a quoted part that "
                 "holds one (<<E{x}, <<E\" F\"), so bash ends the heredoc on the whole word while the guard would "
                 "end it on the name and read the lines between the two as the heredoc's, not as the statements "
-                "bash runs. Use a plain delimiter of letters, digits, '_', '.' and '-' (<<'EOF')."))
+                "bash runs. Use a plain delimiter: a letter or '_', then letters, digits, '_', '.' or '-' "
+                "(<<'EOF')."))
         if unit.lang in ("py", "js") and unit.expands and re.search(r"[$`]", unit.text):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,

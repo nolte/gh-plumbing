@@ -6467,7 +6467,7 @@ def test_issue_542_a_delimiter_with_a_quoted_part_of_other_characters_is_refused
 
 
 # Documented gap (module docstring, "Not covered", #542, #552): a `]` that
-# closes a `[` the `<<`'s word opened, the reading #523 pins.
+# closes a `[` that stands before the `<<`, the reading #523 pins.
 
 
 def test_issue_542_documented_gap_a_delimiter_that_ends_in_a_bracket_is_accepted():
@@ -6647,7 +6647,7 @@ def test_issue_552_the_finding_states_why_and_what_to_write():
         "then letters, digits, '_', '.' or '-') with another character, or has a quoted part that holds one "
         "(<<E{x}, <<E\" F\"), so bash ends the heredoc on the whole word while the guard would end it on the "
         "name and read the lines between the two as the heredoc's, not as the statements bash runs. Use a "
-        "plain delimiter of letters, digits, '_', '.' and '-' (<<'EOF').")
+        "plain delimiter: a letter or '_', then letters, digits, '_', '.' or '-' (<<'EOF').")
 
 
 @pytest.mark.parametrize("lines", [
@@ -6672,6 +6672,10 @@ def test_issue_552_the_finding_states_why_and_what_to_write():
     ["cat <<EOF \\", "  > /dev/null", "hi", "EOF"],
     ["cat <<EOF\t> /dev/null", "hi", "EOF"],
     ["cat <<EOF # note", "hi", "EOF"],
+    ["cat <<EOF>>file", "hi", "EOF"],
+    ["cat <<EOF<<<x", "hi", "EOF"],
+    ["cat <<EOF<file", "hi", "EOF"],
+    ["cat <<EOF 2>&1 >file", "hi", "EOF"],
     ["cat <<E-1.x_y", "hi", "E-1.x_y"],
     ["cat <<'E-1.x'", "hi", "E-1.x"],
     ['cat <<<"x"'],
@@ -6702,6 +6706,12 @@ def test_issue_552_common_heredoc_idioms_are_not_refused(lines):
     ("cat <<$E", False),  # `unreadable_delimiter`'s
     ("cat <<<E{x}", False),
     ("echo a[1<<true] > f", False),  # #523's reading: see "Not covered"
+    ("echo a[1<<b<<true] > f", False),  # the `[` counted over the `<`s
+    ("cat <<E{x}$y", False),  # `unreadable_delimiter`'s
+    ("cat <<E{x}; cat <<$E", False),  # the line is `unreadable_delimiter`'s
+    ("cat <<E\\OF", False),  # #515's: a backslash outside double quotes is removed
+    ("cat <<E<(x)", True),
+    ('cat <<E"\\a"', True),
     ("a[1<<E{x}]=x", False),  # a subscript: text to bash
     ('echo "<<E{x}"', False),
 ])
@@ -6723,3 +6733,84 @@ def test_issue_552_a_delimiter_that_also_holds_a_dollar_keeps_its_finding_of_bef
     [(line, message)] = _delimiter_findings([opener, "hello"])
     assert line == 1
     assert message.startswith("`<heredoc delimiter>`: this heredoc's delimiter holds a '$', a backtick")
+
+
+# --- #552 review ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+    ["cat <<E>(x) > /dev/null", "E>(x)", 'echo "$VALUE"', "E"],
+    ["cat <<-E<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+    ["cat <<'E'<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+    ["cat <<E<(a b) > /dev/null", "E<(a b)", 'echo "$VALUE"', "E"],
+    ["cat <<E<(x)y > /dev/null", "E<(x)y", 'echo "$VALUE"', "E"],
+    ["cat <<E\\", "<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+])
+def test_issue_552_a_process_substitution_after_the_name_runs_on(lines):
+    # bash reads `<(x)` as part of the word: the heredoc ends on `E<(x)`,
+    # and `echo` prints the value.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("word, delimiter", [
+    ('E"\\a"', "E\\a"), ('E"a\\b"', "Ea\\b"), ('E"\\."', "E\\."), ("'E'\"\\a\"", "E\\a"), ('-E"\\x"', "E\\x"),
+])
+def test_issue_552_a_backslash_kept_between_double_quotes_runs_on(word, delimiter):
+    # bash removes a backslash between double quotes only before `$`, a
+    # backtick, `"`, `\` or a line end: `<<E"\a"` ends on `E\a`.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["cat <<E<(x) > /dev/null", "E<(x)"], ["cat <<'EX' > /dev/null", "EX"]),
+    (['cat <<E"\\a" > /dev/null', "E\\a"], ["cat <<'EA' > /dev/null", "EA"]),
+])
+def test_issue_552_a_process_substitution_or_kept_backslash_is_refused_although_harmless(refused, advised):
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<'EOF' >(tee f)", "hi", "EOF"],
+    ["cat <<'EOF' <(true)", "hi", "EOF"],
+])
+def test_issue_552_a_process_substitution_after_a_blank_is_a_word_of_its_own(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_552_documented_gap_a_bracket_counted_by_its_text_is_accepted():
+    # bash reads `[` as a word of its own: the heredoc ends on `E]{x}`, and
+    # `echo` prints the value; the guard counts the `[` ("Not covered").
+    assert audit_lines(["echo [<<E]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"]) == []
+
+
+def test_issue_552_a_bracket_open_over_several_heredoc_operators_reads_as_before():
+    # Two heredocs (`b`, `true]`) to bash: refused as before, and only so.
+    assert audit_lines(["echo a[1<<b<<true] > /dev/null", "b", "true]"]) == [guard.HEREDOC_OPENER_NAME]
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E:\\ ", "hello"],
+    ['cat <<E"\\', 'a"', "x"],
+])
+def test_issue_552_a_line_another_reading_refuses_is_reported_once(lines):
+    # The line readings join `cat <<E:\ ` at the backslash, bash doesn't;
+    # each reading refuses the delimiter, the finding is reported once.
+    found = _delimiter_findings(lines)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert not found[0][1].startswith(guard.RUNS_ON_FINDING)
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "cat " + "<<E{x} " * n,
+    lambda n: 'echo "' + "<<E{x} " * n + '"',
+])
+def test_issue_552_many_heredoc_operators_that_run_on_are_read_in_linear_time(line):
+    # Each running-on `<<` asked `stray_at` once more: 4.3 s at 16000 for
+    # `delimiter_faults` alone, growing 2.5-4x per doubling; read once since.
+    import time
+    start = time.monotonic()
+    assert guard.delimiter_faults(line(16000)) in ((False, True), (False, False))
+    assert time.monotonic() - start < 2
