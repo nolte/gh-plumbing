@@ -914,7 +914,9 @@ Not covered (each would need a parser this script doesn't have):
     of statements on a line that print (`/bin/echo "$VALUE"; ` 4000 times:
     a few seconds, #553 -- the line's process substitutions, its prints and
     the statements before each one are read once per line, not once per
-    pipeline of it), in the number
+    pipeline of it; a line of many groups that are piped on, `{ echo a; } |
+    cat; ` thousands of times, is still read in quadratic time, by
+    `segment_dest`, #564), in the number
     of `<<` on a line where they stand in a quote, a backtick, an array
     subscript or a `$[` read flat (`echo "`, then `<<a ` 2000 times, then
     `"`: under a second) -- on a line joined at a continuation inside a
