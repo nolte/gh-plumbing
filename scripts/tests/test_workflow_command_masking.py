@@ -6990,3 +6990,93 @@ def test_issue_553_a_group_opener_after_other_statements_on_its_line_is_read_as_
     # once per statement: the same sets and findings as before #553.
     assert guard.redirected_groups(guard.logical_lines(lines)) == (redirected, set(), summary, set())
     assert audit_lines(lines) == names
+
+
+# --- #560 -------------------------------------------------------------------
+# One shell line of many shifts whose words run on (`a[1<<E]=x`, the word
+# `E]=x`): `delimiter_faults` asks `stray_at` about each, and `stray_at` read
+# the whole text before the `<<` again -- counted its `((` and `))`, looked
+# for a `$[`, a backtick and a `[`, and copied it for each walk. Since #560
+# that is counted once per text (`_stray_marks`) and walked in place
+# (`upto`); every reading is the one before.
+
+SHIFTS_560 = {
+    "subscripts": lambda n: "a[1<<E]=x " * n,
+    "subscripts, a number": lambda n: "a[1<<2]=x " * n,
+    "subscripts, a sum": lambda n: "a[1<<E+1]=x " * n,
+    "case arms": lambda n: "case x in " + "x) a[1<<E]=x;; " * n + "esac",
+    "one subscript": lambda n: "a[" + "b[1<<E]+" * n + "1]=x",
+    "$((": lambda n: ": $(( " + "a[1<<E]+" * n + "1 ))",
+    "$[": lambda n: ": $[ " + "a[1<<E]+" * n + "1 ]",
+    "backtick": lambda n: ": `" + "a[1<<E]=x " * n + "`",
+    "array literal": lambda n: "a=(" + "[1<<E]=x " * n + ")",
+}
+
+
+@pytest.mark.parametrize(("form", "n"), [(form, 256000 if form == "$((" else 128000) for form in sorted(SHIFTS_560)])
+def test_issue_560_many_shifts_whose_words_run_on_are_read_in_linear_time(form, n):
+    # Before: growing 3 to 4x per doubling -- 31 s at 64000 for the first on
+    # an idle machine, 11 s for the `$((` and 16 s for the `$[`, so a minute
+    # and more at these counts (55 s for the `$[`); 3 to 8 s since, growing
+    # 2x per doubling. No heredoc opens on these lines.
+    import time
+    line = SHIFTS_560[form](n)
+    start = time.monotonic()
+    assert guard.delimiter_faults(line) == (False, False)
+    assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize(("form", "found"), [
+    ("subscripts", [guard.HEREDOC_OPENER_NAME]),
+    ("subscripts, a number", []),
+    ("subscripts, a sum", [guard.HEREDOC_OPENER_NAME]),
+    ("case arms", [guard.HEREDOC_OPENER_NAME]),
+    ("one subscript", [guard.HEREDOC_OPENER_NAME]),
+    ("$((", [guard.HEREDOC_OPENER_NAME]),
+    ("$[", [guard.HEREDOC_OPENER_NAME]),
+    ("backtick", [guard.HEREDOC_OPENER_NAME]),
+    ("array literal", [guard.HEREDOC_OPENER_NAME]),
+])
+def test_issue_560_a_line_of_many_shifts_is_read_as_before(form, found):
+    # No delimiter finding, as before; the line is refused where the guard
+    # reads more than one `<<` with a name on it, as before too.
+    line = SHIFTS_560[form](50)
+    assert guard.delimiter_faults(line) == (False, False)
+    assert audit_lines([line]) == found
+
+
+STRAY_560 = [
+    "a[1<<E]=x a[1<<E]=x",
+    "case x in x) a[1<<E]=x;; y) cat <<E;; esac",
+    ": $(( (1)<<E )) (( 1<<E )) ((cd a) ) && cat <<E",
+    ": $[ a[1<<E] ] $[ $(( 1<<E )) ] <<E",
+    ": `a[1<<E]=x` `cat <<E` \\`<<E",
+    "a=([1<<E]=x) echo a[1<<E] > f",
+    ": \\<<E \\\\<<E ((( <<E ))) (((( <<E )))) $[<<E",
+    'echo "<<E" # <<E',
+    ": `: # <<E` <<E >&- <<E",
+    "x=$'a\\'<<E' <<E $(cat <<E) <(cat <<E) ${x:-<<E}",
+]
+
+
+@pytest.mark.parametrize("text", STRAY_560)
+def test_issue_560_what_stray_at_asks_of_the_text_before_is_counted_as_before(text):
+    # `_stray_marks` against the text read again for every index.
+    opened, closed, bracket, backtick, subscript = guard._stray_marks(text)
+    assert (bracket, backtick, subscript) == (text.find("$["), "`" in text, "[" in text)
+    for at in range(len(text) + 2):
+        assert sum(end <= at for end in opened) == text.count("((", 0, at)
+        assert sum(end <= at for end in closed) == text.count("))", 0, at)
+        assert (0 <= bracket <= at - 2) is ("$[" in text[:at])
+        assert bool(opened and opened[0] <= at) is ("((" in text[:at])
+
+
+@pytest.mark.parametrize("text", STRAY_560)
+@pytest.mark.parametrize("stack", [(), ("`",), ("((",), ("s[",), ('"',)])
+def test_issue_560_a_walk_in_place_reads_what_a_walk_of_the_copied_prefix_reads(text, stack):
+    walks = (guard.arithmetic_walk, guard.nested_walk, guard.nested_arithmetic_walk, guard.nested_quote_walk)
+    for walk in walks:
+        for at in range(len(text) + 2):
+            sliced = walk(text[:at], stack)
+            assert walk(text, stack, upto=at) == sliced
+            assert guard.walk_prefix(walk, text, at, stack) == sliced
