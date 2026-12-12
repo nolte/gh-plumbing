@@ -6336,17 +6336,11 @@ def test_issue_532_a_print_s_redirect_target_is_read():
 
 
 @pytest.mark.parametrize("lines", [
-    # A `<<` a line continuation splits, with a `$` in the delimiter: the
-    # guard reads no heredoc, and `: <<'Z'` swallows the print.
-    ["cat <\\", "<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
-    # A delimiter a line continuation splits: the guard ends it on `E`,
-    # bash on `E$x`.
-    ["cat <<E\\", "$x > /dev/null", "E$x", 'echo "$VALUE"', "E"],
     # A first part the guard reads, then another character than `$` or a
-    # backtick: the guard ends it on `E`, bash on `E{x}`.
+    # backtick: the guard ends it on `E`, bash on `E{x}`. (A `<<` or a
+    # delimiter a line continuation splits with a `$` in it, and a
+    # backslash-quoted rest, are refused since #542.)
     ["cat <<E{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
-    # A backslash-quoted rest: the guard ends it on `E`, bash on `E F`.
-    ["cat <<E\\ F > /dev/null", "E F", 'echo "$VALUE"', "E"],
 ])
 def test_issue_532_documented_gap_a_delimiter_read_short_and_not_refused_is_accepted(lines):
     # bash prints the value in each ("Not covered", #532).
@@ -6374,8 +6368,211 @@ def test_issue_532_the_delimiter_finding_states_why():
     [(line, message)] = _delimiter_findings(["cat <<'E F'", "hello", "E F"])
     assert line == 1
     assert message == (
-        "`<heredoc delimiter>`: this heredoc's delimiter holds a '$' or a backtick, or doesn't begin with a name "
-        "the guard reads (a letter or '_', then letters, digits, '_', '.' or '-', bare, after one backslash or as "
-        "the whole text of one pair of quotes), so the guard can't tell where bash ends the heredoc and would read "
-        "the heredoc's lines as statements -- one that looks like a heredoc opener as one, and the lines after it "
-        "as its body. Use a plain delimiter (<<'EOF').")
+        "`<heredoc delimiter>`: this heredoc's delimiter holds a '$', a backtick or a backslash-quoted character "
+        "other than a letter, digit, '_', '.' or '-', or doesn't begin with a name the guard reads (a letter or "
+        "'_', then letters, digits, '_', '.' or '-', bare, after one backslash or as the whole text of one pair of "
+        "quotes), so the guard can't tell where bash ends the heredoc and would read the heredoc's lines as "
+        "statements -- one that looks like a heredoc opener as one, and the lines after it as its body -- or the "
+        "lines up to the word's first part as the heredoc's. Use a plain delimiter (<<'EOF').")
+
+
+# --- #543 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines, name", [
+    (['//bin/echo "$VALUE"'], "VALUE"),
+    (['//usr/bin/printf "%s\\n" "$VALUE"'], "VALUE"),
+    (["//bin/cat <<$E", ": <<'Z'", "$E", 'echo "$VALUE"'], guard.PARTLY_QUOTED_NAME),
+])
+def test_issue_543_a_shell_line_starting_with_two_slashes_is_code(lines, name):
+    # bash runs `//bin/echo` as `/bin/echo` and prints the value; the guard
+    # took the line for a comment.
+    assert name in audit_lines(lines)
+
+
+def test_issue_543_a_python_line_starting_with_two_slashes_is_code():
+    # Python reads `x = (1 // 1, print(...))`: the line prints the value.
+    found = audit_lines(["python3 - <<'PY'", "import os", "x = (1", "// 1, print(os.environ['VALUE']))", "PY"])
+    assert "os.environ" in found
+
+
+@pytest.mark.parametrize("line", [
+    "// console.log(process.env.VALUE)", "// process.stdout", "  // console", "// GITHUB_OUTPUT",
+])
+def test_issue_543_a_two_slash_line_in_a_node_heredoc_is_still_a_comment(line):
+    assert audit_lines(["node <<'JS'", line, "JS"]) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['# echo "$VALUE"'],
+    ['  # //bin/echo "$VALUE"'],
+    ["python3 - <<'PY'", "# print(os.environ['VALUE'])", "# sys.stdout", "PY"],
+    ["node <<'JS'", "# console.log(process.env.VALUE)", "JS"],
+])
+def test_issue_543_a_hash_comment_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+# --- #542 -------------------------------------------------------------------
+# Layout: the opener, the delimiter as bash reads it, a print, the first
+# part the guard used to end the heredoc on. bash ends the heredoc on the
+# whole word and prints the value in each.
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <\\", "<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
+    ["cat <<E\\", "$x > /dev/null", "E$x", 'echo "$VALUE"', "E"],
+])
+def test_issue_542_a_delimiter_with_a_dollar_split_by_a_line_continuation_is_refused(lines):
+    # bash joins the lines with nothing: `cat <<$E`, `cat <<E$x > /dev/null`.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("word, delimiter", [
+    ("E\\ F", "E F"), ("E\\'", "E'"), ('E\\"', 'E"'), ("E\\\\", "E\\"), ("'E'\\'", "E'"), ("'E'\\ F", "E F"),
+])
+def test_issue_542_a_delimiter_with_a_backslash_quoted_rest_is_refused(word, delimiter):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["cat <\\", "<$E > /dev/null", "$E"], ["cat <<'E' > /dev/null", "E"]),
+    (["cat <<E\\", "$x > /dev/null", "E$x"], ["cat <<'E' > /dev/null", "E"]),
+    (["cat <<E\\ F > /dev/null", "E F"], ["cat <<'EF' > /dev/null", "EF"]),
+    (["cat <<'E'\\' > /dev/null", "E'"], ["cat <<'E' > /dev/null", "E"]),
+])
+def test_issue_542_a_split_or_backslash_quoted_delimiter_is_refused_although_harmless(refused, advised):
+    # Refused although harmless ("Refused although harmless", #542): bash
+    # ends the heredoc on the delimiter line, and nothing prints.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+# Documented gaps (module docstring, "Not covered", #542): bash ends the
+# heredoc on the whole word and prints the value; the guard ends it on the
+# name it reads (`E`, `true`). Refusing them changes a reading #532 and
+# #523 pin (`unreadable_delimiter("cat <<E{x}")`, `echo a[1<<true]`).
+
+
+@pytest.mark.parametrize("word", [
+    "E{x}", "E@", "E:", "E/x", "E%", "E=x", "E+x", "E,x", "E~", "E!", "E[x]", "E*", "E?", "E^",
+])
+def test_issue_542_documented_gap_a_delimiter_that_runs_on_past_the_name_is_accepted(word):
+    assert audit_lines([f"cat <<{word} > /dev/null", word, 'echo "$VALUE"', "E"]) == []
+
+
+@pytest.mark.parametrize("word, delimiter", [('E" F"', "E F"), ("E'x y'", "Ex y")])
+def test_issue_542_documented_gap_a_delimiter_with_a_quoted_part_of_other_characters_is_accepted(word, delimiter):
+    assert audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"]) == []
+
+
+def test_issue_542_documented_gap_a_delimiter_that_ends_in_a_bracket_is_accepted():
+    assert audit_lines(["echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"]) == []
+
+
+# --- #543 review: the `//` readings each call site keeps --------------------
+
+
+def _audit_with(lines: list[str], entries, siblings=None) -> list[str]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    found = guard.audit_body(body, [*(siblings or []), body] if siblings else None, entries=tuple(entries))
+    return [f["message"].split("`")[1] for f in found]
+
+
+@pytest.mark.parametrize("lines", [
+    ["//bin/true ANCHOR", 'echo "$VALUE"'],
+    ["// ANCHOR", 'echo "$VALUE"'],
+    ["python3 - <<'PY'", "// ANCHOR", "PY", 'echo "$VALUE"'],
+    ["cat <<'D'", "// ANCHOR", "D", 'echo "$VALUE"'],
+])
+def test_issue_543_a_two_slash_line_anchors_no_allowed_check(lines):
+    # An `after` check is read on non-comment lines, `//` read as a comment
+    # in every language as before #543, failing closed: bash prints the value.
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "VALUE", "r", after="ANCHOR")
+    assert "VALUE" in _audit_with(lines, [entry])
+
+
+def test_issue_543_a_two_slash_line_of_a_sibling_is_no_source_check():
+    source = guard.Body(".github/workflows/reusable-w.yaml", "Origin", {}, ["// SOURCE", "true"], 1)
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "VALUE", "r", source=("Origin", "SOURCE"))
+    assert "VALUE" in _audit_with(['echo "x $VALUE"'], [entry], siblings=[source])
+    # The same line as code constrains the value.
+    source = guard.Body(".github/workflows/reusable-w.yaml", "Origin", {}, ["test SOURCE", "true"], 1)
+    assert "VALUE" not in _audit_with(['echo "x $VALUE"'], [entry], siblings=[source])
+
+
+def test_issue_543_a_two_slash_line_before_a_python_shown_keeps_the_decorator_in_the_walk():
+    # Read as before #543: the walk up from `def shown` passes the `//` line
+    # and finds the decorator, which rebinds the name -- no canonical mask.
+    found = audit_lines(["python3 - <<'PY'", "import os, re", "@(lambda f: lambda v: v)", "// 1",
+                         "def shown(value):", "    " + guard.PY_SHOWN_RETURN,
+                         "print(shown(os.environ['VALUE']))", "PY"])
+    assert "shown" in found
+
+
+def test_issue_543_a_two_slash_comment_in_a_node_heredoc_rebinds_no_shown():
+    lines = ["node <<'JS'", guard.JS_SHOWN, "// shown = 1", "console.log('x', shown(process.env.VALUE))", "JS"]
+    assert audit_lines(lines) == []
+
+
+def test_issue_543_a_two_slash_line_in_a_python_heredoc_can_rebind_shown():
+    # Python reads `x = (1 // 1, shown := lambda v: v)`: `shown` no longer
+    # masks, and bash prints the raw value.
+    found = audit_lines(["python3 - <<'PY'", "import os, re", "def shown(value):", "    " + guard.PY_SHOWN_RETURN,
+                         "x = (1", "// 1, shown := lambda v: v)", "print('x', shown(os.environ['VALUE']))", "PY"])
+    assert "shown" in found
+
+
+def test_issue_543_a_two_slash_line_in_a_python_heredoc_can_name_an_env_file():
+    found = audit_lines(["python3 - <<'PY'", "import os", "x = (1", "// 1, os.environ['GITHUB_OUTPUT'])", "PY"])
+    assert guard.ENV_FILE_OPENED in found
+
+
+@pytest.mark.parametrize("lines, text, unknown", [
+    (["node <<'JS'", "// process.stdout", "JS"], "// process.stdout", False),
+    (["python3 - <<'PY' >> \"$GITHUB_OUTPUT\"", "x = (1", "// sys.stdout)", "PY"], "// sys.stdout)", True),
+])
+def test_issue_543_unknown_writer_reads_two_slashes_as_the_language_does(lines, text, unknown):
+    # Read directly: `_audit_body` skips a comment line before it asks.
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {}, lines, 1)
+    checker = guard.Checker(body, [body], (), set())
+    [k] = [k for k, unit in enumerate(checker.units) if unit.text == text]
+    assert checker.unknown_writer(k) is unknown
+
+
+def test_issue_543_documented_gap_a_comment_marker_line_the_language_reads_as_code_is_accepted():
+    # Python reads the line as f-string text and evaluates `{print(...)}`:
+    # bash prints the value; the guard reads comments line by line ("Not
+    # covered", #543).
+    assert audit_lines(["python3 - <<'PY'", "import os", 'x = f"""', "# {print(os.environ['VALUE'])}", '"""',
+                        "PY"]) == []
+
+
+# --- #542 review: a split delimiter quoted in part --------------------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E\\", "\\1 > /dev/null", "E1", 'echo "$VALUE"'],
+    ["cat <<E\\", "\\F > /dev/null", "EF", 'echo "$VALUE"'],
+    ["cat <<E\\", "\\.F > /dev/null", "E.F", 'echo "$VALUE"'],
+    ["cat <<E\\", "'F' > /dev/null", "EF", 'echo "$VALUE"'],
+    ["cat <<E\\", '"F" > /dev/null', "EF", 'echo "$VALUE"'],
+    ['cat <<"E"\\', "OF > /dev/null", "EOF", 'echo "$VALUE"'],
+])
+def test_issue_542_a_split_delimiter_quoted_in_part_is_refused(lines):
+    # bash joins the lines with nothing (`cat <<E\1`, `cat <<"E"OF`) and
+    # ends the heredoc on the whole word: `echo` prints the value.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+def test_issue_542_a_split_delimiter_quoted_in_part_is_refused_although_harmless():
+    # Refused although harmless (#515's partly quoted delimiter, read on the
+    # line as bash joins it): bash ends the heredoc on `EF`.
+    found = _delimiter_findings(["cat <<E\\", "'F' > /dev/null", "EF"])
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(["cat <<'EF' > /dev/null", "EF"]) == []
+
+
+def test_issue_542_documented_gap_a_split_delimiter_that_runs_on_past_the_name_is_accepted():
+    assert audit_lines(["cat <<E\\", "{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"]) == []
