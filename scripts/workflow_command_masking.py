@@ -911,6 +911,10 @@ Not covered (each would need a parser this script doesn't have):
     the name only in its plain spelling -- the name is what bash makes of
     the `$'...'` escapes;
   * a time bound for one constructed line: reading is linear in the number
+    of statements on a line that print (`/bin/echo "$VALUE"; ` 4000 times:
+    a few seconds, #553 -- the line's process substitutions, its prints and
+    the statements before each one are read once per line, not once per
+    pipeline of it), in the number
     of `<<` on a line where they stand in a quote, a backtick, an array
     subscript or a `$[` read flat (`echo "`, then `<<a ` 2000 times, then
     `"`: under a second) -- on a line joined at a continuation inside a
@@ -922,13 +926,15 @@ Not covered (each would need a parser this script doesn't have):
     escaped backtick (``: `cat <<a <<a ... # \\` ``) is read in time
     quadratic in the `<<` count, as `nested_stray` walks the rest of the line
     once per `<<` (tens of seconds at 2000; since #532 `<<$a` as well, read
-    so by `unreadable_delimiter`); and, as before #523, so is a
-    `$((` holding many parenthesised shifts (`: $(( (1) + (1)<<b + (1)<<b
-    ... 1 ))`, read by `process_substitutions`), a line of many case arms
-    (`case x in x) a[1<<b]=x;; x) ...` 400 times, then `esac`: seconds, read
-    by `process_substitutions` once for all readings of the body), a `$[`
-    nested thousands of `(` deep and a line of thousands of `)` that close
-    nothing;
+    so by `unreadable_delimiter`); and, as before #523, so is a `$[`
+    nested thousands of `(` deep. A line of many case arms (`case x in x)
+    a[1<<b]=x;; x) ...`, then `esac`) still grows faster than linearly with
+    its shifts in subscripts (`stray_at`, #560: seconds at 4000 arms, over
+    a minute at 16000), and so, mildly, does a `$((` holding many
+    parenthesised shifts (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`: seconds
+    at 8000, minutes at 64000); neither is read once per `(` or `)` by
+    `process_substitutions` any more, nor is a line of thousands of `)`
+    that close nothing, read in linear time since #553;
   * a comment inside a backtick that ends in a backslash (``x=`x=a #
     c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
     bash ends the comment at the line end and reads the next line as a
@@ -4476,8 +4482,7 @@ def print_words(text: str, a: int = 0, b: int | None = None, assigning: bool = F
     the here-string: read as an `echo` of the text after the `<<<`.
     """
     b = len(text) if b is None else b
-    words = ARRAY_LITERAL.sub(lambda m: " " * len(m.group()), unquoted(text, "x"))
-    bare = ARRAY_LITERAL.sub(lambda m: " " * len(m.group()), unquoted(text))
+    words, bare = _print_word_texts(text)
     out = []
     for w in SHELL_WORD.finditer(words, a, b):
         plain = re.sub(r"""\$(?=['"])""", "", text[w.start():w.end()])
@@ -4492,6 +4497,18 @@ def print_words(text: str, a: int = 0, b: int | None = None, assigning: bool = F
             if here:
                 out.append(PrintWord("echo", w.start(), here.end()))
     return out
+
+
+@lru_cache(maxsize=256)
+def _print_word_texts(text: str) -> tuple[str, str]:
+    """The two blanked texts `print_words` reads its words and its `<<<` in, read once per text (#553).
+
+    `_logged_prints` asks `print_words` once per pipeline of a line, each
+    time for a part of the same text: blanked anew per part, a line of N
+    statements was read N times whole -- quadratic.
+    """
+    return (ARRAY_LITERAL.sub(lambda m: " " * len(m.group()), unquoted(text, "x")),
+            ARRAY_LITERAL.sub(lambda m: " " * len(m.group()), unquoted(text)))
 
 
 def process_substitutions(text: str) -> list[tuple[str, int, int]]:
@@ -4716,6 +4733,13 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         start = m.end()
     pieces.append((start, len(bare), ""))
     prints: list[re.Match | PrintWord] = list(SHELL_PRINT.finditer(bare))
+    # Read once per line, and each piece takes its own share by position
+    # (#553): read or filtered whole once per piece, a line of N statements
+    # took time quadratic in N. Both lists are in the order of their starts
+    # -- matches of one scan, and the outermost process substitutions.
+    print_starts = [p.start(1) for p in prints]
+    processes = process_substitutions(text) if extended else []
+    process_starts = [start for _, start, _ in processes]
     logged: dict[int, tuple[re.Match | PrintWord, int]] = {}
     top: list[int] = []
     stack: list[tuple[bool, list[int]]] = []  # (a subshell's `(`, the logged prints inside)
@@ -4751,7 +4775,8 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         if logs or (extended and PIPE.search(bare, a, b)):
             # Every print word of the pipeline, each to its statement's end:
             # one after a prefix, by its path or quoted too (`print_words`).
-            found = {p.start(1): p for p in [*print_words(text, a, b), *prints] if a <= p.start(1) < b}
+            own = prints[bisect_left(print_starts, a):bisect_left(print_starts, b)]
+            found = {p.start(1): p for p in [*print_words(text, a, b), *own] if a <= p.start(1) < b}
             for at in sorted(found):
                 m = found[at]
                 if not logs:
@@ -4770,9 +4795,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 end = STATEMENT_END.search(bare, m.end(), b)
                 logged[at] = (m, end.start() if end else b)
                 (stack[-1][1] if stack else top).append(at)
-        for kind, start, stop in process_substitutions(text) if extended else ():
-            if not a <= start < b:
-                continue
+        for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
             if kind == "<":
                 head = bare[a:start - 2] if logs else ""
@@ -4905,9 +4928,10 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
+        leading = True  # no statement before this one on the line, carried: read per segment it was quadratic (#553)
         for i, (_, bare, _) in enumerate(segments):
             opens, closes = segment_role(bare)
-            first = not any(seg[1].strip() for seg in segments[:i])
+            first, leading = leading, leading and not bare.strip()
             stack += [(k, first)] * opens
             for c in range(closes):
                 # Only the last closer of `} }` carries the segment's redirect.

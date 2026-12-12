@@ -6917,3 +6917,76 @@ def test_issue_557_a_shift_bash_reads_in_a_subscript_or_arithmetic_has_no_findin
     # bash opens no heredoc on these lines (`stray_at`): no finding, as before.
     assert guard.delimiter_faults(line) == (False, False)
     assert audit_lines([line]) == []
+
+
+# --- #553 -------------------------------------------------------------------
+# One shell line of many statements: `_logged_prints` read the whole line once
+# more per pipeline of it -- its process substitutions (`process_substitutions`),
+# the two blanked texts `print_words` reads, every print of the line -- and
+# `redirected_groups` the statements before each one. Each is read once per
+# line since #553, and every pipeline takes its share by position.
+
+
+@pytest.mark.parametrize("statement", [
+    '/bin/echo "$VALUE"; ',
+    'echo "$VALUE"; ',
+    '//bin/echo "$VALUE"; ',
+    'echo "$VALUE" && ',
+    'cat <(echo "$VALUE"); ',
+])
+def test_issue_553_many_prints_on_one_line_are_read_in_linear_time(statement):
+    # Quadratic before: 3 s at 500, 12 s at 1000, 46 s at 2000 and minutes at
+    # 4000 for the first three on an idle machine; 2 to 4 s at 4000 since.
+    # Refused as before: every print of the line is one of the value.
+    import time
+    start = time.monotonic()
+    assert audit_lines([statement * 4000 + "true"]) == ["VALUE", "<leading value>"]
+    assert time.monotonic() - start < 30
+
+
+def test_issue_553_many_closing_parentheses_that_close_nothing_are_read_in_linear_time():
+    # Each `)` ends a pipeline of the line, and each pipeline read the line's
+    # process substitutions again: 4 s at 2000, 15 s at 4000 and over a
+    # minute at 8000; 2 to 4 s at 16000 since. No finding, as before.
+    import time
+    start = time.monotonic()
+    assert audit_lines([")" * 16000]) == []
+    assert time.monotonic() - start < 30
+
+
+def test_issue_553_each_pipeline_of_a_line_reads_its_own_prints_and_process_substitutions():
+    # The prints and the process substitutions of a line are read once and
+    # handed to the pipeline they stand in: found where they were before, each
+    # with its own pipeline's destination -- `echo a > f` and a `<(...)` read
+    # by `read` are no log prints, a print in a `>(...)` or in a `<(...)` read
+    # by `cat` is, and so is one after an array literal.
+    line = ('echo a > f; echo "$V"; cat <(echo "$W") && true > >(printf x) | cat; '
+            'read -r y < <(echo "$Z"); x=(echo q) /bin/echo "$U"')
+    assert [(m.group(1), m.start(1), end) for m, end in guard.logged_prints(line)] == [
+        ("echo", 12, 21), ("echo", 29, 38), ("printf", 52, 60), ("echo", 106, 120)]
+    # Per pipeline too where a group, a subshell or a file redirect decides.
+    line = ('cat <(echo "$A"); cat <(echo "$B") > f; { cat <(echo "$C"); } > f; ( cat <(echo "$D") ); '
+            'echo "$E" | cat <(echo "$F") > f')
+    assert [(m.group(1), m.start(1), end) for m, end in guard.logged_prints(line)] == [
+        ("echo", 6, 15), ("echo", 75, 84), ("echo", 89, 121), ("echo", 107, 116)]
+
+
+@pytest.mark.parametrize(("lines", "redirected", "summary", "names"), [
+    # The group's opener starts its line and its closer ends it: taken out of
+    # the log rule, read by the summary rule.
+    (['{ echo "$VALUE"; } >> "$GITHUB_STEP_SUMMARY"'], {0}, {0}, ["VALUE"]),
+    # A statement before the opener, or after the closer: the line stays a
+    # log line as well.
+    (['echo "$VALUE"; { echo a; } >> "$GITHUB_STEP_SUMMARY"'], set(), {0}, ["VALUE", "<leading value>", "VALUE"]),
+    (['{ echo a; } >> "$GITHUB_STEP_SUMMARY"; echo "$VALUE"'], set(), {0}, ["VALUE", "<leading value>", "VALUE"]),
+    (["true; true; { echo a", 'echo b; } >> "$GITHUB_STEP_SUMMARY"'], {1}, {0, 1}, []),
+    # Only empty statements before the opener: it starts its line.
+    (['; { echo "$VALUE"', 'echo b; } >> "$GITHUB_STEP_SUMMARY"'], {0, 1}, {0, 1}, ["VALUE"]),
+])
+def test_issue_553_a_group_opener_after_other_statements_on_its_line_is_read_as_before(lines, redirected, summary,
+                                                                                       names):
+    # `redirected_groups` carries whether a statement stands before the
+    # opener on its line, instead of reading the line's earlier statements
+    # once per statement: the same sets and findings as before #553.
+    assert guard.redirected_groups(guard.logical_lines(lines)) == (redirected, set(), summary, set())
+    assert audit_lines(lines) == names
