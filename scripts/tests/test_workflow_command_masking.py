@@ -5800,7 +5800,6 @@ def test_issue_523_a_heredoc_opener_in_an_array_subscript_a_line_before_left_ope
     ['[[ -n "$x" ]] || cat <<EOF >/dev/null', "x $VALUE", "EOF"],
     ["a=(1 2); cat <<EOF >/dev/null", "x $VALUE", "EOF"],
     ["echo x[ <<EOF >/dev/null", "x $VALUE", "EOF"],
-    ["echo a[1<<true] > /dev/null", "x $VALUE", "true"],
     ['echo "a[" ; cat <<EOF >/dev/null', "x $VALUE", "EOF"],
     ["cat <<EOF >/dev/null # a[1+", "x $VALUE", "EOF"],
     ["tr '[:upper:]' '[:lower:]' <<EOF >/dev/null", "x $VALUE", "EOF"],
@@ -5946,12 +5945,9 @@ def test_issue_523_a_subscript_in_a_case_arm_opened_after_a_heredoc_opener_is_re
 
 @pytest.mark.parametrize("lines", [
     ["case x in x) cat <<EOF >/dev/null", "x $VALUE", "EOF", ";; esac"],
-    ["case x in x) echo a[1<<true] > /dev/null", "x $VALUE", "true", ";; esac"],
-    ["echo -- a[1<<true] > /dev/null", "x $VALUE", "true"],
     ["{fd}>/dev/null cat <<EOF >/dev/null", "x $VALUE", "EOF"],
     ["time -p -- cat <<EOF >/dev/null", "x $VALUE", "EOF"],
     ["( : ) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
-    ['echo "$(:)" a[1<<true] > /dev/null', "x $VALUE", "true"],
 ])
 def test_issue_523_a_heredoc_in_a_case_arm_after_time_or_a_descriptor_reads_as_before(lines):
     assert audit_lines(lines) == []
@@ -6058,18 +6054,28 @@ def test_issue_523_a_subscript_after_a_coprocess_name_is_read(first):
     assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
 
 
-@pytest.mark.parametrize("first", [
-    "coproc : >/dev/null a[1<<'true']=x",
-    "coproc : 2>/dev/null b=1 a[1<<'true']=x",
-    "coproc N >/dev/null a[1<<'true']",
-    "coproc cat : a[1<<'true']=x",
-    "coproc cat <<'true' >/dev/null",
+def test_issue_523_a_heredoc_after_a_coprocess_reads_as_before():
+    assert audit_lines(["coproc cat <<'true' >/dev/null", 'echo "x $VALUE"', "true"]) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo a[1<<true] > /dev/null", "x $VALUE", "true"],
+    ["case x in x) echo a[1<<true] > /dev/null", "x $VALUE", "true", ";; esac"],
+    ["echo -- a[1<<true] > /dev/null", "x $VALUE", "true"],
+    ['echo "$(:)" a[1<<true] > /dev/null', "x $VALUE", "true"],
+    ["coproc : >/dev/null a[1<<'true']=x", 'echo "x $VALUE"', "true"],
+    ["coproc : 2>/dev/null b=1 a[1<<'true']=x", 'echo "x $VALUE"', "true"],
+    ["coproc N >/dev/null a[1<<'true']", 'echo "x $VALUE"', "true"],
+    ["coproc cat : a[1<<'true']=x", 'echo "x $VALUE"', "true"],
 ])
-def test_issue_523_a_heredoc_after_a_coprocess_redirect_or_argument_reads_as_before(first):
-    # A redirect ends what bash reads after `coproc NAME` as a command's
-    # first words, and a third word is an argument: the `<<` opens a
-    # heredoc, whose `echo` is data.
-    assert audit_lines([first, 'echo "x $VALUE"', "true"]) == []
+def test_issue_523_a_heredoc_in_an_argument_subscript_ending_in_a_bracket_is_refused(lines):
+    # A `[` in an argument, after a redirect that ends what bash reads after
+    # `coproc NAME` as a command's first words, or in a third word: the `<<`
+    # opens a heredoc, on the whole word (`true]`, `true]=x`), and bash
+    # never finds a line `true]` here, so the lines after it are data. Read
+    # as #523 pinned it (a heredoc that ends on `true`) until #557; refused
+    # since (`<heredoc delimiter>`, "Refused although harmless").
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
 
 
 @pytest.mark.parametrize("wrap", [
@@ -6193,10 +6199,14 @@ def test_issue_523_many_heredoc_operators_on_a_line_joined_inside_a_word_are_rea
     # joined text from its start again: quadratic, 69 s and 31 s for these
     # lines at 4000 on an idle machine; 2 s and 3.5 s since the scan is
     # carried from one `<<` to the next (`scan_prefix`). Refused as before:
-    # the guard reads more than one `<<` on the line.
+    # the guard reads more than one `<<` on the line; since #557 the first
+    # also as a delimiter that runs on (`b1]=x` in the line as the guard
+    # joins it, "Refused although harmless").
     import time
     start = time.monotonic()
-    assert audit_lines(lines(4000)) == [guard.HEREDOC_OPENER_NAME]
+    found = audit_lines(lines(4000))
+    assert guard.HEREDOC_OPENER_NAME in found
+    assert set(found) <= {guard.HEREDOC_OPENER_NAME, guard.PARTLY_QUOTED_NAME}
     assert time.monotonic() - start < 15
 
 
@@ -6466,12 +6476,12 @@ def test_issue_542_a_delimiter_with_a_quoted_part_of_other_characters_is_refused
     assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
 
 
-# Documented gap (module docstring, "Not covered", #542, #552): a `]` that
-# closes a `[` that stands before the `<<`, the reading #523 pins.
+# A gap ("Not covered", #542, #552) until #557: a `]` that closes a `[`
+# that stands before the `<<`, the reading #523 pinned.
 
 
-def test_issue_542_documented_gap_a_delimiter_that_ends_in_a_bracket_is_accepted():
-    assert audit_lines(["echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"]) == []
+def test_issue_542_a_delimiter_that_ends_in_a_bracket_is_refused():
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(["echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"])
 
 
 # --- #543 review: the `//` readings each call site keeps --------------------
@@ -6681,7 +6691,6 @@ def test_issue_552_the_finding_states_why_and_what_to_write():
     ['cat <<<"x"'],
     ["cat <<<x > /dev/null"],
     ["tr a b <<<x"],
-    ["echo a[1<<true] > /dev/null", "true"],
     ["a[1<<true]=x"],
     ["x=$((1<<2))"],
     [": $(( 1 << 2 ))"],
@@ -6696,7 +6705,7 @@ def test_issue_552_common_heredoc_idioms_are_not_refused(lines):
     ("cat <<E{x}", True),
     ('cat <<E" F" > f', True),
     ("cat <<E] > f", True),
-    ("echo a[1<<true]{x} > f", False),  # the rest after such a `]` read as before
+    ("echo a[1<<true]{x} > f", True),  # `true]{x}`, #557
     ("echo a[1 <<true] > f", True),  # a `[` of another word
     ("cat <<EOF", False),
     ("cat <<'EOF' | tee f", False),
@@ -6705,8 +6714,8 @@ def test_issue_552_common_heredoc_idioms_are_not_refused(lines):
     ('cat <<"E"OF', False),  # #515's `partly_quoted_delimiter`
     ("cat <<$E", False),  # `unreadable_delimiter`'s
     ("cat <<<E{x}", False),
-    ("echo a[1<<true] > f", False),  # #523's reading: see "Not covered"
-    ("echo a[1<<b<<true] > f", False),  # the `[` counted over the `<`s
+    ("echo a[1<<true] > f", True),  # `true]`, #557
+    ("echo a[1<<b<<true] > f", True),  # `true]`, #557
     ("cat <<E{x}$y", False),  # `unreadable_delimiter`'s
     ("cat <<E{x}; cat <<$E", False),  # the line is `unreadable_delimiter`'s
     ("cat <<E\\OF", False),  # #515's: a backslash outside double quotes is removed
@@ -6780,15 +6789,17 @@ def test_issue_552_a_process_substitution_after_a_blank_is_a_word_of_its_own(lin
     assert audit_lines(lines) == []
 
 
-def test_issue_552_documented_gap_a_bracket_counted_by_its_text_is_accepted():
+def test_issue_552_a_bracket_that_is_a_word_of_its_own_before_the_operator_is_refused():
     # bash reads `[` as a word of its own: the heredoc ends on `E]{x}`, and
-    # `echo` prints the value; the guard counts the `[` ("Not covered").
-    assert audit_lines(["echo [<<E]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"]) == []
+    # `echo` prints the value. A gap ("Not covered") until #557.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(["echo [<<E]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"])
 
 
-def test_issue_552_a_bracket_open_over_several_heredoc_operators_reads_as_before():
-    # Two heredocs (`b`, `true]`) to bash: refused as before, and only so.
-    assert audit_lines(["echo a[1<<b<<true] > /dev/null", "b", "true]"]) == [guard.HEREDOC_OPENER_NAME]
+def test_issue_552_a_bracket_open_over_several_heredoc_operators_is_refused_for_both():
+    # Two heredocs (`b`, `true]`) to bash: refused as before, and since #557
+    # for the delimiter `true]` too.
+    found = audit_lines(["echo a[1<<b<<true] > /dev/null", "b", "true]"])
+    assert sorted(found) == sorted([guard.HEREDOC_OPENER_NAME, guard.PARTLY_QUOTED_NAME])
 
 
 @pytest.mark.parametrize("lines", [
@@ -6814,3 +6825,96 @@ def test_issue_552_many_heredoc_operators_that_run_on_are_read_in_linear_time(li
     start = time.monotonic()
     assert guard.delimiter_faults(line(16000)) in ((False, True), (False, False))
     assert time.monotonic() - start < 2
+
+
+# --- #557 -------------------------------------------------------------------
+# A `]` in a heredoc delimiter word that closes a `[` standing before the
+# `<<`: bash ends the heredoc on the whole word (`true]`, `E]{x}`), the guard
+# ended it on the name (`true`, `E`) and read a print between the two as
+# heredoc data. Refused since #557, as every other word that runs on (#552).
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+    ["echo a[1<<true]{x} > /dev/null", "true]{x}", 'echo "$VALUE"', "true"],
+    [": >/dev/null a[1<<'true']=x", "true]=x", 'echo "$VALUE"', "true"],
+    ["coproc : >/dev/null a[1<<'true']=x", "true]=x", 'echo "$VALUE"', "true"],
+    ["case x in x) echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true", ";; esac"],
+    ["echo -- a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+    ["echo [<<E]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"],
+    ['echo "["<<E] > /dev/null', "E]", 'echo "$VALUE"', "E"],
+    ["echo \\[<<E]@ > /dev/null", "E]@", 'echo "$VALUE"', "E"],
+    ["echo ${x:-[}<<E] > /dev/null", "E]", 'echo "$VALUE"', "E"],
+    ["echo [<<'E'] > /dev/null", "E]", 'echo "$VALUE"', "E"],
+    ["echo [<<-E] > /dev/null", "E]", 'echo "$VALUE"', "E"],
+    [": [[<<E]] > /dev/null", "E]]", 'echo "$VALUE"', "E"],
+    ["echo a[1<<true\\", "] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+    ["echo [<<E\\", "]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"],
+    ["echo a[1<\\", "<true] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+])
+def test_issue_557_a_delimiter_with_a_bracket_that_closes_one_before_the_operator_is_refused(lines):
+    # bash opens the heredoc on the whole word and prints the value in each.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("text", [
+    "echo a[1<<true] > f",
+    "echo a[1<<true]{x} > f",
+    ": >f a[1<<'true']=x",
+    "echo [<<E]{x}",
+    'echo "["<<E]',
+    "echo \\[<<E]@",
+    ": [[<<E]]",
+])
+def test_issue_557_delimiter_runs_on_reads_a_bracket_after_the_name(text):
+    assert guard.delimiter_runs_on(text) is True
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["echo a[1<<true] > /dev/null", "true]"], ["echo a[1] <<'EOF' > /dev/null", "EOF"]),
+    (["echo [<<E]{x} > /dev/null", "E]{x}"], ["echo [ <<'EOF' > /dev/null", "EOF"]),
+    ([": >/dev/null a[1<<'true']=x", "true]=x"], [": >/dev/null a[1]=x <<'EOF'", "EOF"]),
+])
+def test_issue_557_a_delimiter_with_a_bracket_is_refused_although_harmless(refused, advised):
+    # Refused although harmless ("Refused although harmless", #557): bash
+    # ends the heredoc on the delimiter line, and nothing prints.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert found[0][1].startswith(guard.RUNS_ON_FINDING)
+    assert audit_lines(advised) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=\\", "1 a[1<<E]=x"],
+    ["a\\", "[1<<E]=x"],
+    ["ti\\", "me a[1<<E]=x"],
+    ["{fd}\\", ">/dev/null a[1<<'E']=x"],
+])
+def test_issue_557_a_subscript_after_a_line_continuation_inside_a_word_is_refused_although_harmless(lines):
+    # bash joins the lines with nothing (`x=1 a[1<<E]=x`, `a[1<<E]=x`, `time
+    # a[1<<E]=x`, `{fd}>/dev/null a[1<<E]=x`) and opens no heredoc there: the
+    # `<<` is a shift in the subscript. The guard's line reading joins them
+    # with a space, where `a[1<<E]` is an argument and `E]=x` a delimiter
+    # that runs on: refused although harmless ("Refused although harmless",
+    # #557), as such a line with any other word after the `<<` was before
+    # (`a[1<<2]`, `a[1<<E+1]`).
+    assert audit_lines(lines) == [guard.PARTLY_QUOTED_NAME]
+
+
+@pytest.mark.parametrize("line", [
+    "a[1<<E]=x",
+    "a=([1<<E]=x)",
+    ": ${a[1<<E]}",
+    ": ${a[1<<E]:-x}",
+    "(( x = 1<<E ))",
+    ": $(( 1<<E ))",
+    ": $[ 1<<E ]",
+    'let "x=1<<2"',
+    "coproc : a[1<<'E']=x",
+    "case x in x) a[1<<E]=x;; esac",
+    "{fd}>/dev/null a[1<<E]=x",
+])
+def test_issue_557_a_shift_bash_reads_in_a_subscript_or_arithmetic_has_no_finding(line):
+    # bash opens no heredoc on these lines (`stray_at`): no finding, as before.
+    assert guard.delimiter_faults(line) == (False, False)
+    assert audit_lines([line]) == []
