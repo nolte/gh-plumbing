@@ -6342,9 +6342,9 @@ def test_issue_532_a_print_s_redirect_target_is_read():
     # backslash-quoted rest, are refused since #542.)
     ["cat <<E{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
 ])
-def test_issue_532_documented_gap_a_delimiter_read_short_and_not_refused_is_accepted(lines):
-    # bash prints the value in each ("Not covered", #532).
-    assert audit_lines(lines) == []
+def test_issue_532_a_delimiter_read_short_is_refused(lines):
+    # bash prints the value in each; a gap ("Not covered") until #552.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
 
 
 def _delimiter_findings(lines: list[str]) -> list[tuple[int, str]]:
@@ -6449,22 +6449,25 @@ def test_issue_542_a_split_or_backslash_quoted_delimiter_is_refused_although_har
     assert audit_lines(advised) == []
 
 
-# Documented gaps (module docstring, "Not covered", #542): bash ends the
-# heredoc on the whole word and prints the value; the guard ends it on the
-# name it reads (`E`, `true`). Refusing them changes a reading #532 and
-# #523 pin (`unreadable_delimiter("cat <<E{x}")`, `echo a[1<<true]`).
+# Gaps of #542 ("Not covered" until #552): bash ends the heredoc on the
+# whole word and prints the value; the guard ended it on the name it reads
+# (`E`). Refused since #552 (`delimiter_runs_on`).
 
 
 @pytest.mark.parametrize("word", [
     "E{x}", "E@", "E:", "E/x", "E%", "E=x", "E+x", "E,x", "E~", "E!", "E[x]", "E*", "E?", "E^",
 ])
-def test_issue_542_documented_gap_a_delimiter_that_runs_on_past_the_name_is_accepted(word):
-    assert audit_lines([f"cat <<{word} > /dev/null", word, 'echo "$VALUE"', "E"]) == []
+def test_issue_542_a_delimiter_that_runs_on_past_the_name_is_refused(word):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", word, 'echo "$VALUE"', "E"])
 
 
 @pytest.mark.parametrize("word, delimiter", [('E" F"', "E F"), ("E'x y'", "Ex y")])
-def test_issue_542_documented_gap_a_delimiter_with_a_quoted_part_of_other_characters_is_accepted(word, delimiter):
-    assert audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"]) == []
+def test_issue_542_a_delimiter_with_a_quoted_part_of_other_characters_is_refused(word, delimiter):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+# Documented gap (module docstring, "Not covered", #542, #552): a `]` that
+# closes a `[` the `<<`'s word opened, the reading #523 pins.
 
 
 def test_issue_542_documented_gap_a_delimiter_that_ends_in_a_bracket_is_accepted():
@@ -6574,5 +6577,149 @@ def test_issue_542_a_split_delimiter_quoted_in_part_is_refused_although_harmless
     assert audit_lines(["cat <<'EF' > /dev/null", "EF"]) == []
 
 
-def test_issue_542_documented_gap_a_split_delimiter_that_runs_on_past_the_name_is_accepted():
-    assert audit_lines(["cat <<E\\", "{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"]) == []
+@pytest.mark.parametrize("rest, delimiter", [
+    ("{x}", "E{x}"), ("@", "E@"), (":", "E:"), ("/x", "E/x"), ("[x]", "E[x]"), ("' F'", "E F"),
+])
+def test_issue_542_a_split_delimiter_that_runs_on_past_the_name_is_refused(rest, delimiter):
+    # A gap ("Not covered") until #552: bash joins the lines with nothing.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(
+        ["cat <<E\\", f"{rest} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+# --- #552 -------------------------------------------------------------------
+# A heredoc delimiter that runs on past the name the guard reads: bash ends
+# the heredoc on the whole word (`E{x}`), the guard on the name (`E`), so the
+# print between the two runs in bash and was read as heredoc data.
+
+
+@pytest.mark.parametrize("opener, delimiter", [
+    ("cat <<E{x} > /dev/null", "E{x}"),
+    ("cat <<-E@ > /dev/null", "E@"),
+    ("cat << E: > /dev/null", "E:"),
+    ("cat <<E/x | cat > /dev/null", "E/x"),
+    ("cat <<E[x] > /dev/null", "E[x]"),
+    ("cat <<E* > /dev/null", "E*"),
+    ("cat <<E? > /dev/null", "E?"),
+    ("cat <<E^ > /dev/null", "E^"),
+    ("cat <<E] > /dev/null", "E]"),
+    ("cat <<E} > /dev/null", "E}"),
+    ("cat <<E#x > /dev/null", "E#x"),
+    ("cat <<'E'{x} > /dev/null", "E{x}"),
+    ("cat <<\\E@ > /dev/null", "E@"),
+    ('cat <<E" F" > /dev/null', "E F"),
+    ("cat <<E'x y' > /dev/null", "Ex y"),
+    ('cat <<E"{x}" > /dev/null', "E{x}"),
+    ("x=$(cat <<E{x}", "E{x}"),
+    ("cat <<E{x}; true > /dev/null", "E{x}"),
+])
+def test_issue_552_a_delimiter_that_runs_on_past_the_name_is_refused(opener, delimiter):
+    # bash prints the value in each.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([opener, delimiter, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E\\", "{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
+    ["cat <<E\\", "' F' > /dev/null", "E F", 'echo "$VALUE"', "E"],
+    ["cat <\\", "<E@ > /dev/null", "E@", 'echo "$VALUE"', "E"],
+])
+def test_issue_552_a_split_delimiter_that_runs_on_past_the_name_is_refused(lines):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["cat <<E{x} > /dev/null", "E{x}"], ["cat <<'EX' > /dev/null", "EX"]),
+    (['cat <<E" F" > /dev/null', "E F"], ["cat <<'EF' > /dev/null", "EF"]),
+    (["cat <<E\\", "{x} > /dev/null", "E{x}"], ["cat <<'EX' > /dev/null", "EX"]),
+])
+def test_issue_552_a_delimiter_that_runs_on_is_refused_although_harmless(refused, advised):
+    # Refused although harmless ("Refused although harmless", #552): bash
+    # ends the heredoc on the delimiter line, and nothing prints.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+def test_issue_552_the_finding_states_why_and_what_to_write():
+    [(line, message)] = _delimiter_findings(["cat <<E{x}", "hello", "E{x}"])
+    assert line == 1
+    assert message == (
+        "`<heredoc delimiter>`: this heredoc's delimiter runs on past the name the guard reads (a letter or '_', "
+        "then letters, digits, '_', '.' or '-') with another character, or has a quoted part that holds one "
+        "(<<E{x}, <<E\" F\"), so bash ends the heredoc on the whole word while the guard would end it on the "
+        "name and read the lines between the two as the heredoc's, not as the statements bash runs. Use a "
+        "plain delimiter of letters, digits, '_', '.' and '-' (<<'EOF').")
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF", "hi", "EOF"],
+    ["cat <<'EOF'", "hi", "EOF"],
+    ['cat <<"EOF"', "hi", "EOF"],
+    ["cat <<\\EOF", "hi", "EOF"],
+    ["cat <<-EOF", "\thi", "\tEOF"],
+    ["cat <<EOF | tee f", "hi", "EOF"],
+    ["cat <<EOF > file", "hi", "EOF"],
+    ["cat <<EOF >file", "hi", "EOF"],
+    ["cat <<EOF>file", "hi", "EOF"],
+    ["cat <<EOF 2>&1", "hi", "EOF"],
+    ["x=$(cat <<EOF)", "hi", "EOF"],
+    ["x=$(cat <<EOF", "hi", "EOF", ")"],
+    ["cat <<EOF;", "hi", "EOF"],
+    ["cat <<EOF&&true", "hi", "EOF"],
+    ["cat <<EOF || true", "hi", "EOF"],
+    ["cat <<EOF&", "hi", "EOF"],
+    ["{ cat <<EOF; } > /dev/null", "hi", "EOF"],
+    ["(cat <<EOF)", "hi", "EOF"],
+    ["cat <<EOF \\", "  > /dev/null", "hi", "EOF"],
+    ["cat <<EOF\t> /dev/null", "hi", "EOF"],
+    ["cat <<EOF # note", "hi", "EOF"],
+    ["cat <<E-1.x_y", "hi", "E-1.x_y"],
+    ["cat <<'E-1.x'", "hi", "E-1.x"],
+    ['cat <<<"x"'],
+    ["cat <<<x > /dev/null"],
+    ["tr a b <<<x"],
+    ["echo a[1<<true] > /dev/null", "true"],
+    ["a[1<<true]=x"],
+    ["x=$((1<<2))"],
+    [": $(( 1 << 2 ))"],
+    ['echo "use <<E{x} here"'],
+    [": ok # <<E{x}"],
+])
+def test_issue_552_common_heredoc_idioms_are_not_refused(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("text, runs_on", [
+    ("cat <<E{x}", True),
+    ('cat <<E" F" > f', True),
+    ("cat <<E] > f", True),
+    ("echo a[1<<true]{x} > f", False),  # the rest after such a `]` read as before
+    ("echo a[1 <<true] > f", True),  # a `[` of another word
+    ("cat <<EOF", False),
+    ("cat <<'EOF' | tee f", False),
+    ("x=$(cat <<EOF)", False),
+    ("cat <<EOF;", False),
+    ('cat <<"E"OF', False),  # #515's `partly_quoted_delimiter`
+    ("cat <<$E", False),  # `unreadable_delimiter`'s
+    ("cat <<<E{x}", False),
+    ("echo a[1<<true] > f", False),  # #523's reading: see "Not covered"
+    ("a[1<<E{x}]=x", False),  # a subscript: text to bash
+    ('echo "<<E{x}"', False),
+])
+def test_issue_552_delimiter_runs_on_reads_the_word_bash_takes(text, runs_on):
+    assert guard.delimiter_runs_on(text) is runs_on
+
+
+def test_issue_552_a_delimiter_quoted_in_part_that_runs_on_is_reported_once():
+    # `partly_quoted_delimiter` (#515) names it already: one finding, its own.
+    found = _delimiter_findings(['cat <<"E"F{x} > /dev/null', "EF{x}"])
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert "quoted in part" in found[0][1]
+
+
+@pytest.mark.parametrize("opener", ["cat <<E{x}$y", "cat <<E@`true`", "cat <<E:\\ F"])
+def test_issue_552_a_delimiter_that_also_holds_a_dollar_keeps_its_finding_of_before(opener):
+    # Refused before #552 for the `$`, the backtick or the backslash-quoted
+    # blank (#532, #542): the same finding, once.
+    [(line, message)] = _delimiter_findings([opener, "hello"])
+    assert line == 1
+    assert message.startswith("`<heredoc delimiter>`: this heredoc's delimiter holds a '$', a backtick")
