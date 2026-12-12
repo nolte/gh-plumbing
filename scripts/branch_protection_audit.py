@@ -31,9 +31,10 @@ so with its token the classic half stays unknown. Repositories it cannot read
 are reported as `unreadable` rather than skipped, since an unreadable repository
 is indistinguishable from an unprotected one otherwise -- but reported, with a
 warning, not failed (#490): the run fails on `drift`, `unprotected` and
-`unparsable` (a `.github/settings.yml` that is not valid YAML, #537, or not a
-settings mapping, #538), and when no repository's `.github/settings.yml` was
-read, because the token was refused it or it doesn't parse (#539).
+`unparsable` (a `.github/settings.yml` that is not valid YAML, #537, not a
+settings mapping, #538, or empty or not delivered, #549), and when no
+repository's `.github/settings.yml` was read, because the token was refused it,
+the repository answers not found, or the file doesn't parse (#539, #549).
 """
 
 from __future__ import annotations
@@ -135,6 +136,26 @@ class Unparsable(Exception):
     """
 
 
+class Undelivered(Unparsable):
+    """A file the contents API names but sends no content for (#549).
+
+    For a file over 1 MB it answers `content: ""` and `encoding: "none"`.
+    Decoded, that is an empty file, which declares nothing. An answer that
+    is JSON `null` is no content either.
+    """
+
+
+class Empty(Unparsable):
+    """A file that was read and holds no document: empty, comments only, or `null` (#549)."""
+
+
+# What api() returns for a body that is JSON `null`. Not None, which is a 404:
+# "the API sent nothing" and "there is nothing" are different answers (#549).
+# No endpoint the audit reads answers null, so every caller treats it as a
+# malformed answer; it is no mapping, no list and has no `content`.
+NULL = object()
+
+
 def is_rate_limited(exc: urllib.error.HTTPError) -> bool:
     """Whether a 403 is a rate limit rather than a permission gap.
 
@@ -162,7 +183,8 @@ def api(path: str, token: str):
     the most dangerous possible false negative for this script. A rate limit
     ends the run instead: every 429, and a 403 that is_rate_limited() says is
     one. So does a request that times out or loses its connection, and an
-    answer that isn't JSON (#539); there is no retry.
+    answer that isn't JSON (#539) or is nested too deeply to decode (#549);
+    there is no retry. A body that is JSON `null` returns NULL, not None.
     """
     req = urllib.request.Request(
         f"{API}/{path}",
@@ -224,7 +246,7 @@ def api(path: str, token: str):
             "what it read as the portfolio."
         ) from None
     try:
-        return json.loads(body)
+        data = json.loads(body)
     # JSONDecodeError and UnicodeDecodeError are ValueErrors; JSONDecodeError
     # holds the body.
     except ValueError:
@@ -232,6 +254,11 @@ def api(path: str, token: str):
             "::error::an API response is not JSON. An audit that cannot parse "
             "the answer must fail loudly, not guess what it said."
         ) from None
+    # Not a ValueError: the decoder gives up on nesting deeper than the
+    # interpreter's stack allows (#549).
+    except RecursionError:
+        raise SystemExit(NESTED_TOO_DEEPLY) from None
+    return NULL if data is None else data
 
 
 PER_PAGE = 100
@@ -244,6 +271,41 @@ PAGE_CAP = (
     "cannot read a list to its end must fail loudly, not treat what it read "
     "as the whole list."
 )
+# An answer nested deeper than the JSON decoder can follow (#549). Fixed: the
+# decoder's message names how far it got.
+NESTED_TOO_DEEPLY = (
+    "::error::an API response is nested too deeply to decode. An audit that "
+    "cannot parse the answer must fail loudly, not guess what it said."
+)
+# A rule that isn't a mapping, or a `required_status_checks` rule whose
+# parameters don't hold a list of mappings with a string `context` (#549).
+# Fixed: the rule is the API's and carries context names.
+RULES_UNREADABLE = (
+    "::error::a ruleset read returned a rule the audit cannot read. An audit "
+    "that cannot parse the answer must fail loudly, not count it as no rules."
+)
+# A classic-protection answer of another shape than is_protection_mapping()
+# describes (#549). Fixed for the same reason.
+PROTECTION_UNREADABLE = (
+    "::error::a classic branch protection read returned something the audit "
+    "cannot read. An audit that cannot parse the answer must fail loudly, not "
+    "guess what is enforced."
+)
+# The answer to the question "does this repository exist for the token?"
+# that is neither a 404, a 403 nor a mapping with a string `full_name` (#549).
+REPOSITORY_UNREADABLE = (
+    "::error::a repository read returned something other than a repository. "
+    "An audit that cannot parse the answer must fail loudly, not guess "
+    "whether the repository can be read."
+)
+# No commons file (404), one that holds no document, or one the contents API
+# sent no content for (#549). Tolerated before: every repository that only
+# extends the commons was then audited against nothing and reported `ok`.
+COMMONS_MISSING = (
+    "::error::the commons settings file is missing, empty or was not "
+    "delivered. An audit that cannot read what repositories extend must fail "
+    "loudly, not audit them against nothing."
+)
 # A listing page that isn't a list of repositories (#538). Fixed too: the
 # body is the API's, and the elements carry repository names.
 LISTING_UNREADABLE = (
@@ -252,8 +314,8 @@ LISTING_UNREADABLE = (
     "portfolio as all of it."
 )
 # A 404 on the owner's listing (#539): read as "no repositories", it reported
-# an empty portfolio as healthy. api() returns None for a 404 and for a JSON
-# null alike, so the message names both.
+# an empty portfolio as healthy. api() returns None for a 404 and NULL for a
+# JSON null; main() ends both the same way, so the message names both.
 LISTING_MISSING = (
     "::error::the owner's repository listing answered nothing: not found "
     "(404), or null. An audit that cannot list the portfolio must fail "
@@ -286,14 +348,14 @@ def api_list(path: str, token: str) -> list:
     that isn't a list ends the run: read as "no rules", it would report
     enforcement as missing on evidence the audit never had. A list still
     going after `MAX_PAGES` full pages ends the run too: read as the whole
-    list, the part read would be reported as all the rules.
+    list, the part read would be reported as all the rules. Whether it is
+    still going is read, not assumed: after `MAX_PAGES` full pages one page
+    more is asked for, and only an item on it ends the run (#549).
     """
     items: list = []
     separator = "&" if "?" in path else "?"
     page = 1
     while True:
-        if page > MAX_PAGES:
-            raise SystemExit(PAGE_CAP)
         try:
             batch = api(f"{path}{separator}per_page={PER_PAGE}&page={page}", token)
         except Forbidden as exc:
@@ -310,6 +372,8 @@ def api_list(path: str, token: str) -> list:
             )
         if not batch:
             return items
+        if page > MAX_PAGES:
+            raise SystemExit(PAGE_CAP)
         items += batch
         if len(batch) < PER_PAGE:
             return items
@@ -319,32 +383,120 @@ def api_list(path: str, token: str) -> list:
 def read_yaml_file(repo: str, path: str, token: str):
     """Fetch and parse a YAML file from a repository's default branch.
 
-    Raises Unparsable when the payload doesn't decode to UTF-8 text, or
-    safe_load() fails on that text.
+    Returns None when there is no such file (404), and only then. Raises
+    Unparsable when the payload doesn't decode to UTF-8 text, or safe_load()
+    fails on that text; Undelivered when the API sent no content for a file
+    that has some; Empty when the file holds no document.
     """
     payload = api(f"repos/{repo}/contents/{path}", token)
     if payload is None:
         return None
     import yaml  # imported late so --help works without the dependency
 
+    # `content: ""` is an empty file only where the API says the file is
+    # empty. For a file over 1 MB it sends the same with `encoding: "none"`
+    # and the real size (#549).
+    if payload is NULL:
+        raise Undelivered()
+    if isinstance(payload, dict) and payload.get("content") == "":
+        size = payload.get("size")
+        if payload.get("encoding") == "none" or (
+                isinstance(size, int) and not isinstance(size, bool) and size > 0):
+            raise Undelivered()
+    failed = empty = False
     try:
         text = base64.b64decode(payload["content"]).decode()
     # KeyError: no `content`; TypeError: `content` null, or the payload a
-    # list (a directory); ValueError: binascii.Error (invalid base64), a
-    # non-ASCII `content`, and UnicodeDecodeError -- whose message quotes
-    # bytes of the file (#538).
+    # list (a directory) or NULL; ValueError: binascii.Error (invalid
+    # base64), a non-ASCII `content`, and UnicodeDecodeError -- whose message
+    # quotes bytes of the file (#538).
     except (KeyError, TypeError, ValueError):
-        text = None
-    if text is not None:
+        failed = True
+    if not failed:
         try:
-            return yaml.safe_load(text)
+            document = yaml.safe_load(text)
         # Not yaml.YAMLError alone: the constructors raise ValueError (`!!int`, a
         # bad date), KeyError (`!!bool`) and RecursionError (deep nesting), and
         # their messages quote the file just the same.
         except Exception:
-            pass
+            failed = True
+        else:
+            if document is not None:
+                return document
+            empty = True
     # Raised outside the handlers, so not even __context__ holds the error.
+    if empty:
+        raise Empty()
     raise Unparsable() from None
+
+
+def status_check_contexts(checks) -> list:
+    """The contexts a `required_status_checks` mapping names, declared or live.
+
+    The branch-protection API takes and answers them in two fields: `contexts`,
+    a list of names, and `checks`, a list of mappings with a `context` (and an
+    `app_id`). Read from `contexts` alone, a declaration written with `checks`
+    declared nothing and the repository ended `ok` (#549). In order, each once.
+    """
+    names = list(checks.get("contexts") or [])
+    names += [check["context"] for check in checks.get("checks") or [] if check["context"]]
+    return list(dict.fromkeys(names))
+
+
+def is_status_checks_mapping(checks) -> bool:
+    """Whether status_check_contexts() can read `checks`.
+
+    A mapping whose `contexts`, if any, is a list of strings and whose
+    `checks`, if any, is a list of mappings with a string `context`.
+    """
+    if not isinstance(checks, dict):
+        return False
+    contexts = checks.get("contexts") or []
+    if not isinstance(contexts, list) or not all(isinstance(c, str) for c in contexts):
+        return False
+    entries = checks.get("checks") or []
+    return isinstance(entries, list) and all(
+        isinstance(e, dict) and isinstance(e.get("context"), str) for e in entries)
+
+
+def is_protection_mapping(protection) -> bool:
+    """Whether a classic-protection answer has the shape audit_repo() reads (#549).
+
+    A mapping; its `required_status_checks` null, absent or what
+    is_status_checks_mapping() accepts; its `enforce_admins` null, absent or
+    a mapping. Anything else made audit_repo() raise, or read a string as a
+    list of one-letter contexts.
+    """
+    if not isinstance(protection, dict):
+        return False
+    checks = protection.get("required_status_checks")
+    if checks is not None and not is_status_checks_mapping(checks):
+        return False
+    admins = protection.get("enforce_admins")
+    return admins is None or isinstance(admins, dict)
+
+
+def ruleset_contexts(rules) -> list:
+    """The contexts the `required_status_checks` rules in `rules` enforce, sorted.
+
+    Ends the run on a rule that isn't a mapping, and on a
+    `required_status_checks` rule whose parameters aren't a mapping holding a
+    list of mappings, each with a string `context` (#549). Rules of another
+    type are not read beyond their type.
+    """
+    found = set()
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise SystemExit(RULES_UNREADABLE)
+        if rule.get("type") != "required_status_checks":
+            continue
+        parameters = rule.get("parameters")
+        checks = parameters.get("required_status_checks") if isinstance(parameters, dict) else None
+        if not isinstance(checks, list) or not all(
+                isinstance(c, dict) and isinstance(c.get("context"), str) for c in checks):
+            raise SystemExit(RULES_UNREADABLE)
+        found.update(c["context"] for c in checks if c["context"])
+    return sorted(found)
 
 
 def declared_contexts(settings, commons, branch: str):
@@ -365,7 +517,7 @@ def declared_contexts(settings, commons, branch: str):
             checks = (entry.get("protection") or {}).get("required_status_checks")
             if checks is None:
                 continue
-            return list(checks.get("contexts") or [])
+            return status_check_contexts(checks)
         return None
 
     own = contexts_from(settings)
@@ -403,7 +555,8 @@ def is_settings_mapping(doc, branch: str) -> bool:
 
     A mapping; its `branches` a list of mappings; in the entry named `branch`
     a mapping `protection`, whose `required_status_checks` is a mapping with
-    a list of strings as `contexts`. Each may be absent, and null or empty
+    a list of strings as `contexts` and a list of mappings with a string
+    `context` as `checks` (#549). Each may be absent, and null or empty
     where the reads allow it. Anything else made declared_contexts(),
     entry_findings() or audit_repo() raise, or read a string as a list of
     one-letter contexts (#538).
@@ -422,10 +575,7 @@ def is_settings_mapping(doc, branch: str) -> bool:
         checks = protection.get("required_status_checks")
         if checks is None:
             continue
-        if not isinstance(checks, dict):
-            return False
-        contexts = checks.get("contexts") or []
-        if not isinstance(contexts, list) or not all(isinstance(c, str) for c in contexts):
+        if not is_status_checks_mapping(checks):
             return False
     return True
 
@@ -470,6 +620,21 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
         result["settings_refused"] = True
         result["notes"].append(note("the token may not read this repository's contents"))
         return result
+    except Undelivered:
+        result["status"] = "unparsable"
+        result["notes"].append(note(
+            "the contents API sent no content for this repository's "
+            ".github/settings.yml, as it does for a file over 1 MB, so what "
+            "it declares is unknown"
+        ))
+        return result
+    except Empty:
+        result["status"] = "unparsable"
+        result["notes"].append(note(
+            "this repository's .github/settings.yml is empty: it holds no "
+            "settings mapping, so it declares nothing the audit can compare"
+        ))
+        return result
     except Unparsable:
         result["status"] = "unparsable"
         result["notes"].append(note(
@@ -478,6 +643,25 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
         ))
         return result
     if settings is None:
+        # A 404 on the file says "no such file" for a repository the token
+        # reads, and "no such repository" for a private one outside its
+        # reach: GitHub hides those behind a 404, not a 403. The repository
+        # itself answers which (#549).
+        try:
+            repository = api(f"repos/{repo}", token)
+        except Forbidden:
+            repository = None
+        if repository is None:
+            result["status"] = "unreadable"
+            result["settings_refused"] = True
+            result["notes"].append(note(
+                "the repository answers not found (404) or refuses the read: "
+                "it does not exist, or it is private and outside what the "
+                "token reads, so whether it has a .github/settings.yml is unknown"
+            ))
+            return result
+        if not isinstance(repository, dict) or not isinstance(repository.get("full_name"), str):
+            raise SystemExit(REPOSITORY_UNREADABLE)
         result["status"] = "no-settings"
         result["notes"].append(note("no .github/settings.yml"))
         return result
@@ -509,13 +693,7 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
             "the token may not read rulesets here; enforcement may be "
             "under-reported"
         ))
-    ruleset_ctx = sorted({
-        c["context"]
-        for rule in rules
-        if rule.get("type") == "required_status_checks"
-        for c in (rule.get("parameters") or {}).get("required_status_checks") or []
-        if c.get("context")
-    })
+    ruleset_ctx = ruleset_contexts(rules)
     result["ruleset"] = ruleset_ctx
 
     try:
@@ -582,8 +760,10 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
                 ))
         return result
 
+    if not is_protection_mapping(protection):
+        raise SystemExit(PROTECTION_UNREADABLE)
     checks = protection.get("required_status_checks") or {}
-    classic = list(checks.get("contexts") or [])
+    classic = status_check_contexts(checks)
     result["strict"] = checks.get("strict")
     result["enforce_admins"] = (protection.get("enforce_admins") or {}).get("enabled")
     result["restrictions"] = "present" if protection.get("restrictions") else "null"
@@ -653,16 +833,16 @@ def verdict(results: list[dict], exit_zero: bool = False) -> tuple[int, list[str
         )
     # The floor under the rule above: a run that read no repository's
     # declaration has audited nothing, and must not produce a green run. A
-    # declaration is unread when the token was refused it or it doesn't parse
-    # (#539); `no-settings` counts as read, since the read succeeded and found
-    # that the repository declares nothing. Like a 401, this isn't drift, so
+    # declaration is unread when the token was refused it, the repository
+    # answers not found, or it doesn't parse (#539, #549); `no-settings`
+    # counts as read, since the repository was read and has no such file. Like a 401, this isn't drift, so
     # --exit-zero doesn't silence it. An empty survey (no repository at all)
     # is not caught here and passes as before.
     if results and all(r.get("settings_refused") or r["status"] == "unparsable" for r in results):
         messages.append(
             f"::error::no .github/settings.yml was read in any of the {len(results)} "
-            "surveyed repositories: the token was refused or the file does not "
-            "parse as a settings mapping. An audit that reads nothing must fail "
+            "surveyed repositories: the token was refused, the repository was "
+            "not found, or the file does not parse as a settings mapping. An audit that reads nothing must fail "
             "loudly, not report the portfolio as healthy."
         )
         return 1, messages
@@ -776,7 +956,8 @@ def main() -> int:
         "--exit-zero",
         action="store_true",
         help="report drift without failing; for an initial survey, not for the schedule. "
-             "A run that reads no repository's settings, each refused or unparsable, "
+             "A run that reads no repository's settings, each refused, not found or "
+             "unparsable, "
              "still fails, and so does a read that ends the run",
     )
     args = parser.parse_args()
@@ -791,20 +972,21 @@ def main() -> int:
         repos = []
         page = 1
         while True:
-            # A listing still going at the cap would audit part of the
-            # portfolio as all of it. Not drift, so --exit-zero doesn't
-            # silence it.
-            if page > MAX_PAGES:
-                raise SystemExit(PAGE_CAP)
             try:
                 batch = api(f"users/{args.owner}/repos?per_page={PER_PAGE}&page={page}", token)
             except Forbidden:
                 raise SystemExit(LISTING_FORBIDDEN) from None
             # Neither is drift, so --exit-zero doesn't silence them.
-            if batch is None:
+            if batch is None or batch is NULL:
                 raise SystemExit(LISTING_MISSING)
             if not isinstance(batch, list) or not all(is_listing_entry(r) for r in batch):
                 raise SystemExit(LISTING_UNREADABLE)
+            # A listing still going at the cap would audit part of the
+            # portfolio as all of it. Whether it is still going is read, as
+            # in api_list(): only an entry on the page after the cap ends
+            # the run (#549). Not drift, so --exit-zero doesn't silence it.
+            if batch and page > MAX_PAGES:
+                raise SystemExit(PAGE_CAP)
             repos += [
                 r["full_name"]
                 for r in batch
@@ -819,6 +1001,8 @@ def main() -> int:
 
     try:
         commons = read_yaml_file(COMMONS_REPO, COMMONS_PATH, token)
+    except (Undelivered, Empty):
+        raise SystemExit(COMMONS_MISSING) from None
     except Unparsable:
         # Every repository that extends the commons would be audited against
         # nothing. Not drift, so --exit-zero doesn't silence it.
@@ -837,8 +1021,10 @@ def main() -> int:
     # A commons file that parses into something other than a settings mapping
     # -- at the top level too, which declared_contexts() reads as declaring
     # nothing -- audits every extending repository against nothing as well
-    # (#538). An absent or empty commons file stays tolerated, as before.
-    if commons is not None and not is_settings_mapping(commons, args.branch):
+    # (#538). So does an absent one (#549); an empty one ended above.
+    if commons is None:
+        raise SystemExit(COMMONS_MISSING)
+    if not is_settings_mapping(commons, args.branch):
         raise SystemExit(
             "::error::the commons settings file parses, but not as a settings "
             "mapping. An audit that cannot read what repositories extend must "
