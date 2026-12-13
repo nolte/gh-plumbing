@@ -1369,6 +1369,9 @@ def test_a_source_entry_goes_stale_with_its_check(tmp_path):
     findings, stale = guard.audit(tmp_path, (entry,))
     assert len(findings) == 1 and stale == [entry], "a comment is not a check"
     write(tmp_path, REL, workflow(': check-line\necho "::error::$VALUE"'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry], "the words of a no-op are not a check (#558)"
+    write(tmp_path, REL, workflow('test check-line\necho "::error::$VALUE"'))
     assert guard.audit(tmp_path, (entry,)) == ([], [])
 
 
@@ -7245,3 +7248,371 @@ def test_issue_554_a_carriage_return_is_read_in_every_reading_of_the_body():
 def test_issue_554_a_body_without_a_carriage_return_is_read_as_before():
     assert guard.carriage_return_lines(["cat <<'D'", "a", "D", "true"], []) == []
     assert lines_554(["cat <<'D'", "D", 'echo "$VALUE"']) == [(3, guard.LEADING), (3, "VALUE")]
+
+
+# --- #558: an ALLOWED check named where nothing runs it ----------------------
+
+W_558 = ".github/workflows/reusable-w.yaml"
+CHECK_558 = 'if [ "$VALUE" = "$ANCHOR" ]; then exit 1; fi'
+PRINT_558 = 'echo "v=$VALUE"'
+# The lines before the print, by form: none of them runs a check in bash.
+NO_CHECK_558 = {
+    "unquoted heredoc": ["cat > f <<EOF", CHECK_558, "EOF"],
+    "quoted heredoc": ["cat > f <<'EOF'", CHECK_558, "EOF"],
+    "tab-stripped heredoc": ["cat > f <<-'EOF'", "\t" + CHECK_558, "\tEOF"],
+    "no-op argument, quoted": [": 'ANCHOR'"],
+    "no-op argument, bare": [": ANCHOR"],
+    "no-op argument, the check's own text": [': if [ "$VALUE" = "$ANCHOR" ]'],
+    "true": ["true ANCHOR"],
+    "false": ["false ANCHOR || :"],
+    "no-op after a reserved word": ["if true 'ANCHOR'; then :; fi"],
+    "no-op after !": ["! : ANCHOR"],
+    "no-op in a group": ["{ : ANCHOR; }"],
+    "trailing comment of a no-op": ["true # ANCHOR"],
+    "trailing comment of a command": ['[ "$VALUE" = x ] && exit 1 # ANCHOR'],
+    "python trailing comment": ["python3 - <<'PY'", "pass  # ANCHOR", "PY"],
+    "node trailing comment": ["node - <<'JS'", "void 0 // ANCHOR", "JS"],
+    "node block comment": ["node - <<'JS'", "void 0 /* ANCHOR */", "JS"],
+    # #558 review: `time` before the no-op, as `assignments` reads it, and a
+    # redirect right after its name.
+    "no-op after time": ["time : ANCHOR"],
+    "no-op after time -p": ["time -p : ANCHOR"],
+    "no-op after time -p --": ["time -p -- true ANCHOR"],
+    "no-op with a redirect on its name": ["true>f ANCHOR"],
+}
+# A no-op only in the reading bash takes: its argument's quote goes on over
+# the lines, or the line before ends in an even run of backslashes.
+NO_CHECK_IN_ONE_READING_558 = {
+    "no-op argument quoted over lines": [": '", CHECK_558, "'"],
+    "no-op below an escaped backslash": ["echo ok \\\\", ": ANCHOR"],
+}
+# The lines before the print that do run a check: the entry holds.
+CHECK_LINES_558 = {
+    "one line": [CHECK_558],
+    "a block": ['if [ "$VALUE" = "$ANCHOR" ]; then', "  exit 1", "fi"],
+    "a test and an exit": ['[ "$VALUE" != "$ANCHOR" ] || exit 1'],
+    "after a no-op on the line": ["true; " + CHECK_558],
+    "before a no-op on the line": [CHECK_558 + "; : 'ANCHOR'"],
+    "with a trailing comment": [CHECK_558 + " # ANCHOR"],
+    "below a no-op that names it": [": 'ANCHOR'", CHECK_558],
+    "below a heredoc that names it": ["cat > f <<'EOF'", "ANCHOR", "EOF", CHECK_558],
+    "piped from a no-op": [": | " + CHECK_558],
+    "python": ["python3 - <<'PY'", "import os, sys",
+               'sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])  # refuse', "PY"],
+    "python, a # inside a string": ["python3 - <<'PY'", "import os, sys",
+                                    'sys.exit("# x" and os.environ["VALUE"] == os.environ["ANCHOR"])', "PY"],
+    "node": ["node - <<'JS'", "/* refuse */ if (process.env.VALUE === process.env.ANCHOR) process.exit(1) // x",
+             "JS"],
+    # A quoted word or a substitution before a no-op's name is the command.
+    "a quoted command word before true": ['"$check" true "$ANCHOR" || exit 1'],
+    "a substitution before true": ['$(echo test) true != "$ANCHOR" || exit 1'],
+}
+# Checks bash does run, which the guard no longer reads as one ("Refused
+# although harmless", #558).
+HARMLESS_558 = {
+    "an inner shell's heredoc": ["bash <<'EOF'", CHECK_558, "EOF"],
+    "an inner shell's heredoc, -s": ["bash -s <<'EOF'", CHECK_558, "EOF"],
+    "sh's heredoc": ["sh <<'EOF'", CHECK_558, "EOF"],
+    "a no-op's expansion": [': "${ANCHOR:?}"'],
+    "a no-op's substitution": ['true "$(if [ "$VALUE" = "$ANCHOR" ]; then kill $$; fi)"'],
+    "python, a # in a string from the line before": [
+        "python3 - <<'PY'", "import os, sys", 'x = """',
+        'a # """; sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])', "PY"],
+    "node, // in a regex's class": [
+        "node - <<'JS'", 'if (/[ //]/.test(" ") && process.env.VALUE === process.env.ANCHOR) process.exit(1)', "JS"],
+    # One reading takes the `<<` that is text to bash for a heredoc opener
+    # and holds the check as its data.
+    "a stray << in a quote": ['echo "x <<\'true\'"', CHECK_558, "true"],
+    "a stray << in a comment": ["echo ok # <<'true'", CHECK_558, "true"],
+}
+LENGTH_558 = "[ ${#VALUE} -le 40 ]"
+HEX_558 = 'if [[ ! "$VALUE" =~ ^(#[0-9a-f]{6}|x)$ ]]; then'
+# (the lines before the print, the entry's check text): checks bash runs
+# whose text goes over a no-op's statement or over a `#` the guard reads as
+# a comment's start.
+HARMLESS_TEXT_558 = [
+    ([LENGTH_558 + " || false"], LENGTH_558 + " || false"),
+    ([LENGTH_558 + " || false"], "|| false"),
+    (["true && " + LENGTH_558], "true && " + LENGTH_558),
+    (["if true; then " + LENGTH_558 + " || exit 1; fi"], "if true; then " + LENGTH_558),
+    (["if ! " + LENGTH_558 + "; then false; fi"], "then false; fi"),
+    (["while :; do " + LENGTH_558 + " || exit 1; break; done"], "while :; do " + LENGTH_558),
+    ([LENGTH_558 + " && : || exit 1"], LENGTH_558 + " && : || exit 1"),
+    ([HEX_558 + " exit 1; fi"], HEX_558),
+    ([HEX_558.replace("(#[0-9a-f]{6}|x)", "(x|#[0-9a-f]{6})") + " exit 1; fi"],
+     HEX_558.replace("(#[0-9a-f]{6}|x)", "(x|#[0-9a-f]{6})")),
+    (['x=${VALUE:- #A}; [ "$x" != "$ANCHOR" ] || exit 1'], "ANCHOR"),
+]
+# Lines that name the check where nothing runs it and still count ("Not
+# covered", #558).
+GAPS_558 = [
+    ["echo 'ANCHOR' > /dev/null"],
+    ["x='ANCHOR'"],
+    ["if false; then", "  " + CHECK_558, "fi"],
+    # A no-op spelled another way.
+    ["command true ANCHOR"],
+    ['"true" ANCHOR'],
+    ["true'' ANCHOR"],
+    [':"" ANCHOR'],
+    ['""true ANCHOR'],
+    ["X=1 : ANCHOR"],
+    ["time ! : ANCHOR"],
+    ["time -p -p : ANCHOR"],
+    ["coproc : ANCHOR"],
+    ["> /dev/null : ANCHOR"],
+    ["function f { : ANCHOR; }; f"],
+    [": ${x/(/ANCHOR}"],
+    # A heredoc read as Python's or Node's, or as statements, that nothing runs.
+    ["cat > python-notes.txt <<'EOF'", CHECK_558, "EOF"],
+    [": python3 - <<'PY'", "ANCHOR", "PY"],
+    ["echo python3 - <<'PY' > /dev/null", "ANCHOR", "PY"],
+    ["python3 -c 'pass' <<'PY'", "ANCHOR", "PY"],
+    [": node - <<'JS'", "ANCHOR", "JS"],
+    ["cat <<'A' <<'B' > /dev/null", "x", "A", CHECK_558, "B"],
+    # A comment the guard doesn't read as one.
+    ["node - <<'JS'", "/*", ' * if (process.env.VALUE === "ANCHOR") process.exit(1)', " */", "JS"],
+    ["node - <<'JS'", "var x = 1// ANCHOR", "JS"],
+    ["node - <<'JS'", "var a = [1]; a[0]// ANCHOR", "JS"],
+    ["node - <<'JS'", 'var s = "a"// ANCHOR', "JS"],
+    ["node - <<'JS'", "var x = a => a// ANCHOR", "JS"],
+    ["node - <<'JS'", "/'/.test('x') // ANCHOR", "JS"],
+    ["python3 - <<'PY'", "x = '''a", "b''' # ANCHOR", "PY"],
+    ["python3 - <<'PY'", "x = f\"{'\"'}\"  # ANCHOR", "PY"],
+    ["echo $'\\'' > /dev/null # ANCHOR'"],
+]
+
+
+def _after_558(before: list[str], check: str = "ANCHOR") -> tuple[list[str], set]:
+    entry = guard.Allowed(W_558, "VALUE", "r", after=check)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558], 1)
+    used: set = set()
+    found = guard.audit_body(body, None, entries=(entry,), used=used)
+    return [f["message"].split("`")[1] for f in found], used
+
+
+def _source_558(origin_lines: list[str], check: str = "ANCHOR") -> tuple[list[str], set]:
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", check))
+    origin = guard.Body(W_558, "Origin", {}, [*origin_lines, "true"], 1)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [PRINT_558], 1)
+    used: set = set()
+    found = guard.audit_body(body, [origin, body], entries=(entry,), used=used)
+    return [f["message"].split("`")[1] for f in found], used
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_558))
+def test_issue_558_a_check_named_where_nothing_runs_it_satisfies_no_after(form):
+    # bash runs no check and prints the value: the entry doesn't hold, and
+    # it is reported as unused.
+    names_found, used = _after_558(NO_CHECK_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_558))
+def test_issue_558_a_check_named_where_nothing_runs_it_satisfies_no_source(form):
+    names_found, used = _source_558(NO_CHECK_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_IN_ONE_READING_558))
+def test_issue_558_a_check_that_one_reading_holds_as_a_no_ops_words_is_no_check(form):
+    # What any reading of the body refuses is refused; a `source` check
+    # must stand in every reading of its step, so that entry is unused.
+    assert "VALUE" in _after_558(NO_CHECK_IN_ONE_READING_558[form])[0]
+    names_found, used = _source_558(NO_CHECK_IN_ONE_READING_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(CHECK_LINES_558))
+def test_issue_558_a_line_that_runs_the_check_still_satisfies_after(form):
+    names_found, used = _after_558(CHECK_LINES_558[form])
+    assert "VALUE" not in names_found
+    assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(CHECK_LINES_558))
+def test_issue_558_a_line_that_runs_the_check_still_satisfies_source(form):
+    names_found, used = _source_558(CHECK_LINES_558[form])
+    assert "VALUE" not in names_found
+    assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_558))
+def test_issue_558_refused_although_harmless(form):
+    assert "VALUE" in _after_558(HARMLESS_558[form])[0]
+    assert "VALUE" in _source_558(HARMLESS_558[form])[0]
+
+
+@pytest.mark.parametrize(("before", "check"), HARMLESS_TEXT_558)
+def test_issue_558_refused_although_harmless_a_check_text_over_a_no_op_or_a_hash(before, check):
+    assert "VALUE" in _after_558(before, check)[0]
+    assert "VALUE" in _source_558(before, check)[0]
+    # The part that tests, bound alone, holds.
+    if LENGTH_558 in check:
+        assert "VALUE" not in _after_558(before, LENGTH_558)[0]
+        assert "VALUE" not in _source_558(before, LENGTH_558)[0]
+
+
+def test_issue_558_refused_although_harmless_a_source_check_below_a_stray_opener():
+    # One reading of the step holds every line below the `<<` as heredoc
+    # data: a `source` check must stand in every reading of its step. The
+    # same lines hold an `after` entry -- that reading holds the print as
+    # data too and refuses nothing.
+    before = ['echo "use <<\'E\'"', CHECK_558]
+    assert "VALUE" in _source_558(before)[0]
+    assert "VALUE" not in _after_558(before)[0]
+
+
+def _units_558(units) -> list[tuple[int, str, str]]:
+    return [(u.index, u.text, u.lang) for u in units]
+
+
+@pytest.mark.parametrize("lines", [
+    [CHECK_558, PRINT_558],
+    ["echo ok \\\\", ": ANCHOR", PRINT_558],
+    [": '", CHECK_558, "'", PRINT_558],
+    ['echo "x <<\'true\'"', CHECK_558, "true", PRINT_558],
+    ["echo ok # <<'true'", CHECK_558, "true", PRINT_558],
+    [": $[ 1<<true ]", CHECK_558, "true", PRINT_558],
+    [": \\<<true", CHECK_558, "true", PRINT_558],
+    [": `echo \"<<true\"`", CHECK_558, "true", PRINT_558],
+    ["a[1<<true]=x", CHECK_558, "true", PRINT_558],
+    ["cat <\\", "<E", CHECK_558, "E", PRINT_558],
+    ["x=\\", "1 a[1<<true]=x \\\\", CHECK_558, "true", 'y="', PRINT_558, '"'],
+])
+def test_issue_558_body_readings_are_the_readings_audit_body_takes(lines, monkeypatch):
+    seen = []
+
+    class Recording(guard.Checker):
+        def __init__(self, *args):
+            super().__init__(*args)
+            seen.append(_units_558(self.units))
+
+    monkeypatch.setattr(guard, "Checker", Recording)
+    guard.audit_body(guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1), None, entries=())
+    assert [_units_558(units) for units in guard.body_readings(lines)] == seen
+
+
+def test_issue_558_a_source_step_is_read_as_a_body_of_its_own():
+    # The printing body is read once more with its `<<` opening nothing
+    # (STRAY_SKIPPED); the sibling's lines are read with no such flag set,
+    # and its stray openers don't land in this body's list.
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", "ANCHOR"))
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"},
+                      ['echo "x <<\'true\'" > /dev/null', PRINT_558, "true"], 1)
+    alone = guard.audit_body(body, None, entries=())
+    for origin_lines, held in (([CHECK_558], True), ([": ANCHOR"], False),
+                               (['echo "x <<\'true\'"', CHECK_558, "true"], False)):
+        origin = guard.Body(W_558, "Origin", {}, origin_lines, 1)
+        found = guard.audit_body(body, [origin, body], entries=(entry,))
+        assert ("VALUE" not in [f["message"].split("`")[1] for f in found]) is held
+        # Nothing but the entry's findings differs from the body read alone.
+        rest = [f for f in found if "`VALUE`" not in f["message"]]
+        assert rest == [f for f in alone if "`VALUE`" not in f["message"]]
+    taken: list[int] = []
+    token = guard.STRAY_TAKEN.set(taken)
+    try:
+        guard.body_readings(['echo "x <<\'true\'"', "true"])
+    finally:
+        guard.STRAY_TAKEN.reset(token)
+    assert taken == []
+
+
+def test_issue_558_a_source_step_is_read_once_for_the_bodies_of_its_file(tmp_path, monkeypatch):
+    steps = "".join(
+        f"      - name: {name}\n        env:\n          VALUE: ${{{{ inputs.value }}}}\n        run: |\n"
+        + "".join(f"          {line}\n" for line in lines)
+        for name, lines in [("Real", [CHECK_558]), ("No-op", [": ANCHOR"]), *((f"P{i}", [PRINT_558]) for i in range(6))])
+    write(tmp_path, REL, "name: W\non:\n  workflow_call:\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n" + steps)
+    calls = []
+    readings = guard.body_readings
+    monkeypatch.setattr(guard, "body_readings", lambda lines: calls.append(lines[0]) or readings(lines))
+    real = guard.Allowed(REL, "VALUE", "r", source=("Real", "ANCHOR"))
+    assert guard.audit(tmp_path, (real,)) == ([], [])
+    assert calls == [CHECK_558], "the sibling is read once, not once per printing body and reading"
+    # A second sibling's answer is its own: no answer is another body's.
+    calls.clear()
+    no_op = guard.Allowed(REL, "VALUE", "r", source=("No-op", "ANCHOR"))
+    findings, stale = guard.audit(tmp_path, (no_op,))
+    assert len(findings) == 6 and stale == [no_op] and calls == [": ANCHOR"]
+    # Two entries, two siblings, one file: each read once, each answered apart.
+    calls.clear()
+    assert guard.audit(tmp_path, (no_op, real)) == ([], [no_op])
+    assert sorted(calls) == [": ANCHOR", CHECK_558]
+    assert guard.SOURCE_MEMO.get() is None, "the memo ends with the file"
+
+
+def test_issue_558_a_source_step_read_outside_audit_is_read_once_and_anew_when_its_lines_change(monkeypatch):
+    calls = []
+    readings = guard.body_readings
+    monkeypatch.setattr(guard, "body_readings", lambda lines: calls.append(list(lines)) or readings(lines))
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", "ANCHOR"))
+    origin = guard.Body(W_558, "Origin", {}, [CHECK_558], 1)
+    bodies = [origin, *(guard.Body(W_558, f"P{i}", {"VALUE": "${{ inputs.value }}"}, [PRINT_558], 1) for i in range(4))]
+    assert [guard.audit_body(b, bodies, entries=(entry,)) for b in bodies] == [[]] * 5
+    assert calls == [[CHECK_558]]
+    # The answer is kept beside the lines it was read from: changed lines are read anew.
+    origin.lines[0] = ": ANCHOR"
+    assert all(guard.audit_body(b, bodies, entries=(entry,)) for b in bodies[1:])
+    assert calls == [[CHECK_558], [": ANCHOR"]]
+    # It is no part of the body.
+    assert origin == guard.Body(W_558, "Origin", {}, [": ANCHOR"], 1) and "checks" not in repr(origin)
+
+
+def test_issue_558_a_source_check_inside_this_bodys_own_heredoc_is_no_check():
+    # The body is its own sibling: its units are read once.
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Step", "ANCHOR"))
+    for before, held in ((["cat > f <<'EOF'", CHECK_558, "EOF"], False), ([CHECK_558], True)):
+        body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558], 1)
+        found = guard.audit_body(body, None, entries=(entry,), used=set())
+        assert ("VALUE" not in [f["message"].split("`")[1] for f in found]) is held
+
+
+def test_issue_558_an_after_entry_holds_only_below_the_first_line_that_names_the_check_too():
+    # As before #558: the block of the first non-comment line naming the
+    # check bounds the entry, a heredoc's `if` line too, so no line gains
+    # the entry by the new reading.
+    before = ["cat > f <<'EOF'", "if ANCHOR", "EOF", "  " + CHECK_558]
+    assert "VALUE" not in _after_558(before)[0]
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558, "fi"], 1)
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    found = guard.audit_body(body, None, entries=(entry,), used=set())
+    assert "VALUE" in [f["message"].split("`")[1] for f in found]
+
+
+@pytest.mark.parametrize("before", GAPS_558)
+def test_issue_558_documented_gap_a_check_named_in_other_text_still_counts(before):
+    # bash runs no check here either; the line counts as before #558 ("Not
+    # covered").
+    assert "VALUE" not in _after_558(before)[0]
+    assert "VALUE" not in _source_558(before)[0]
+
+
+@pytest.mark.parametrize(("lang", "text", "expected"), [
+    ("sh", "true # ANCHOR", " " * 5),
+    ("sh", "exit 1 # ANCHOR", "exit 1 "),
+    ("sh", ": 'ANCHOR'; echo ANCHOR", "          ; echo ANCHOR"),
+    ("sh", "if true ANCHOR; then x ANCHOR; fi", "              ; then x ANCHOR; fi"),
+    ("sh", "echo 'a # ANCHOR'", "echo 'a # ANCHOR'"),
+    ("sh", "time : ANCHOR; x", " " * 13 + "; x"),
+    ("sh", "time -p -- true ANCHOR", " " * 22),
+    ("sh", "time -x true ANCHOR", "time -x true ANCHOR"),
+    ("sh", "true>f ANCHOR", " " * 13),
+    ("sh", "true2>f ANCHOR", "true2>f ANCHOR"),
+    ("sh", '"$check" true ANCHOR', '"$check" true ANCHOR'),
+    ("sh", "$(cmd) : ANCHOR", "$(cmd) : ANCHOR"),
+    ("data", "if ANCHOR", ""),
+    ("sh-heredoc", "if ANCHOR", ""),
+    ("py", "x = '# ANCHOR'  # ANCHOR", "x = '# ANCHOR'          "),
+    ("js", "f(/* ANCHOR */ 1) // ANCHOR", "f(" + " " * 12 + " 1)" + " " * 10),
+])
+def test_issue_558_check_text(lang, text, expected):
+    assert guard.check_text(guard.Logical(0, text, lang)) == expected
+
+
+def test_issue_558_the_repositorys_own_entries_still_hold():
+    # 0 findings, 0 stale: every `after` and `source` check of ALLOWED is a
+    # shell line that runs it.
+    assert guard.audit(REPO_ROOT) == ([], [])

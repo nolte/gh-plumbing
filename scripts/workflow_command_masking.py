@@ -604,6 +604,28 @@ The reading is line by line, by a line's first characters: a line the
 language reads as code although it starts with its comment marker is read
 as a comment (see "Not covered").
 
+The check line of an `after` or a `source` is a line that runs its text
+(#558, `check_text`), so naming the check where nothing runs it constrains
+nothing: a shell line whose text holds the check outside its trailing
+comment (`true # <check>`) and outside every statement whose command word
+is `:`, `true` or `false` -- the commands that take any words and do nothing
+with them (`: '<check>'`; after `if`, `then`, `else`, `elif`, `do`, `while`,
+`until`, `!`, `{`, `}` or `time` too: `if true <check>; then`, `time -p :
+<check>`; with a redirect right after the word: `true>f <check>`) --, or a
+line of a heredoc the guard reads as Python's or Node's that holds it
+outside a comment (`pass  # <check>`, `/* <check> */`). A line of a heredoc
+the guard reads as neither is no check line, quoted (`cat > f <<'EOF'`:
+data) or not (`cat > f <<EOF`: text the shell expands and hands to `cat`).
+Which heredoc is Python's or Node's is the interpreter reading's, by a word
+of the opener's command, and so is which line a heredoc holds: see "Not
+covered" for the lines that count although nothing runs them. An `after`
+entry holds below the block of the first such line, and -- as before --
+below the block of the first non-comment line that names the check at all,
+in each reading of the body; a `source` check must stand on such a line in
+every reading `audit_body` takes of the sibling step (`body_readings`: the
+sibling read as a body of its own, once for all the steps that name it),
+and -- as before -- on one of its raw lines.
+
 Selector: every `run:` step of every `.github/workflows/reusable-*.y*ml` and
 of every composite action under `actions/` (its `action.y*ml` and the `*.sh`
 scripts beside it; files under a directory named exactly `test` are fixtures
@@ -686,6 +708,38 @@ Not covered (each would need a parser this script doesn't have):
     or a backslash-continued string, a Python line inside a triple-quoted
     f-string (`f'''`, then `# {print(v)}`): read as a comment, its print
     not seen;
+  * an ALLOWED entry's check named where nothing runs it, other than in a
+    heredoc's text, a trailing comment or the statement of a `:`, `true` or
+    `false` as the guard reads them (#558) -- the line counts as the check,
+    as before:
+    in the quoted text of any other command (`echo '<check>' > /dev/null`,
+    `x='<check>'`) or in code that never runs (`if false; then <check>;
+    fi`, a function nobody calls);
+    after a no-op spelled another way (`command true <check>`, `"true"
+    <check>`, an empty quote at the word as in `true'' <check>`, `:""
+    <check>` or `""true <check>`, `X=1 : <check>`, `coproc : <check>`,
+    `> /dev/null : <check>` with the redirect first, `time ! : <check>`,
+    `time -p -p : <check>`), in a function's body on the line that calls
+    it (`function f { : <check>; }; f`), or among a no-op's words after a
+    `(` inside an expansion, where the statement reading ends the no-op's
+    statement (`: ${x/(/<check>}`);
+    on a line of a heredoc the guard reads as Python's or Node's though
+    nothing runs it -- the interpreter reading takes the name as any word
+    of the opener's command: `cat > python-notes.txt <<'EOF'`, `: python3 -
+    <<'PY'`, `echo python3 - <<'PY'`, `: node - <<'JS'`, also `python3 -c
+    'pass' <<'PY'`, whose heredoc is the program's input --, and on a line
+    of the second heredoc of one opener line (`cat <<'A' <<'B'`), which
+    the guard reads as a statement;
+    in a comment the guard doesn't read as one: a Node block comment's
+    lines after its first (`/*`, then ` * <check>`, then ` */`), a `//`
+    right after a character that is neither white space nor one of
+    `,;(){}` (`var x = 1// <check>`, `a[0]// <check>`, `var s = "a"//
+    <check>`, `a => a// <check>`), one after a regex that holds a quote (`/'/.test('x') //
+    <check>`), a Python `#` after a string that ends on the line but began
+    on one before (`x = '''a`, then `b''' # <check>`) or after an
+    f-string with its own quote in a field (`f"{'"'}"  # <check>`), and a
+    shell `#` after a `$'...'` with an escaped quote (`echo $'\\'' >
+    /dev/null # <check>'`);
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
@@ -1493,6 +1547,42 @@ finding, #557):
     word other than a name and a `]` after the `<<` (`a[1<<2]=x`,
     `a[1<<E+1]=x`) was before #557 -- keep the word on one line.
 
+Refused although harmless (the reading of an ALLOWED entry's check line errs
+towards a finding, #558):
+
+  * a check that an inner shell runs from a heredoc: `bash <<'EOF'`, then
+    `if [[ ! "$V" =~ ^[0-9]+$ ]]; then exit 1; fi`, then `EOF` ends the
+    step under `set -e` before the print, and `bash -s <<'EOF'` and `sh
+    <<'EOF'` do the same; a heredoc that feeds neither Python nor Node is
+    text to the guard, whichever command reads it, so its lines anchor no
+    `after` and no `source`. Write the check as a line of the step;
+  * a check that the words of a no-op run: `: "${V:?}"` ends the step where
+    V is unset or empty, and so does `true "$(if [[ ! "$V" =~ ^[0-9]+$ ]];
+    then kill $$; fi)"` -- the statement of a `:`, `true` or `false` is
+    dropped whole, up to the next `;`, `&&`, `||`, `|`, `&`, `(` or `)`
+    outside quotes; a check after one of those is read (`true; if ...`);
+  * a check whose text, as the entry spells it, goes over a no-op's
+    statement: `[ ${#V} -le 40 ] || false` (under `set -e`) bound as that
+    whole line or as `|| false`, `true && [ ... ]`, `if true; then [ ...
+    ]`, `then false; fi`, `while :; do [ ... ]`, `[ ... ] && : || exit 1`.
+    Bind the entry to the part that tests (`[ ${#V} -le 40 ]`);
+  * a check on a line with a `#` the guard reads as a comment's start and
+    bash doesn't, the check's text going over it or standing after it: in a
+    regex (`if [[ ! "$V" =~ ^(#[0-9a-f]{6}|x)$ ]]; then`, `^(x|#...)$`)
+    or in an expansion (`x=${V:- #A}; [ ... ] || exit 1`);
+  * a check in a body of which one reading takes a `<<` that is text to
+    bash for a heredoc opener, the check among the lines up to its
+    delimiter: `echo "x <<'true'"`, the check, then `true`, and `echo ok #
+    <<'true'` likewise -- that reading holds the check as heredoc data,
+    and what any reading refuses is refused. A `source` check needs every
+    reading of its step, so there the delimiter needn't follow: `echo "use
+    <<'E'"`, then the check;
+  * a check on a line of a Python heredoc after a `#` inside a string that
+    goes on from a line before (`x = '''`, then `a # '''; sys.exit(...)`:
+    a string is read line by line, so that `#` starts a comment to the
+    guard), or on a Node line after a `//` or `/*` inside a regex's class
+    (`if (/[ //]/.test(s) && ...) process.exit(1)`).
+
 Refused although harmless (the reading of a carriage return errs towards a
 finding, #554):
 
@@ -1527,7 +1617,7 @@ import sys
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import accumulate
@@ -1791,8 +1881,11 @@ class Allowed:
     that text -- the check that constrains the value. `source` names the
     (step, line) of the file that constrains the value at its origin, another
     step that writes the output this one reads. Both must match a non-comment
-    line; either makes the entry stale when its line is gone, so the reason
-    can't outlive the check. `line` limits the entry to the one shell line
+    line that runs the text (#558, `check_text`): not a line of a heredoc
+    the guard reads as neither Python's nor Node's, not a trailing comment,
+    not the words of a `:`, `true` or `false` -- `source` in every reading
+    of its step; either makes the entry stale when its
+    line is gone, so the reason can't outlive the check. `line` limits the entry to the one shell line
     that is exactly that text, leading and trailing blanks aside, and not a
     comment -- where the body holds two such lines, it covers neither (#517):
     a reason read by hand for one line covers no other line of the file, and
@@ -2003,6 +2096,9 @@ class Body:
     env: dict[str, str]
     lines: list[str]
     first_line: int
+    # Which `source` checks the lines hold, by check text, beside the lines
+    # that answer was read from (`source_check`, #558): no part of the body.
+    checks: tuple[list[str], dict[str, bool]] | None = field(default=None, compare=False, repr=False)
 
 
 def finding(path: str, line: int, step: str, message: str) -> dict:
@@ -4421,6 +4517,65 @@ def is_comment_unit(unit: Logical) -> bool:
     return unit.lang != "sh-heredoc" and is_comment(unit.text, unit.lang == "js")
 
 
+# The commands that take any words and do nothing with them (#558).
+NO_OP = (":", "true", "false")
+
+
+def check_text(unit: Logical) -> str:
+    """The part of a unit's text that runs: where an ALLOWED entry's check is looked for (#558).
+
+    A check named where nothing runs it constrains nothing. So nothing of a
+    heredoc's line that `logical_lines` reads as neither Python's nor Node's
+    -- quoted (`data`) or not (`sh-heredoc`), bash hands it to a command as
+    text --; a Python or
+    Node heredoc's line without its comments (`comment_end`, outside the
+    string literals closed on the line); and a shell line without its
+    trailing comment (`code_of`) and without every statement (`statements_of`)
+    whose command word, after the reserved words that may stand before one
+    (KEYWORDS, and `time` with its `-p` and `--` as `assignments` reads it),
+    is a NO_OP: `: '<check>'`, `if true <check>; then`, `time : <check>`,
+    also one with a redirect right after it (`true>f <check>`). The word is
+    read with quoted text filled, not blanked, so a quoted word before a
+    no-op's name is the command (`"$check" true "$V" || exit 1` runs
+    `$check`). The statement is dropped whole, a substitution among its
+    words too. What is left keeps its place in the text, so a check that
+    goes over the end of a statement that runs (`if ...; then`) is still
+    found; one whose text goes over a no-op's statement (`[ ... ] ||
+    false`, `if true; then [ ... ]`) no longer is ("Refused although
+    harmless").
+    """
+    if unit.lang in ("py", "js"):
+        text, out, i = unit.text, [], 0
+        while i < len(text):
+            if (skip := comment_end(text, i, unit.lang)) is not None:
+                out.append(" " * (skip - i))
+                i = skip
+                continue
+            quote = quote_open(text, i)
+            end = _literal_end(text, i + len(quote), quote) if quote else i + 1
+            out.append(text[i:end])
+            i = end
+        return "".join(out)
+    if unit.lang != "sh":
+        return ""
+    code = code_of(unit.text)
+    filled = unquoted(code, "x")
+    out, at = [], 0
+    for statement, _, separator in statements_of(code):
+        words = filled[at:at + len(statement)].split()
+        at += len(statement) + len(separator)
+        while words and words[0] in KEYWORDS:
+            words.pop(0)
+        if words and words[0] == "time":
+            words.pop(0)
+            for option in ("-p", "--"):
+                if words and words[0] == option:
+                    words.pop(0)
+        out.append(" " * len(statement) if words and re.split("[<>]", words[0], maxsplit=1)[0] in NO_OP else statement)
+        out.append(separator)
+    return "".join(out)
+
+
 TO_STDERR = re.compile(r"(?<![0-9])>&\s*2|&>|/dev/std(?:err|out)")
 # A standard stream or another descriptor by its path, or a process
 # substitution: read on the text, quoted or not (`> "/dev/stderr"`).
@@ -6393,6 +6548,8 @@ class Checker:
                 self._heredoc_ids[j] = self._heredoc_ids[j - 1]
         # `bindings` of the body, read once for an entry's `assigned` (#520).
         self._bindings: tuple[bool, list] | None = None
+        # Where an entry's `after` check ends, read once per check text (#558).
+        self._after_ends: dict[str, int | None] = {}
         # A binder names its target at run time, a command word is built at
         # run time, an alias is defined, or a trap runs code built at run
         # time or an `eval` or trap code nested beyond EVAL_DEPTH
@@ -6594,28 +6751,40 @@ class Checker:
                 if not shell and entry.env not in body.env.values():
                     continue
             if entry.after is not None:
-                # `//` read as a comment in every language, as before #543,
-                # failing closed: such a line anchors no check.
-                anchors = [j for j, u in enumerate(self.units)
-                           if entry.after in u.text and not is_comment(u.text, True)]
-                if not anchors or block_end(self.units, anchors[0]) >= k:
+                end = self.after_end(entry.after)
+                if end is None or end >= k:
                     continue
             if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
                                            and not is_comment(u.text) and u.text.strip() == entry.line] != [k]:
                 continue
             if entry.assigned is not None and not self.assigned_only(entry, name, k):
                 continue
-            if entry.source is not None:
-                step, text = entry.source
-                # A raw line of a sibling, its language unread: `//` read as a
-                # comment too, as before #543, so a line that starts with it
-                # constrains nothing.
-                if not any(b.step == step and any(text in line and not is_comment(line, True) for line in b.lines)
-                           for b in self.siblings):
-                    continue
+            if entry.source is not None and not self.source_stands(entry.source):
+                continue
             found.append(entry)
         self.used.update(found)
         return bool(found)
+
+    def after_end(self, text: str) -> int | None:
+        """The unit an `after` check's block ends at: the entry holds below it; None where no line runs the check.
+
+        `//` is read as a comment in every language, as before #543, failing
+        closed: such a line anchors no check. Of the lines left, the first
+        that runs the text is the check (`check_text`, #558) -- and the
+        entry holds only below the block of the first that names it at all
+        as well, as before #558, so that no line gains an entry by it.
+        """
+        if text not in self._after_ends:
+            anchors = [j for j, u in enumerate(self.units) if text in u.text and not is_comment(u.text, True)]
+            check = next((j for j in anchors if text in check_text(self.units[j])), None)
+            self._after_ends[text] = None if check is None else max(block_end(self.units, anchors[0]),
+                                                                    block_end(self.units, check))
+        return self._after_ends[text]
+
+    def source_stands(self, source: tuple[str, str]) -> bool:
+        """A sibling step of that name holds the `source` check on a line that runs it (`source_check`)."""
+        step, text = source
+        return any(b.step == step and source_check(b, text) for b in self.siblings)
 
     def assigned_only(self, entry: Allowed, name: str, k: int) -> bool:
         """Entry's `assigned` is the body's one binding of the value's name, above unit k (#520).
@@ -8490,6 +8659,87 @@ def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allo
             if not (f["message"].startswith(RUNS_ON_FINDING) and (f["path"], f["line"], f["step"]) in refused)]
 
 
+# Whether a body's lines hold a `source` check, by body and check text, while
+# `audit` reads a file's bodies, whose lines nothing changes then (#558). A
+# body is held with its answers, so an id is never another body's while the
+# memo lives.
+SOURCE_MEMO: ContextVar[dict[int, tuple[Body, dict[str, bool]]] | None] = ContextVar("SOURCE_MEMO", default=None)
+
+
+def source_check(body: Body, text: str) -> bool:
+    """The body's lines hold the `source` check `text` on a line that runs it (#558).
+
+    On a raw line, `//` read as a comment too, as before #543, so a line
+    that starts with it constrains nothing -- and, in every reading
+    `audit_body` takes of the body (`body_readings`), on a unit that runs
+    the text (`check_text`). The body is read as one of its own, whatever
+    reading or body asks, so the answer is its lines' alone and is kept
+    with them: in `audit`'s memo for the file, else on the body, beside the
+    lines it was read from -- lines changed since are read anew. A step
+    that k others name as their source is read once, not k times.
+    """
+    memo = SOURCE_MEMO.get()
+    if memo is not None:
+        stands = memo.setdefault(id(body), (body, {}))[1]
+    else:
+        if body.checks is None or body.checks[0] != body.lines:
+            body.checks = (list(body.lines), {})
+        stands = body.checks[1]
+    if text not in stands:
+        stands[text] = any(text in line and not is_comment(line, True) for line in body.lines) and all(
+            any(text in u.text and not is_comment(u.text, True) and text in check_text(u) for u in units)
+            for units in body_readings(body.lines))
+    return stands[text]
+
+
+def body_readings(lines: list[str]) -> list[list[Logical]]:
+    """The units of every reading `audit_body` takes of a body with these lines (#558).
+
+    Read in a context of its own, every flag at its default: what the
+    answer is depends on the lines alone, not on the reading or the body
+    the caller is in -- nor do the stray openers of these lines land in the
+    caller's STRAY_TAKEN.
+    """
+    return Context().run(_body_readings, lines)
+
+
+def _body_readings(lines: list[str]) -> list[list[Logical]]:
+    """`body_readings`: the readings of `_audit_body_readings` and `_audit_readings`, in their order."""
+    out: list[list[Logical]] = []
+
+    def read(*flags: tuple[ContextVar, object]) -> None:
+        tokens = [(flag, flag.set(value)) for flag, value in flags]
+        try:
+            readings: list[tuple[ContextVar[bool], ...]] = [()]
+            if read_apart(lines):
+                readings.append((BASH_JOINS,))
+            if reads_on(lines):
+                readings.append((BASH_JOINS, QUOTE_JOINS))
+            for joins in readings:
+                joined = [flag.set(True) for flag in joins]
+                try:
+                    out.append(logical_lines(lines))
+                finally:
+                    for flag, token in reversed(list(zip(joins, joined))):
+                        flag.reset(token)
+        finally:
+            for flag, token in reversed(tokens):
+                flag.reset(token)
+
+    taken: list[int] = []
+    read((STRAY_TAKEN, taken))
+    if taken:
+        read((STRAY_SKIPPED, True))
+    if extended_strays(lines):
+        read((STRAY_SKIPPED, True), (STRAY_EXTENDED, True))
+    if nested_strays(lines):
+        read((STRAY_SKIPPED, True), (STRAY_EXTENDED, True), (STRAY_NESTED, True))
+    tight = tight_lines(lines) if "<" in "\n".join(lines) else {}
+    if tight and ("<<" in "\n".join(lines) or any("<<" in joined for joined, _ in tight.values())):
+        read((STRAY_SKIPPED, True), (STRAY_EXTENDED, True), (STRAY_NESTED, True), (STRAY_TIGHT, tight))
+    return out
+
+
 def reads_on(lines: list[str]) -> bool:
     """A shell line leaves a quote, `${`, `$(`, backtick or `$'` open over its line end: `quote_joined` reads the body otherwise (#520)."""
     token = BASH_JOINS.set(True)
@@ -8766,8 +9016,13 @@ def audit(root: Path, entries: tuple[Allowed, ...] = ALLOWED) -> tuple[list[dict
             findings.append(finding(rel, 0, "-", f"could not be read or parsed ({type(exc).__name__}); "
                                                  "nothing in it was checked."))
             continue
-        for body in bodies:
-            findings += audit_body(body, bodies, entries, used)
+        # A sibling's `source` checks are read once for the file's bodies (#558).
+        sources = SOURCE_MEMO.set({})
+        try:
+            for body in bodies:
+                findings += audit_body(body, bodies, entries, used)
+        finally:
+            SOURCE_MEMO.reset(sources)
     # Stale: an entry for an audited file that no line needed.
     stale = [e for e in entries if e.path in audited and e not in used]
     return findings, stale
