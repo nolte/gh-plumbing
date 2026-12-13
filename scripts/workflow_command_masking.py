@@ -929,14 +929,22 @@ Not covered (each would need a parser this script doesn't have):
     quadratic in the `<<` count, as `nested_stray` walks the rest of the line
     once per `<<` (tens of seconds at 2000; since #532 `<<$a` as well, read
     so by `unreadable_delimiter`); and, as before #523, so is a `$[`
-    nested thousands of `(` deep. A line of many case arms (`case x in x)
-    a[1<<b]=x;; x) ...`, then `esac`) still grows faster than linearly with
-    its shifts in subscripts (`stray_at`, #560: seconds at 4000 arms, over
-    a minute at 16000), and so, mildly, does a `$((` holding many
-    parenthesised shifts (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`: seconds
-    at 8000, minutes at 64000); neither is read once per `(` or `)` by
-    `process_substitutions` any more, nor is a line of thousands of `)`
-    that close nothing, read in linear time since #553;
+    nested thousands of `(` deep. The shifts of a line whose words run on
+    (`a[1<<b]=x ` thousands of times, also as case arms, nested in one
+    subscript, in a `$((`, a `$[`, a backtick or an array literal) are
+    read in linear time since #560 (`delimiter_faults`: under 8 s at
+    64000, 10 s to over a minute before): `stray_at` counts what the text
+    before a `<<` holds once per text (`_stray_marks`), and the walks read
+    that text in place, not a copy of it per `<<` (`walk_prefix`). A line
+    of many case arms (`case x in x) a[1<<b]=x;; x) ...`, then `esac`)
+    still grows somewhat faster than linearly as a whole, no longer with
+    its shifts: `assignments` copies the rest of the line once per
+    assignment on it, #567 (seconds at 4000 arms, 40 s to a minute at 32000,
+    about two minutes before). A `$((` holding many parenthesised shifts
+    (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`) is read in linear time
+    (seconds at 8000, under a minute at 64000). Neither is read once per
+    `(` or `)` by `process_substitutions` any more, nor is a line of
+    thousands of `)` that close nothing, read in linear time since #553;
   * a comment inside a backtick that ends in a backslash (``x=`x=a #
     c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
     bash ends the comment at the line end and reads the next line as a
@@ -2848,17 +2856,28 @@ def stray_at(text: str, at: int, stack: tuple[str, ...] = (),
     after an odd run of backslashes, which escapes its first `<`: `: \\<<b`
     is the word `<` and a redirect from the file `b`, `\\\\<<b` a heredoc.
     `scanned` is `context_scan(text[:at], stack)` where the caller has it.
+
+    Read in time that grows with the text since the `<<` before it, not
+    with the whole text before it (#560): what the text before the `<<`
+    holds is counted once per text (`_stray_marks`), and the walks go on
+    from the `<<` before (`walk_prefix`).
     """
     contexts, cut = context_scan(text[:at], stack) if scanned is None else scanned
+    opened, closed, bracket, _, _ = _stray_marks(text)
+    # `text.count("((", 0, at) > text.count("))", 0, at)`.
     if cut is not None or bool(contexts and contexts[-1] in STRAY_HEREDOC_CONTEXTS) \
-            or text.count("((", 0, at) > text.count("))", 0, at):
+            or bisect_right(opened, at) > bisect_right(closed, at):
         return True
     if not STRAY_EXTENDED.get():
         return False
-    if (at - len(text[:at].rstrip("\\"))) % 2 == 1:
+    run = at
+    while run > 0 and text[run - 1] == "\\":
+        run -= 1
+    if (at - run) % 2 == 1:
         return True
-    head = text[:at]
-    if ("$[" in head or "((" in head) and arithmetic_depth(walk_prefix(arithmetic_walk, text, at, stack)[0]) > 0:
+    # A `$[` or a `((` in text[:at].
+    if (0 <= bracket <= at - 2 or bool(opened and opened[0] <= at)) \
+            and arithmetic_depth(walk_prefix(arithmetic_walk, text, at, stack)[0]) > 0:
         return True
     if STRAY_NESTED.get() and nested_stray(text, at, stack):
         return True
@@ -2875,6 +2894,26 @@ def stray_at(text: str, at: int, stack: tuple[str, ...] = (),
         return stray_at(joined, where[at], stack, scan_prefix(joined, where[at], stack))
     finally:
         STRAY_TIGHT.reset(token)
+
+
+@lru_cache(maxsize=256)
+def _stray_marks(text: str) -> tuple[tuple[int, ...], tuple[int, ...], int, bool, bool]:
+    """What `stray_at` and `nested_stray` ask of a whole text, read once per text, not once per `<<` (#560).
+
+    Where each `((` and each `))` ends, as `str.count` counts them from the
+    text's start -- from left to right, none overlapping another, so those
+    that end at or before an index are the ones `text.count(pair, 0, index)`
+    counts --, where the first `$[` starts (-1 without one), and whether the
+    text holds a backtick and a `[`. Told from the text alone.
+    """
+    ends: list[tuple[int, ...]] = []
+    for pair in ("((", "))"):
+        found, p = [], text.find(pair)
+        while p >= 0:
+            found.append(p + 2)
+            p = text.find(pair, p + 2)
+        ends.append(tuple(found))
+    return ends[0], ends[1], text.find("$["), "`" in text, "[" in text
 
 
 @lru_cache(maxsize=256)
@@ -2916,8 +2955,8 @@ def nested_stray(text: str, at: int, stack: tuple[str, ...] = ()) -> bool:
       it are statements. A backtick left open over the line end goes on as
       before (`x=\\`cat <<EOF`, the heredoc, then `` ` ``).
     """
-    if not stack and "`" not in text and "[" not in text:
-        return False
+    if not stack and not any(_stray_marks(text)[3:]):
+        return False  # neither a backtick nor a `[` in the text
     opened = walk_prefix(nested_walk, text, at, stack)[0]
     if opened and opened[-1] in NESTED_TEXT_CONTEXTS:
         return True
@@ -3414,12 +3453,13 @@ def walk_prefix(walk: Callable, text: str, at: int, stack: tuple[str, ...] = ())
     A caller asks for the prefix up to each `<<` of a line in turn, and
     once per reading: read from the line's start each time, that is
     quadratic in the `<<` count. Each call resumes from the latest
-    checkpoint that holds for its prefix and keeps the one it takes.
+    checkpoint that holds for its prefix and keeps the one it takes, and
+    reads the prefix in place (`upto`), no copy of it (#560).
     """
     lengths, states = _walk_checkpoints(walk, text, stack)
     k = bisect_right(lengths, at)
     checkpoint = WalkCheckpoint(states[k - 1] if k else None, (at - 2 * WALK_LOOKAHEAD, at - WALK_LOOKAHEAD))
-    out = walk(text[:at], stack, checkpoint=checkpoint)
+    out = walk(text, stack, checkpoint=checkpoint, upto=at)
     if checkpoint.saved is not None and (not k or lengths[k - 1] != at):
         lengths.insert(k, at)
         states.insert(k, checkpoint.saved)
@@ -3462,7 +3502,8 @@ def backtick_closes(text: str, at: int) -> bool:
 
 def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
                     mark: int | None = None,
-                    checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+                    checkpoint: WalkCheckpoint | None = None,
+                    upto: int | None = None) -> tuple[tuple[str, ...], int, int]:
     """The contexts a shell text leaves open, arithmetic among them, read on from `stack` (#523).
 
     Read as `context_walk` reads quotes and substitutions, and besides: a
@@ -3475,9 +3516,12 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
     Returns the contexts open at the end, the arithmetic depth (the count of
     ARITHMETIC_CONTEXTS open) at text[mark] (at the start without a mark),
     and the fewest arithmetic contexts open at any point from the mark on.
-    Without a mark, `checkpoint` resumes the walk (`walk_prefix`).
+    Without a mark, `checkpoint` resumes the walk (`walk_prefix`). `upto`
+    reads `text[:upto]`, without copying it (#560): no step looks at a
+    character from text[upto] on.
     """
     open_ = list(stack)
+    n = len(text) if upto is None else min(upto, len(text))
 
     def depth() -> int:
         return arithmetic_depth(tuple(open_))
@@ -3489,7 +3533,7 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
     if checkpoint is not None and checkpoint.state is not None:
         i, saved, at_mark, low = checkpoint.state
         open_[:] = saved
-    while i < len(text):
+    while i < n:
         if checkpoint is not None and checkpoint.window[0] <= i <= checkpoint.window[1]:
             checkpoint.saved = (i, tuple(open_), at_mark, low)
         if not marked and i >= mark:
@@ -3509,10 +3553,10 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
             if c == "`":
                 open_.pop()
         elif top in ARITHMETIC_CONTEXTS or top in ("a(", "a["):
-            if text.startswith(("$((", "$["), i):
+            if text.startswith(("$((", "$["), i, n):
                 open_.append("((" if text[i + 1] == "(" else "$[")
                 step = 3 if text[i + 1] == "(" else 2
-            elif text.startswith(("$(", "${"), i):
+            elif text.startswith(("$(", "${"), i, n):
                 open_.append(text[i + 1])
                 step = 2
             elif c in "'\"`":
@@ -3524,7 +3568,7 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
                     open_.pop()
                 elif top == "((":
                     open_.pop()
-                    if text.startswith("))", i):
+                    if text.startswith("))", i, n):
                         step = 2
                     elif open_ and open_[-1] == "(":
                         open_.append("(")  # `$((cd a) )`: a subshell in a substitution
@@ -3537,32 +3581,32 @@ def arithmetic_walk(text: str, stack: tuple[str, ...] = (),
                 open_.pop()
             elif c == "`":
                 open_.append("`")
-            elif text.startswith("$((", i):
+            elif text.startswith("$((", i, n):
                 open_.append("((")
                 step = 3
-            elif text.startswith("$[", i):
+            elif text.startswith("$[", i, n):
                 open_.append("$[")
                 step = 2
-            elif text.startswith(("$(", "${"), i):
+            elif text.startswith(("$(", "${"), i, n):
                 open_.append(text[i + 1])
                 step = 2
         elif c == "#" and top != "{" and (i == 0 or text[i - 1] in " \t;&|()"):
             break  # a comment to the line end: what is open stays open
-        elif text.startswith("$'", i):
+        elif text.startswith("$'", i, n):
             open_.append("$'")
             step = 2
-        elif text.startswith("$((", i):
+        elif text.startswith("$((", i, n):
             open_.append("((")
             step = 3
-        elif text.startswith("$[", i):
+        elif text.startswith("$[", i, n):
             open_.append("$[")
             step = 2
-        elif text.startswith(("$(", "<(", ">(", "${"), i):
+        elif text.startswith(("$(", "<(", ">(", "${"), i, n):
             open_.append(text[i + 1])
             step = 2
         elif c in "'\"`":
             open_.append(c)
-        elif text.startswith("((", i) and top in (None, "("):
+        elif text.startswith("((", i, n) and top in (None, "("):
             open_.append("((")
             step = 2
         elif top == "(" and c in "()":
@@ -3610,7 +3654,8 @@ def subscript_depth(stack: tuple[str, ...]) -> int:
 
 def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                 counted: frozenset[str] = SUBSCRIPT_CONTEXTS,
-                checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+                checkpoint: WalkCheckpoint | None = None,
+                upto: int | None = None) -> tuple[tuple[str, ...], int, int]:
     """The contexts a shell text leaves open, read inside backticks and array subscripts too, on from `stack` (#523).
 
     Read as `arithmetic_walk` reads quotes, substitutions and arithmetic,
@@ -3645,8 +3690,11 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
     on. Without a mark, `checkpoint` resumes the walk (`walk_prefix`): one
     taken on a walk with the same `counted`, as each walk `walk_prefix`
     resumes counts the same (`nested_arithmetic_walk` the arithmetic).
+    `upto` reads `text[:upto]`, without copying it (#560): no step looks at
+    a character from text[upto] on.
     """
     open_ = list(stack)
+    n = len(text) if upto is None else min(upto, len(text))
     count = sum(1 for c in open_ if c in counted)
     # Per code context opened: the state of the level it was opened in.
     levels: dict[int, tuple[bool, int | None, bool, int, str]] = {}
@@ -3719,7 +3767,7 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
         i, saved, count, saved_levels, cmd, redirect, pending, last, word, cases, at_mark, low = checkpoint.state
         open_[:] = saved
         levels.update(saved_levels)
-    while i < len(text):
+    while i < n:
         if checkpoint is not None and checkpoint.window[0] <= i <= checkpoint.window[1]:
             checkpoint.saved = (i, tuple(open_), count, dict(levels), cmd, redirect, pending, last, word, cases,
                                 at_mark, low)
@@ -3741,7 +3789,7 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
         elif top is not None and top not in NESTED_CODE_CONTEXTS:
             if top != '"' and c == "'":
                 push("'")
-            elif top != '"' and text.startswith("$'", i):
+            elif top != '"' and text.startswith("$'", i, n):
                 push("$'")
                 step = 2
             elif c == '"' and top == '"':
@@ -3750,10 +3798,10 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                 push('"')
             elif c == "`":
                 push("`")
-            elif text.startswith(("$((", "$["), i):
+            elif text.startswith(("$((", "$["), i, n):
                 push("((" if text[i + 1] == "(" else "$[")
                 step = 3 if text[i + 1] == "(" else 2
-            elif text.startswith(("$(", "${"), i):
+            elif text.startswith(("$(", "${"), i, n):
                 push(text[i + 1])
                 step = 2
             elif top == "{":
@@ -3770,7 +3818,7 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                 elif c == ")" and top in ("a(", "(("):
                     pop(len(open_) - 1)
                     if top == "((":
-                        if text.startswith("))", i):
+                        if text.startswith("))", i, n):
                             step = 2
                         else:
                             push("(")  # `((cd a) )`: two subshells
@@ -3783,12 +3831,12 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
         elif c == "#" and word is None:
             if "`" not in open_:
                 break  # a comment to the line end: what is open stays open
-            close = text.find("`", i)  # in a backtick, a comment ends at its close
+            close = text.find("`", i, n)  # in a backtick, a comment ends at its close
             if close < 0:
                 break
             step = close - i
-        elif text.startswith(("&>", "<(", ">("), i) or c in "<>":
-            if c in "<>" and text[i + 1:i + 2] == "(":
+        elif text.startswith(("&>", "<(", ">("), i, n) or c in "<>":
+            if c in "<>" and text.startswith("(", i + 1, n):
                 start(i)
                 push("(")  # a process substitution: a word
                 step = 2
@@ -3797,13 +3845,13 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                     end(i)  # a word before it, not its descriptor (`a<b`, not `2>` or `{fd}>`)
                 if last.startswith("coproc "):
                     cmd = False  # a redirect ends what `coproc NAME` reads as a command's first words
-                operator = WALK_REDIRECT_OPERATOR.match(text, i + (c == "&"))
+                operator = WALK_REDIRECT_OPERATOR.match(text, i + (c == "&"), n)
                 step = (c == "&") + (len(operator.group()) if operator else 1)
                 word, last = None, ""
                 if operator is not None and operator.group() in ("<&-", ">&-") \
-                        and (i + step == len(text) or text[i + step] in " \t"):
+                        and (i + step == n or text[i + step] in " \t"):
                     pending = False  # a close (`>&-`): no target word follows
-                elif i + step < len(text) and text[i + step] not in " \t":
+                elif i + step < n and text[i + step] not in " \t":
                     word, redirect, pending = i + step, True, False
                 else:
                     pending = True
@@ -3815,7 +3863,7 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
         elif c == "(":
             if word is not None and word >= 0 and ASSIGNMENT_WORD.fullmatch(text[word:i]):
                 push("=(")  # a compound assignment: the word goes on after its `)`
-            elif word is None and text.startswith("((", i):
+            elif word is None and text.startswith("((", i, n):
                 start(i)
                 push("((")
                 step = 2
@@ -3836,15 +3884,15 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                     cmd = True
             else:
                 cmd = True  # a case pattern's `x)`, or a close of what the walk didn't see open
-        elif text.startswith(("$((", "$["), i):
+        elif text.startswith(("$((", "$["), i, n):
             start(i)
             push("((" if text[i + 1] == "(" else "$[")
             step = 3 if text[i + 1] == "(" else 2
-        elif text.startswith(("$(", "${"), i):
+        elif text.startswith(("$(", "${"), i, n):
             start(i)
             push(text[i + 1])
             step = 2
-        elif text.startswith("$'", i):
+        elif text.startswith("$'", i, n):
             start(i)
             push("$'")
             step = 2
@@ -3867,15 +3915,17 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
 
 
 def nested_arithmetic_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
-                           checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+                           checkpoint: WalkCheckpoint | None = None,
+                           upto: int | None = None) -> tuple[tuple[str, ...], int, int]:
     """`nested_walk` with the arithmetic contexts (ARITHMETIC_CONTEXTS) counted, a walk of its own to `walk_prefix` (#523)."""
-    return nested_walk(text, stack, mark, ARITHMETIC_CONTEXTS, checkpoint)
+    return nested_walk(text, stack, mark, ARITHMETIC_CONTEXTS, checkpoint, upto)
 
 
 def nested_quote_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
-                      checkpoint: WalkCheckpoint | None = None) -> tuple[tuple[str, ...], int, int]:
+                      checkpoint: WalkCheckpoint | None = None,
+                      upto: int | None = None) -> tuple[tuple[str, ...], int, int]:
     """`nested_walk` with the quotes and `${` (STRAY_HEREDOC_CONTEXTS) counted, a walk of its own to `walk_prefix` (#523)."""
-    return nested_walk(text, stack, mark, STRAY_HEREDOC_CONTEXTS, checkpoint)
+    return nested_walk(text, stack, mark, STRAY_HEREDOC_CONTEXTS, checkpoint, upto)
 
 
 def ansi_escapes_blanked(text: str) -> str:
