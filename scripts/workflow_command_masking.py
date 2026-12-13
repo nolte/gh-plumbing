@@ -624,7 +624,7 @@ from other text on the line. An env-file heredoc is read the same way, with
 A name with no assignment in the body and no `env:` entry -- a runner
 variable, a positional parameter -- is a finding unless ALLOWED names it. An
 ALLOWED entry that no line needs is reported too, and an entry bound to a check
-(`after`, `source`) only holds while that check is a non-comment line, so the
+(`after`, `source`) only holds while that check runs and stops the step, so the
 list can't keep a reason after its check is gone.
 
 A comment line starts with `#`; with `//` only in a Node heredoc (#543): in
@@ -653,27 +653,45 @@ note`, `*/`; `'''`, `# heading`, `'''`) is read as the comment or text it
 is. The lines are read as before otherwise, so no ALLOWED entry applies
 where it didn't.
 
-The check line of an `after` or a `source` is a line that runs its text
-(#558, `check_text`), so naming the check where nothing runs it constrains
-nothing: a shell line whose text holds the check outside its trailing
-comment (`true # <check>`) and outside every statement whose command word
-is `:`, `true` or `false` -- the commands that take any words and do nothing
-with them (`: '<check>'`; after `if`, `then`, `else`, `elif`, `do`, `while`,
-`until`, `!`, `{`, `}` or `time` too: `if true <check>; then`, `time -p :
-<check>`; with a redirect right after the word: `true>f <check>`) --, or a
-line of a heredoc the guard reads as Python's or Node's that holds it
-outside a comment (`pass  # <check>`, `/* <check> */`). A line of a heredoc
-the guard reads as neither is no check line, quoted (`cat > f <<'EOF'`:
-data) or not (`cat > f <<EOF`: text the shell expands and hands to `cat`).
-Which heredoc is Python's or Node's is the interpreter reading's, by a word
-of the opener's command, and so is which line a heredoc holds: see "Not
-covered" for the lines that count although nothing runs them. An `after`
-entry holds below the block of the first such line, and -- as before --
-below the block of the first non-comment line that names the check at all,
-in each reading of the body; a `source` check must stand on such a line in
-every reading `audit_body` takes of the sibling step (`body_readings`: the
-sibling read as a body of its own, once for all the steps that name it),
-and -- as before -- on one of its raw lines.
+The check of an `after` or a `source` is one the guard reads as run and as
+stopping the step (#572, `Checks`): naming it where nothing runs it, or where
+its `exit` ends something else, constrains nothing. What counts is a list of
+shapes, and whatever isn't one of them doesn't:
+
+  * `if <test>; then ... exit ...; fi`, on one line or over several, also
+    `if ! <test>`: `exit` with a literal number or none, as a statement of
+    the `then` branch itself;
+  * `<test> || exit 1` or `<test> && exit 1`, with nothing but `:`, `true`
+    and `false` as further commands of the list;
+  * at the top level of a step whose body never switches `set -e` off, where
+    a failing command ends the step: a test that ends its list (`[ ... ]`
+    alone), `false` in place of the `exit`, and the `if` after `: |`.
+
+A <test> is one `[[ ... ]]`, `[ ... ]` or `test ...`, and the entry's text
+holds a part of it. The check is the first command of its list, or `true &&`
+stands before it; it is in no pipeline and not in the background; and each
+block around it either holds the line the entry is for as well (a loop's
+body: `while read -r n; do`, the check, the print) or always runs (`{ ...;
+}`, `if true; then`). A body that defines `exit`, `test`, `[`, `true`,
+`false`, `:`, `echo` or `printf`, reads aliases or calls `enable -` holds no
+check, nor does one whose blocks the guard can't tell (`Blocks.ok`). The
+structure is read once, on the statements as bash joins them over the lines
+of a quote (`checks_of`).
+
+A `source` check must run whenever its step does, or, where the reason is the
+text a step writes, `source` names the write: an `echo` or `printf` into an
+env file, by its text from the command word on.
+
+Besides, as before (#558, `check_text`), the text must stand in each reading
+of the body on a line other than a heredoc's the guard reads as neither
+Python's nor Node's, outside a trailing comment and outside the statement of
+a `:`, `true` or `false` (`: '<check>'`, `if true <check>; then`, `time -p :
+<check>`, `true>f <check>`). An `after` entry holds below the block of the
+first such line, and below the block of the first non-comment line that names
+the check at all; a `source` check must stand on such a line in every reading
+`audit_body` takes of the sibling step (`body_readings`: the sibling read as
+a body of its own, once for all the steps that name it), and on one of its
+raw lines.
 
 Selector: every `run:` step of every `.github/workflows/reusable-*.y*ml` and
 of every composite action under `actions/` (its `action.y*ml` and the `*.sh`
@@ -755,36 +773,25 @@ Not covered (each would need a parser this script doesn't have):
     lexer reads one there as opening a string, which a later line's real
     opener then closes to it (`` const s = ` ``, then `// ${console.log(v)}`:
     read as a comment);
-  * an ALLOWED entry's check named where nothing runs it, other than in a
-    heredoc's text, a trailing comment or the statement of a `:`, `true` or
-    `false` as the guard reads them (#558) -- the line counts as the check,
-    as before:
-    in the quoted text of any other command (`echo '<check>' > /dev/null`,
-    `x='<check>'`) or in code that never runs (`if false; then <check>;
-    fi`, a function nobody calls);
-    after a no-op spelled another way (`command true <check>`, `"true"
-    <check>`, an empty quote at the word as in `true'' <check>`, `:""
-    <check>` or `""true <check>`, `X=1 : <check>`, `coproc : <check>`,
-    `> /dev/null : <check>` with the redirect first, `time ! : <check>`,
-    `time -p -p : <check>`), in a function's body on the line that calls
-    it (`function f { : <check>; }; f`), or among a no-op's words after a
-    `(` inside an expansion, where the statement reading ends the no-op's
-    statement (`: ${x/(/<check>}`);
-    on a line of a heredoc the guard reads as Python's or Node's though
-    nothing runs it -- the interpreter reading takes the name as any word
-    of the opener's command: `cat > python-notes.txt <<'EOF'`, `: python3 -
-    <<'PY'`, `echo python3 - <<'PY'`, `: node - <<'JS'`, also `python3 -c
-    'pass' <<'PY'`, whose heredoc is the program's input --, and on a line
-    of the second heredoc of one opener line (`cat <<'A' <<'B'`), which
-    the guard reads as a statement;
-    in a comment the guard doesn't read as one: a Node block comment's
-    lines after its first (`/*`, then ` * <check>`, then ` */`), a `//`
-    right after a character that is neither white space nor one of
-    `,;(){}` (`var x = 1// <check>`, `a[0]// <check>`, `var s = "a"//
-    <check>`, `a => a// <check>`), one after a regex that holds a quote (`/'/.test('x') //
-    <check>`), a Python `#` after a string that ends on the line but began
-    on one before (`x = '''a`, then `b''' # <check>`) or after an
-    f-string with its own quote in a field (`f"{'"'}"  # <check>`);
+  * an ALLOWED entry's check (#558, #572) on a line of the second heredoc of
+    one opener line (`cat <<'A' <<'B'`), which the guard reads as
+    statements: it counts, though nothing runs it -- the opener's line is
+    refused as `<heredoc opener>` all the same;
+  * what an ALLOWED entry's check tests (#572): that the test refuses the
+    values the reason says (and not the others: `&&` for `||`), that the
+    value isn't set anew below the check, and that a test with the entry's
+    text in one of its words reads the value (`[ x != 'ANCHOR' ] || exit 1`)
+    is the reason's, read by hand -- only a text with blanks that stand all
+    inside a quote (`[ -n '<check>' ] || exit 1`) is read as a word, no
+    check;
+  * a check whose `exit` is replaced by code the guard doesn't read (#572):
+    a function `exit` defined in a file the body `source`s or by an `eval`
+    of a variable, `set +e` the same way, or a step whose `shell:` doesn't
+    set `-e` where the check rests on it (`[ ... ]` alone);
+  * whether the step a `source` names runs, and runs first (#572): its job,
+    its place in it, its `if:` and `continue-on-error:`, a reading step with
+    `if: always()`, and an `exit 0` below the line that writes the output are
+    the reason's, read by hand;
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
@@ -1641,8 +1648,8 @@ towards a finding, #558):
     `if [[ ! "$V" =~ ^[0-9]+$ ]]; then exit 1; fi`, then `EOF` ends the
     step under `set -e` before the print, and `bash -s <<'EOF'` and `sh
     <<'EOF'` do the same; a heredoc that feeds neither Python nor Node is
-    text to the guard, whichever command reads it, so its lines anchor no
-    `after` and no `source`. Write the check as a line of the step;
+    text to the guard, whichever command reads it. Write the check as a
+    line of the step;
   * a check that the words of a no-op run: `: "${V:?}"` ends the step where
     V is unset or empty, and so does `true "$(if [[ ! "$V" =~ ^[0-9]+$ ]];
     then kill $$; fi)"` -- the statement of a `:`, `true` or `false` is
@@ -1663,12 +1670,33 @@ towards a finding, #558):
     <<'true'` likewise -- that reading holds the check as heredoc data,
     and what any reading refuses is refused. A `source` check needs every
     reading of its step, so there the delimiter needn't follow: `echo "use
-    <<'E'"`, then the check;
-  * a check on a line of a Python heredoc after a `#` inside a string that
-    goes on from a line before (`x = '''`, then `a # '''; sys.exit(...)`:
-    a string is read line by line, so that `#` starts a comment to the
-    guard), or on a Node line after a `//` or `/*` inside a regex's class
-    (`if (/[ //]/.test(s) && ...) process.exit(1)`).
+    <<'E'"`, then the check.
+
+Refused although harmless (an ALLOWED entry's check counts only in the shapes
+named above, so any other errs towards a finding, #572):
+
+  * a check in a Python or Node heredoc (`python3 - <<'PY'`, then
+    `sys.exit(...)`): the guard can't tell whether the opener's command runs
+    the heredoc (`: python3 - <<'PY'`), nor whether the line is a string's, a
+    comment's or an uncalled function's;
+  * a check by any other command: `grep -q ... || exit 1`, `"$check" "$V" ||
+    exit 1`, `(( n < 5 )) || exit 1`, `case "$V" in ... exit 1;; esac`,
+    `: "${V:?}"`, a `[` or `test` with a redirect;
+  * one that stops the step another way: `<test> || { echo no; exit 1; }`,
+    `<test> || fail`, an `exit "$rc"`, the `exit` in an `else`, an `elif` or a
+    block inside the branch, `! <test> || exit 1`, two tests in one list
+    (`[[ a ]] || [[ b ]]`; inside one `[[ ... ]]` it counts), and an `exit` in a
+    subshell or a pipeline, though `set -e` ends the step there (`( <check>
+    )`, `<check> | cat`), or in a group with a redirect;
+  * one in a block that runs, but not by the guard's reading: a function that
+    is called (`f() { <check>; }`, then `f`), a `for` over a literal list, a
+    `while true`, the matching arm of a `case`, a branch whose condition holds;
+  * one after another command in its list (`cmd && <check>`, `cmd | <check>`)
+    and right after a case pattern or a `(` on its line;
+  * one on a line the guard reads with a backtick or a `${` open before it;
+  * every check of a body whose blocks the guard can't tell, as for a mask
+    (#507), and of one that names `expand_aliases` or `posix`.
+  Write the check as an `if` of its own at the step's top level.
 
 Refused although harmless (the reading of a carriage return errs towards a
 finding, #554):
@@ -2009,12 +2037,11 @@ class Allowed:
     `after` limits it to lines below the `if` block whose `if` line contains
     that text -- the check that constrains the value. `source` names the
     (step, line) of the file that constrains the value at its origin, another
-    step that writes the output this one reads. Both must match a non-comment
-    line that runs the text (#558, `check_text`): not a line of a heredoc
-    the guard reads as neither Python's nor Node's, not a trailing comment,
-    not the words of a `:`, `true` or `false` -- `source` in every reading
-    of its step; either makes the entry stale when its
-    line is gone, so the reason can't outlive the check. `line` limits the entry to the one shell line
+    step that writes the output this one reads: its check, or the `echo` that
+    writes the output. Both must name a check that runs before the line and
+    stops the step, in one of the shapes `Checks` reads (#572) -- `source`
+    in every reading of its step (#558); either makes the entry stale when
+    its line is gone, so the reason can't outlive the check. `line` limits the entry to the one shell line
     that is exactly that text, leading and trailing blanks aside, and not a
     comment -- where the body holds two such lines, it covers neither (#517):
     a reason read by hand for one line covers no other line of the file, and
@@ -2228,6 +2255,8 @@ class Body:
     # Which `source` checks the lines hold, by check text, beside the lines
     # that answer was read from (`source_check`, #558): no part of the body.
     checks: tuple[list[str], dict[str, bool]] | None = field(default=None, compare=False, repr=False)
+    # Its checks that run and stop the step, kept the same way (`checks_of`, #572).
+    structure: tuple[list[str], Checks] | None = field(default=None, compare=False, repr=False)
 
 
 def finding(path: str, line: int, step: str, message: str) -> dict:
@@ -4793,6 +4822,10 @@ NO_OP = (":", "true", "false")
 def check_text(unit: Logical) -> str:
     """The part of a unit's text that runs: where an ALLOWED entry's check is looked for (#558).
 
+    The first narrowing, in each reading of the body; whether the text is a
+    check that runs and stops the step is `Checks`' to tell (#572), which
+    counts none in a heredoc.
+
     A check named where nothing runs it constrains nothing. So nothing of a
     heredoc's line that `logical_lines` reads as neither Python's nor Node's
     -- quoted (`data`) or not (`sh-heredoc`), bash hands it to a command as
@@ -5978,7 +6011,8 @@ class Blocks:
     `( ... )`, `if`, a loop, `case`). `ok` is False when a closer has no
     matching opener, a block stays open or a function definition has a body
     the guard doesn't read: then no block is attributed, and nothing may rest
-    on one.
+    on one. `opened` and `closed` hold the statement, as (unit, index in
+    `segments`), each block opens and closes at (#572).
     """
 
     segments: dict[int, list[tuple[str, str, str]]]
@@ -5987,6 +6021,8 @@ class Blocks:
     spans: dict[int, tuple[int, int]]
     functions: set[int]
     ok: bool
+    opened: dict[int, tuple[int, int]] = field(default_factory=dict)
+    closed: dict[int, tuple[int, int]] = field(default_factory=dict)
 
 
 def code_of(text: str) -> str:
@@ -6000,12 +6036,14 @@ def blocks_of(units: list[Logical]) -> Blocks:
     kinds: dict[int, str] = {}
     starts: dict[int, int] = {}
     spans: dict[int, tuple[int, int]] = {}
+    opened: dict[int, tuple[int, int]] = {}
+    closed: dict[int, tuple[int, int]] = {}
     functions: set[int] = set()
     stack: list[int] = []
     segments_by: dict[int, list[tuple[str, str, str]]] = {}
     paths_by: dict[int, list[tuple[int, ...]]] = {}
     ok = True
-    k = 0
+    k = i = 0
     # `header`: a function's name was read, its body is the next compound
     # command; `body`: the next block pushed is that body.
     header = body = False
@@ -6015,6 +6053,7 @@ def blocks_of(units: list[Logical]) -> Blocks:
         rid = len(kinds)
         kinds[rid] = kind
         starts[rid] = k
+        opened[rid] = (k, i)
         stack.append(rid)
         if body:
             functions.add(rid)
@@ -6025,6 +6064,7 @@ def blocks_of(units: list[Logical]) -> Blocks:
         if stack and kinds[stack[-1]] in expected:
             rid = stack.pop()
             spans[rid] = (starts[rid], k)
+            closed[rid] = (k, i)
         else:
             ok = False
 
@@ -6129,7 +6169,342 @@ def blocks_of(units: list[Logical]) -> Blocks:
         paths_by[k] = paths
     if stack or header or body:
         ok = False
-    return Blocks(segments_by, paths_by, kinds, spans, functions, ok)
+    return Blocks(segments_by, paths_by, kinds, spans, functions, ok, opened, closed)
+
+
+# The commands `Checks` relies on, defined anew or switched off, and whatever
+# makes bash read aliases, which can rename a reserved word too (#572).
+CHECK_REBIND = re.compile(
+    r"""\bfunction\s+(?:exit|test|\[|true|false|:|echo|printf)(?![^\s({])"""
+    r"""|(?<![^\s;&|{}()!`])(?:exit|test|\[|true|false|:|echo|printf)\s*\(\s*\)"""
+    r"""|\b(?:expand_aliases|posix|POSIXLY_CORRECT)\b|\benable\s+-""")
+# `set +e`, `set +o errexit`, `set $x`, `shopt -u -o errexit`: a failing command may no
+# longer end the step.
+ERREXIT_OFF = re.compile(r"\bset\s[^;&|]*[+$`]|\bshopt\b")
+# The reserved words after which a command starts.
+COMMAND_AFTER = ("then", "do", "else", "elif", "if", "while", "until", "{")
+TEST_CLOSE = re.compile(r"(?<!\S)\]\](?!\S)")
+CONSTANT_STATUS = {":": True, "true": True, "false": False}
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One statement of a body for `Checks`: its place, its text with quoted text filled, the separator after it."""
+
+    unit: int
+    start: int  # the column of its first character
+    text: str  # from `start`, quoted text and substitutions filled, no comment
+    separator: str  # `\n` at the end of a line
+    path: tuple[int, ...]
+    inside: bool  # a `${`, a backtick or a quote is open where it starts
+    words: tuple[str, ...]  # the reserved words (COMMAND_AFTER) it starts with
+    at: int  # the column of its command, after those
+    command: str
+
+
+@dataclass(frozen=True)
+class Place:
+    """A check that stops the step, or a write of the output a `source` names (`Checks`)."""
+
+    start: int  # the columns of its unit an entry's text may stand in
+    end: int
+    test: tuple[int, int]  # the columns of its test, one of which the text holds
+    last: int  # the unit it ends on
+    within: tuple[int, ...]  # it runs before every later line of these blocks
+
+
+class Checks:
+    """The checks of a body that run and stop the step: the only lines an ALLOWED entry's check counts on (#572).
+
+    A positive list, failing closed: what isn't one of these shapes is no
+    check, whatever it runs.
+
+    - `if <test>; then ... exit ...; fi`, also `if ! <test>`, on one line or
+      over several: the `exit` (EXIT_STATEMENT) is a statement of the `then`
+      branch itself, the `fi` stands alone in its statement;
+    - `<test> || exit 1`, `<test> && exit 1`, with nothing but `:`, `true`
+      and `false` as further commands of the list.
+
+    <test> is one `[[ ... ]]`, `[ ... ]` or `test ...`, the last two without
+    a redirect. The entry's text must hold a part of it and reach no
+    further than the check.
+
+    The check runs where a command before it in its list is a `:` or `true`
+    and `&&` follows; it stops the step where it is no part of a pipeline
+    and nothing sends it to the background. Every block around it must be
+    one that holds the line the entry is for as well (a loop's body, a
+    function's, a branch) -- or one that always runs (`{ ...; }`, `if
+    true; then`), its closer alone in its statement. A loop never counts as
+    one that always runs: a `break` before the check has too many spellings
+    (`br"ea"k`, `$b`).
+
+    At the top level of a body that never switches `set -e` off -- not in a
+    script, whose shell the guard doesn't see -- a failing command ends the
+    step too, so `false` counts as the `exit`, a test that ends its list
+    needs none, and the `if` with a non-zero `exit` may stand after `: |`.
+
+    `writes` are a `source` entry's alone: an `echo` or `printf` that
+    writes an env file, named by its own text from the command word on.
+    """
+
+    def __init__(self, units: list[Logical], script: bool = False) -> None:
+        blocks = blocks_of(units)
+        self.units = units
+        self.blocks = blocks
+        self.places: dict[int, list[Place]] = {}
+        self.writes: dict[int, list[Place]] = {}
+        self.filled: dict[int, str] = {}
+        self._found: dict[str, dict[tuple[int, ...], int]] = {}
+        code = [u.text for u in units if u.lang == "sh" and not is_comment(u.text)]
+        if not blocks.ok or any(CHECK_REBIND.search(text) or CHECK_REBIND.search(dequoted(text)) for text in code):
+            return
+        self.errexit = not script and not any(ERREXIT_OFF.search(dequoted(text)) for text in code)
+        self.statements: list[Statement] = []
+        self.number: dict[tuple[int, int], int] = {}
+        self.read_statements()
+        self.runs: list[str | None] = []  # how each statement's first word is reached: `run`, `pipe`, or None
+        self.stops: dict[int, int] = {}  # the first `exit` of a block's own statements
+        self.fails: dict[int, int] = {}  # the first `false`
+        self.read_lists()
+        self._always: dict[tuple[int, bool], bool] = {}
+        self.unclosed = -1  # the unit whose last `]]` is behind (`test_end`)
+        envfile = redirected_groups(units)[1]
+        s = 0
+        while s < len(self.statements):
+            statement = self.statements[s]
+            if statement.command.startswith(("echo ", "printf ")) and self.reached(s) == "run" \
+                    and (statement.unit in envfile or self.written(s) == "envfile"):
+                end = statement.start + len(statement.text)
+                self.writes.setdefault(statement.unit, []).append(Place(
+                    statement.at, end, (statement.at, end), statement.unit, self.within(statement.path, True)))
+            e = self.test_end(s)
+            if e is not None and (place := self.check(s, e)) is not None:
+                self.places.setdefault(statement.unit, []).append(place)
+            s = s + 1 if e is None else e + 1
+
+    def read_statements(self) -> None:
+        for k, segments in self.blocks.segments.items():
+            code = code_of(self.units[k].text)
+            if not code.strip():
+                continue
+            filled = self.filled[k] = unquoted(code, "x")
+            at = 0
+            stack: tuple[str, ...] = ()
+            for i, (text, _, separator) in enumerate(segments):
+                if i and i == len(segments) - 1 and not text.strip() and segments[i - 1][2] in ("&&", "||", "|"):
+                    break  # the list goes on on the next line
+                start, at = at, at + len(text) + len(separator)
+                shown_text = filled[start:start + len(text)]
+                words: list[str] = []
+                command = start
+                for m in re.finditer(r"\S+", shown_text):
+                    command = start + m.start()
+                    if m.group() not in COMMAND_AFTER:
+                        break
+                    words.append(m.group())
+                    command = start + m.end()
+                self.number[k, i] = len(self.statements)
+                self.statements.append(Statement(
+                    k, start, shown_text, separator or "\n", self.blocks.paths[k][i], bool(stack), tuple(words),
+                    command, filled[command:start + len(text)].strip()))
+                stack = open_contexts(text + separator, stack)
+
+    def read_lists(self) -> None:
+        for s, statement in enumerate(self.statements):
+            before = self.statements[s - 1] if s else None
+            runs: str | None = None
+            if before is None or before.separator == "&":
+                runs = "run"
+            elif before.separator in (";", "\n"):
+                # Not the body of `f()` or `function f` on the line before.
+                header = before.text.split()[:1] == ["function"] or not before.text.strip() and s > 1 \
+                    and self.statements[s - 2].separator == ")" and not self.statements[s - 2].text.strip()
+                runs = None if header else "run"
+            elif before.separator in ("&&", "|") and CONSTANT_STATUS.get(before.command) \
+                    and self.reached(s - 1) == "run":
+                runs = "run" if before.separator == "&&" else "pipe"
+            self.runs.append(runs)
+            if statement.path and not statement.inside and self.reached(s) == "run":
+                block = statement.path[-1]
+                if EXIT_STATEMENT.match(statement.command) and statement.separator in (";", "\n", "&&", "||"):
+                    self.stops.setdefault(block, s)
+                elif statement.command == "false" and statement.separator in (";", "\n"):
+                    self.fails.setdefault(block, s)
+
+    def reached(self, s: int, opener: bool = False) -> str | None:
+        """How the command of statement s -- or the `if` it starts with, `opener` -- is reached."""
+        words = self.statements[s].words
+        return "run" if len(words) > opener else self.runs[s]
+
+    def written(self, s: int) -> str:
+        statement = self.statements[s]
+        return destination(self.units[statement.unit].text[statement.start:statement.start + len(statement.text)])
+
+    def test_end(self, s: int) -> int | None:
+        """The statement the test that is the command of statement s ends in: `[[ a || b ]]` is split like a list."""
+        statement = self.statements[s]
+        if statement.inside:
+            return None
+        words = [w for w in statement.command.split() if w != "!"] if statement.words[-1:] == ("if",) \
+            else statement.command.split()
+        if words[:1] == ["[["] and self.unclosed == statement.unit:
+            return None  # no `]]` follows on the line: looked for once
+        if words[:1] == ["[["]:
+            e = s
+            while (close := TEST_CLOSE.search(self.statements[e].text)) is None:
+                e += 1
+                if e == len(self.statements) or self.statements[e].unit != statement.unit:
+                    self.unclosed = statement.unit
+                    return None
+            return None if self.statements[e].inside or self.statements[e].text[close.end():].strip() else e
+        if words[:1] == ["test"] or words[:1] == ["["] and words[-1] == "]" and len(words) > 1:
+            return None if re.search("[<>]", statement.command) else s
+        return None
+
+    def tail(self, s: int) -> list[tuple[str, str]] | None:
+        """The commands of a list after statement s, each with its operator; None for any but a constant and `exit`."""
+        out = []
+        while (operator := self.statements[s].separator) not in (";", "\n"):
+            s += 1
+            if operator not in ("&&", "||") or s == len(self.statements) or self.statements[s].words \
+                    or self.statements[s].inside:
+                return None
+            command = self.statements[s].command
+            if command not in CONSTANT_STATUS and EXIT_STATEMENT.match(command) is None:
+                return None
+            out.append((operator, command))
+        return out
+
+    def list_stops(self, status: bool, tail: list[tuple[str, str]], errexit: bool) -> bool:
+        """A list whose first command, a test, has this status ends the step."""
+        last = True  # the command run last is the list's last
+        for operator, command in tail:
+            last = (operator == "&&") == status
+            if last:
+                if command not in CONSTANT_STATUS:
+                    return True
+                status = CONSTANT_STATUS[command]
+        return errexit and last and not status
+
+    def check(self, s: int, e: int) -> Place | None:
+        """The check whose test is the statements s to e."""
+        statements = self.statements
+        first, end = statements[s], statements[e]
+        test = first.at, end.start + len(end.text)
+        if first.words[-1:] != ("if",):
+            tail = self.tail(e)
+            if tail is None or self.reached(s) != "run":
+                return None
+            errexit = self.errexit and not first.path
+            if not any(self.list_stops(status, tail, errexit) for status in (True, False)):
+                return None
+            last = statements[e + len(tail)]
+            stop = last.start + len(last.text) if last.unit == first.unit else len(self.filled[first.unit])
+            return Place(first.at, stop, test, last.unit, self.within(first.path))
+        own = first.path[-1]
+        if own in self.blocks.functions or end.separator not in (";", "\n") or e + 1 == len(statements) \
+                or statements[e + 1].words[:1] != ("then",) or own not in self.blocks.closed:
+            return None
+        branch = statements[e + 1].path[len(first.path)]
+        c = self.number[self.blocks.closed[own]]
+        close, tail = statements[c], self.tail(c)
+        if close.text.split() != ["fi"] or close.inside or tail is None:
+            return None
+        how = self.reached(s, opener=True)
+        errexit = self.errexit and len(first.path) == 1 and not tail
+        x = self.stops.get(branch)
+        if x is None and errexit and how == "run":
+            x = self.fails.get(branch)
+        if x is None or how is None or how == "pipe" and not (
+                errexit and re.fullmatch(r"exit\s+[1-9][0-9]?", statements[x].command)):
+            return None
+        start = first.start + first.text.rfind("if", 0, first.at - first.start)
+        stop = close.start + len(close.text) if close.unit == first.unit else len(self.filled[first.unit])
+        return Place(start, stop, test, close.unit, self.within(first.path[:-1]))
+
+    def within(self, path: tuple[int, ...], write: bool = False) -> tuple[int, ...]:
+        """`path` up to the innermost block that doesn't always run."""
+        kinds = self.blocks.kinds
+        branch = False
+        while path and self.always(path[-1], write):
+            if kinds[path[-1]] == "if" and not branch:
+                break  # in a condition, which an `elif`'s may be
+            branch = kinds[path[-1]] == "branch"
+            path = path[:-1]
+        return path
+
+    def always(self, block: int, write: bool) -> bool:
+        """A block that runs wherever the block around it does, in the same shell."""
+        if (block, write) not in self._always:
+            self._always[block, write] = self._runs_always(block, write)
+        return self._always[block, write]
+
+    def _runs_always(self, block: int, write: bool) -> bool:
+        kind = self.blocks.kinds[block]
+        o, c = (self.number.get(where[block]) for where in (self.blocks.opened, self.blocks.closed))
+        if o is None or c is None or block in self.blocks.functions or not self.statements[o].words:
+            return False
+        opener, closer = self.statements[o], self.statements[c]
+        if kind == "branch":
+            # `then` right after `if true`.
+            return o > 0 and self.statements[o - 1].words[-1:] == ("if",) and opener.words[:1] == ("then",) \
+                and CONSTANT_STATUS.get(self.statements[o - 1].command) is True
+        # What stands before the block's own word: `if`, `while` and the last
+        # `{` of a statement end its reserved words.
+        outer = self.blocks.opened.get(block - 1) == self.blocks.opened[block] \
+            or opener.words[0] in ("then", "do", "else")
+        if not (outer or self.runs[o] == "run") or opener.inside or closer.inside or self.tail(c) is None:
+            return False
+        if kind == "group":
+            return closer.text.split() == ["}"] or write and closer.text.split()[:1] == ["}"]
+        return kind == "if" and opener.words[-1:] == ("if",) and CONSTANT_STATUS.get(opener.command) is True \
+            and opener.separator in (";", "\n") and closer.text.split() == ["fi"]
+
+    def lines(self, text: str) -> dict[tuple[int, ...], int]:
+        """Where the checks `text` names stand: the blocks each runs within, and the unit the first of them ends on."""
+        if text not in self._found:
+            found = self._found[text] = {}
+            for k, places in self.places.items():
+                for place in self.named(text, k, places):
+                    found[place.within] = min(place.last, found.get(place.within, place.last))
+        return self._found[text]
+
+    def named(self, text: str, k: int, places: list[Place]) -> list[Place]:
+        """The places of unit k that `text`, as an entry spells it, names where it runs (`check_text`)."""
+        written, filled = self.written_text(k), self.filled[k]
+        blanks = [i for i, c in enumerate(text.strip(), len(text) - len(text.lstrip())) if c.isspace()]
+        starts = [place.start for place in places]
+        out = []
+        at = written.find(text)
+        while at >= 0:
+            i = bisect_right(starts, at) - 1
+            end = at + len(text)
+            if i >= 0 and end <= places[i].end and at < places[i].test[1] and end > places[i].test[0] and (
+                    not blanks or any(filled[at + b].isspace() for b in blanks)):
+                # A text with blanks, all of them quoted, is a word of the test.
+                out.append(places[i])
+            at = written.find(text, at + 1)
+        return out
+
+    def written_text(self, k: int) -> str:
+        """`check_text` of unit k as the body spells it: the units are read under ANSI_MARKS."""
+        return check_text(self.units[k]).replace(ANSI_QUOTE, "'")
+
+    def holds_at(self, text: str, line: int) -> bool:
+        """A check `text` names runs, and stops the step, before this line of the body is reached."""
+        k = bisect_right(self.units, line, key=lambda u: u.index) - 1
+        unit = self.units[k]
+        paths = self.blocks.paths.get(k if unit.lang == "sh" else unit.origin) or [()]
+        low, high = min(paths), max(paths)
+        shared = next((i for i, (a, b) in enumerate(zip(low, high)) if a != b), min(len(low), len(high)))
+        found = self.lines(text)
+        return bool(found) and any(found.get(low[:i], k) < k for i in range(shared + 1))
+
+    def source(self, text: str) -> bool:
+        """A check or a write `text` names runs whenever the step does."""
+        return () in self.lines(text) or any(
+            place.within == () and self.written_text(k).startswith(text, place.start)
+            for k, places in self.writes.items() for place in places)
 
 
 def joined_text(units: list[Logical], k: int) -> str:
@@ -7396,7 +7771,7 @@ class Checker:
                     continue
             if entry.after is not None:
                 end = self.after_end(entry.after)
-                if end is None or end >= k:
+                if end is None or end >= k or not checks_of(body).holds_at(entry.after, self.units[k].index):
                     continue
             if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
                                            and not is_comment(u.text) and as_written(u.text).strip() == entry.line] != [k]:
@@ -7417,6 +7792,8 @@ class Checker:
         that runs the text is the check (`check_text`, #558) -- and the
         entry holds only below the block of the first that names it at all
         as well, as before #558, so that no line gains an entry by it.
+        Whether a check the text names stops the step before the line is
+        `Checks.holds_at`'s to tell (#572).
         """
         if text not in self._after_ends:
             anchors = [j for j, u in enumerate(self.units)
@@ -9337,6 +9714,28 @@ def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allo
             if not (f["message"].startswith(RUNS_ON_FINDING) and (f["path"], f["line"], f["step"]) in refused)]
 
 
+def checks_of(body: Body) -> Checks:
+    """The checks of a body that run and stop the step, read once for its lines (#572).
+
+    In the one reading nearest to bash's -- a statement over the lines of a
+    quote as one unit, a `<<` that is text opening nothing --, whatever
+    reading asks: where another reading takes the lines of a quote (an
+    `awk` script's) for statements, the structure around them is not the
+    body's.
+    """
+    if body.structure is None or body.structure[0] != body.lines:
+        body.structure = list(body.lines), Context().run(_read_checks, body)
+    return body.structure[1]
+
+
+def _read_checks(body: Body) -> Checks:
+    """`checks_of`, in a context of its own."""
+    for flag in (BASH_JOINS, QUOTE_JOINS, ANSI_MARKS, STRAY_SKIPPED, STRAY_EXTENDED, STRAY_NESTED):
+        flag.set(True)
+    STRAY_TIGHT.set(tight_lines(body.lines))
+    return Checks(tight_units(logical_lines(body.lines)), body.path.endswith(".sh"))
+
+
 # Whether a body's lines hold a `source` check, by body and check text, while
 # `audit` reads a file's bodies, whose lines nothing changes then (#558). A
 # body is held with its answers, so an id is never another body's while the
@@ -9370,7 +9769,7 @@ def source_check(body: Body, text: str) -> bool:
             stands[text] = any(text in line and not is_comment(line, True) for line in body.lines) and all(
                 any(text in as_written(u.text) and not is_comment(u.text, True) and text in as_written(check_text(u))
                     for u in units)
-                for units in body_readings(body.lines))
+                for units in body_readings(body.lines)) and checks_of(body).source(text)
         finally:
             ANSI_MARKS.reset(token)
     return stands[text]

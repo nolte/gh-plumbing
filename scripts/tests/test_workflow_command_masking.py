@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import shutil
+import subprocess
 import sys
 import time
 
@@ -7469,6 +7470,12 @@ CHECK_LINES_558 = {
     "below a no-op that names it": [": 'ANCHOR'", CHECK_558],
     "below a heredoc that names it": ["cat > f <<'EOF'", "ANCHOR", "EOF", CHECK_558],
     "piped from a no-op": [": | " + CHECK_558],
+}
+# Checks bash does run, which the guard no longer reads as one ("Refused
+# although harmless", #558).
+HARMLESS_558 = {
+    # These five held before #572: the guard can't tell that a heredoc's
+    # command runs it, nor that a command other than a test checks anything.
     "python": ["python3 - <<'PY'", "import os, sys",
                'sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])  # refuse', "PY"],
     "python, a # inside a string": ["python3 - <<'PY'", "import os, sys",
@@ -7478,10 +7485,6 @@ CHECK_LINES_558 = {
     # A quoted word or a substitution before a no-op's name is the command.
     "a quoted command word before true": ['"$check" true "$ANCHOR" || exit 1'],
     "a substitution before true": ['$(echo test) true != "$ANCHOR" || exit 1'],
-}
-# Checks bash does run, which the guard no longer reads as one ("Refused
-# although harmless", #558).
-HARMLESS_558 = {
     "an inner shell's heredoc": ["bash <<'EOF'", CHECK_558, "EOF"],
     "an inner shell's heredoc, -s": ["bash -s <<'EOF'", CHECK_558, "EOF"],
     "sh's heredoc": ["sh <<'EOF'", CHECK_558, "EOF"],
@@ -7515,9 +7518,8 @@ HARMLESS_TEXT_558 = [
      HEX_558.replace("(#[0-9a-f]{6}|x)", "(x|#[0-9a-f]{6})")),
     (['x=${VALUE:- #A}; [ "$x" != "$ANCHOR" ] || exit 1'], "ANCHOR"),
 ]
-# Lines that name the check where nothing runs it and still count ("Not
-# covered", #558).
-GAPS_558 = [
+# Lines that name the check where nothing runs it; they counted until #572.
+CLOSED_558 = [
     ["echo 'ANCHOR' > /dev/null"],
     ["x='ANCHOR'"],
     ["if false; then", "  " + CHECK_558, "fi"],
@@ -7540,7 +7542,6 @@ GAPS_558 = [
     ["echo python3 - <<'PY' > /dev/null", "ANCHOR", "PY"],
     ["python3 -c 'pass' <<'PY'", "ANCHOR", "PY"],
     [": node - <<'JS'", "ANCHOR", "JS"],
-    ["cat <<'A' <<'B' > /dev/null", "x", "A", CHECK_558, "B"],
     # A comment the guard doesn't read as one.
     ["node - <<'JS'", "/*", ' * if (process.env.VALUE === "ANCHOR") process.exit(1)', " */", "JS"],
     ["node - <<'JS'", "var x = 1// ANCHOR", "JS"],
@@ -7550,6 +7551,11 @@ GAPS_558 = [
     ["node - <<'JS'", "/'/.test('x') // ANCHOR", "JS"],
     ["python3 - <<'PY'", "x = '''a", "b''' # ANCHOR", "PY"],
     ["python3 - <<'PY'", "x = f\"{'\"'}\"  # ANCHOR", "PY"],
+]
+# Lines that name the check where nothing runs it and still count ("Not
+# covered", #558): the second heredoc is read as statements.
+GAPS_558 = [
+    ["cat <<'A' <<'B' > /dev/null", "x", "A", CHECK_558, "B"],
 ]
 
 
@@ -7620,10 +7626,12 @@ def test_issue_558_refused_although_harmless(form):
 def test_issue_558_refused_although_harmless_a_check_text_over_a_no_op_or_a_hash(before, check):
     assert "VALUE" in _after_558(before, check)[0]
     assert "VALUE" in _source_558(before, check)[0]
-    # The part that tests, bound alone, holds.
+    # The part that tests, bound alone, holds -- below a loop no longer, whose
+    # `break` the guard can't tell (#572).
     if LENGTH_558 in check:
-        assert "VALUE" not in _after_558(before, LENGTH_558)[0]
-        assert "VALUE" not in _source_558(before, LENGTH_558)[0]
+        in_loop = check.startswith("while")
+        assert ("VALUE" in _after_558(before, LENGTH_558)[0]) is in_loop
+        assert ("VALUE" in _source_558(before, LENGTH_558)[0]) is in_loop
 
 
 def test_issue_558_refused_although_harmless_a_source_check_below_a_stray_opener():
@@ -7759,6 +7767,13 @@ def test_issue_558_documented_gap_a_check_named_in_other_text_still_counts(befor
     # covered").
     assert "VALUE" not in _after_558(before)[0]
     assert "VALUE" not in _source_558(before)[0]
+
+
+@pytest.mark.parametrize("before", CLOSED_558)
+def test_issue_572_a_check_named_in_other_text_or_in_dead_code_no_longer_counts(before):
+    for names_found, used in (_after_558(before), _source_558(before)):
+        assert "VALUE" in names_found
+        assert used == set()
 
 
 @pytest.mark.parametrize(("lang", "text", "expected"), [
@@ -8189,4 +8204,263 @@ def test_issue_571_much_other_whitespace_on_one_line_is_read_in_linear_time(line
     # The reader itself: many prints on one line take superlinear time without it.
     start = time.process_time()
     guard.other_whitespace_lines([line(16000)])
+    assert time.process_time() - start < 10
+
+
+# --- #572: a check that never runs, or doesn't stop the step ------------------
+
+CHECK_572 = 'if [[ "$VALUE" != ANCHOR ]]; then exit 1; fi'
+TEST_572 = '[[ "$VALUE" != ANCHOR ]]'
+# The lines before the print: bash prints the value after each of them.
+NO_STOP_572 = {
+    # The issue's forms, and those of its comment.
+    "another command's quoted text": ["echo '" + CHECK_572 + "' > /dev/null"],
+    "an assignment's quoted text": ["x='" + CHECK_572 + "'"],
+    "a dead branch": ["if false; then", CHECK_572, "fi"],
+    "a dead else": ["if true; then :; else " + CHECK_572 + "; fi"],
+    "a dead elif": ["if true; then :; elif " + TEST_572 + "; then exit 1; fi"],
+    "a dead elif's condition": ["if true; then :; elif " + TEST_572 + " && exit 1; then :; fi"],
+    "a dead elif's group": ["if true; then :; elif { " + CHECK_572 + "; }; then :; fi"],
+    "a branch that may not run": ["if [ a = b ]; then", CHECK_572, "fi"],
+    "an uncalled function": ["f() {", CHECK_572, "}"],
+    "an uncalled function, one line": ["f() { " + CHECK_572 + "; }"],
+    "an uncalled function, name on the line before": ["f()", "", "# x", CHECK_572],
+    "an uncalled function of a list": ["f()", TEST_572 + " || exit 1"],
+    "an uncalled function, the keyword": ["function f", TEST_572 + " || exit 1"],
+    "a function called in a subshell": ["f() {", CHECK_572, "}", "(f) || true"],
+    "a dead loop": ["while false; do", CHECK_572, "done"],
+    "a loop over nothing": ["for y in; do " + CHECK_572 + "; done"],
+    "a loop left before it": ["while true; do break; " + CHECK_572 + "; done"],
+    "a loop left before it, a quoted break": ["while true; do br\"ea\"k; " + CHECK_572 + "; done"],
+    "a loop left before it, an escaped break": ["while true; do br\\eak; " + CHECK_572 + "; done"],
+    "a loop left before it, a named break": ["b=break; while true; do $b; " + CHECK_572 + "; done"],
+    "a loop left in the branch, a quoted break": [
+        "while true; do if " + TEST_572 + "; then br\"ea\"k; exit 1; fi; done"],
+    "a loop left in the branch": ["while true; do if " + TEST_572 + "; then break; exit 1; fi; done"],
+    "a dead list": ["false && " + CHECK_572],
+    "a dead list, ||": ["true || " + CHECK_572],
+    "a dead list over lines": ["false &&", "", "# x", CHECK_572],
+    "a group behind a dead list": ["false && {", CHECK_572, "}"],
+    "a dead arm": ["case a in b) " + CHECK_572 + ";; esac"],
+    "a loop's word": ["for y in '" + CHECK_572 + "'; do :; done"],
+    "a subshell": ["( " + CHECK_572 + " ) || true"],
+    "a subshell over lines": ["(", CHECK_572, ") || true"],
+    "a substitution": ["x=$( " + CHECK_572 + " ) || true"],
+    "a backtick": ["x=`true; " + TEST_572 + " && exit 1; true` || true"],
+    "an expansion's text": [": ${x:-; " + TEST_572 + " && exit 1; }"],
+    "the background": [CHECK_572 + " &"],
+    "a list in the background": [TEST_572 + " && exit 1 || true &"],
+    "a list in the background behind it": [CHECK_572 + " || { true; } &"],
+    "a pipeline": [CHECK_572 + " | cat || true"],
+    "a group in a pipeline": ["{ " + CHECK_572 + "; } | cat || true"],
+    "a pipeline's last command": ["true | " + CHECK_572 + " || true"],
+    "a pipeline that goes on over the line": ["true |", CHECK_572 + " || true"],
+    "a group whose redirect fails": ["{ " + CHECK_572 + "; } < nofile || true"],
+    "a test whose redirect fails": ['if [ "$VALUE" != ANCHOR ] < nofile; then exit 1; fi'],
+    "exit redefined": ["exit() { :; }", CHECK_572],
+    "exit redefined with the keyword": ["function exit { :; }", CHECK_572],
+    "exit redefined in quotes": ["eval 'exit() { :; }'", CHECK_572],
+    "exit renamed": ["shopt -s expand_aliases", "alias exit=:", CHECK_572],
+    "the test redefined": ["test() { false; }", 'if test "$VALUE" != ANCHOR; then exit 1; fi'],
+    "no exit": ["if " + TEST_572 + "; then :; fi"],
+    "an exit in a subshell of the branch": ["if " + TEST_572 + "; then (exit 1) || true; fi"],
+    "an exit in a dead branch of the branch": ["if " + TEST_572 + "; then if false; then exit 1; fi; fi"],
+    "an exit in a pipeline": ["if " + TEST_572 + "; then exit 1 | cat || true; fi"],
+    "an exit behind another list": [TEST_572 + " && { true || exit 1; }"],
+    "an exit never reached": [TEST_572 + " || true || exit 1"],
+    "a test without set -e": ["set +e", '[ "$VALUE" = ANCHOR ]'],
+    "a test without set -e, by name": ["set +o errexit", '[ "$VALUE" = ANCHOR ] || false'],
+    "a test in a condition": ['if [ "$VALUE" = ANCHOR ]; then :; fi'],
+    "a false in a list": ["if " + TEST_572 + "; then false; fi || true"],
+    "the branch's text": ["if [ a = b ]; then echo ANCHOR; exit 1; fi"],
+    "a heredoc in python's name": ["cat > python-notes.txt <<'EOF'", CHECK_572, "EOF"],
+    "text over lines": ["x='", CHECK_572, "'"],
+}
+# bash ends the step before the print, and the entry holds.
+STOPS_572 = {
+    "an if": [CHECK_572],
+    "an if over lines": ["if " + TEST_572, "then", "  echo no", "  exit 1", "fi"],
+    "an if not": ['if ! [[ "$VALUE" == ANCHOR ]]; then exit 1; fi'],
+    "a test's own ||": ['if [[ "$VALUE" == *x* || "$VALUE" != ANCHOR ]]; then exit 1; fi'],
+    "a regex": ['if [[ ! "$VALUE" =~ ^(a|ANCHOR)$ ]]; then exit 1; fi'],
+    "test": ['if test "$VALUE" != ANCHOR; then exit 0; fi'],
+    "a list, &&": [TEST_572 + " && exit 1 || true"],
+    "a list, ||": ['[ "$VALUE" = ANCHOR ] || exit 1'],
+    "a list over lines": ['[ "$VALUE" = ANCHOR ] ||', "  exit 1"],
+    "a list on": [CHECK_572 + " || true"],
+    "a test alone": ['[ "$VALUE" = ANCHOR ]'],
+    "a false": ['[ "$VALUE" = ANCHOR ] || false'],
+    "after true &&": ["true && " + CHECK_572],
+    "after a command": ["y=1; " + CHECK_572],
+    "after a background command": ["true & " + CHECK_572],
+    "after a backtick": ["x=`date`; " + CHECK_572],
+    "after an escaped quote": ["x=$'\\''", CHECK_572],
+    "set -e off": ["set +e", CHECK_572],
+    "a group": ["{ " + CHECK_572 + "; }"],
+    "groups": ["{ {", CHECK_572, "}; }"],
+    "a branch that always runs": ["if true; then", CHECK_572, "fi"],
+    # The reading of the structure is bash's, whatever the lines of a quote hold.
+    "beside a script in quotes": ["x=$(awk '", "  { if (a) {", "' /dev/null || true)", CHECK_572],
+    "above a script in quotes": [CHECK_572, "x=$(awk '", "  { if (a) {", "' /dev/null || true)"],
+}
+# bash ends the step before the print, but the entry doesn't hold.
+HARMLESS_572 = {
+    "another command": ['grep -qx ANCHOR <<< "$VALUE" || exit 1'],
+    "arithmetic": ['(( ${#VALUE} == 0 * 10#0 + ${ANCHOR:-0} )) || exit 1'],
+    "a case": ['case "$VALUE" in ANCHOR) ;; *) exit 1;; esac'],
+    "a group behind the test": ['[ "$VALUE" = ANCHOR ] || { echo no; exit 1; }'],
+    "a negated test in a list": ['! [ "$VALUE" != ANCHOR ] || exit 1'],
+    "an exit in else": ['if [ "$VALUE" = ANCHOR ]; then :; else exit 1; fi'],
+    "a variable status": ["rc=1; if " + TEST_572 + '; then exit "$rc"; fi'],
+    "two tests": ["if [[ a == b ]] || " + TEST_572 + "; then exit 1; fi"],
+    "a subshell": ["( " + CHECK_572 + " )"],
+    "a pipeline": [CHECK_572 + " | cat"],
+    "a redirected group": ["{ " + CHECK_572 + "; } > f"],
+    "a called function": ["f() { " + CHECK_572 + "; }", "f"],
+    "a loop that always runs": ["while :; do " + CHECK_572 + "; break; done"],
+    "a loop over a list": ["for y in a; do " + CHECK_572 + "; done"],
+    "the matching arm": ["case a in a) " + CHECK_572 + ";; esac"],
+    "a condition that holds": ["if [ a = a ]; then " + CHECK_572 + "; fi"],
+    "after another command in its list": ["echo a > f && " + CHECK_572],
+    "blocks the guard can't tell": [CHECK_572, "x=$(cat <<'EOF'", "a", "EOF", ")"],
+}
+
+
+def _printed_572(before: list[str], root) -> bool:
+    script = root / "step.sh"
+    script.write_text("\n".join([*before, PRINT_558]) + "\n", encoding="utf-8")
+    said = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                          env={"PATH": "/usr/bin:/bin", "VALUE": "9Zq"}, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=30)
+    return "v=9Zq" in said.stdout + said.stderr
+
+
+@pytest.mark.parametrize("form", sorted(NO_STOP_572))
+def test_issue_572_a_check_that_does_not_stop_the_step_is_no_check(form, tmp_path):
+    assert _printed_572(NO_STOP_572[form], tmp_path), "bash prints the value"
+    for names_found, used in (_after_558(NO_STOP_572[form]), _source_558(NO_STOP_572[form])):
+        assert "VALUE" in names_found
+        assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(STOPS_572))
+def test_issue_572_a_check_that_stops_the_step_still_holds(form, tmp_path):
+    assert not _printed_572(STOPS_572[form], tmp_path), "bash stops before the print"
+    for names_found, used in (_after_558(STOPS_572[form]), _source_558(STOPS_572[form])):
+        assert "VALUE" not in names_found
+        assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_572))
+def test_issue_572_refused_although_harmless(form, tmp_path):
+    assert not _printed_572(HARMLESS_572[form], tmp_path), "bash stops before the print"
+    assert "VALUE" in _after_558(HARMLESS_572[form])[0]
+    assert "VALUE" in _source_558(HARMLESS_572[form])[0]
+
+
+def _block_572(*lines: str) -> list[int]:
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, list(lines), 1)
+    return [f["line"] for f in guard.audit_body(body, None, (entry,), set())]
+
+
+@pytest.mark.parametrize(("head", "foot"), [
+    ("while read -r n; do", "done < f"), ("for y in a b; do", "done"), ("f() {", "}"), ("(", ") || true"),
+    ("{", "} | cat"), ("if [ a = b ]; then", "fi"), ("case a in a)", ";; esac"),
+])
+def test_issue_572_a_check_in_a_block_covers_the_lines_of_that_block_only(head, foot):
+    check = "  " + CHECK_572
+    assert _block_572(head, check, PRINT_558, foot) == []
+    assert _block_572(head, check, "for z in a; do", PRINT_558, "done", foot) == []
+    assert _block_572(head, check, "cat <<EOF", "v=$VALUE", "EOF", foot) == []
+    # Below the block, and on its closer's line, nothing says that it ran.
+    assert _block_572(head, CHECK_572, foot, PRINT_558) == [4]
+    assert _block_572(head, CHECK_572, foot + " && " + PRINT_558) == [3]
+    assert _block_572(head, PRINT_558, CHECK_572, foot) == [2]
+
+
+def test_issue_572_a_check_in_one_branch_does_not_cover_another():
+    assert _block_572("if [ a = b ]; then", CHECK_572, "else", PRINT_558, "fi") == [4]
+    assert _block_572("case a in", "b)", CHECK_572, ";;", "a)", PRINT_558, ";;", "esac") == [6]
+
+
+@pytest.mark.parametrize(("lines", "holds"), [
+    (['echo "v=$reason" >> "$GITHUB_OUTPUT"'], True),
+    (["printf 'a' >> \"$GITHUB_OUTPUT\"", "{", '  echo "v=$reason"', '} >> "$GITHUB_OUTPUT"'], True),
+    (['echo "v=$reason"'], False),
+    (['echo "v=$reason" > /dev/null'], False),
+    (['x=\'echo "v=$reason" >> "$GITHUB_OUTPUT"\''], False),
+    (["if false; then", 'echo "v=$reason" >> "$GITHUB_OUTPUT"', "fi"], False),
+    (["f() {", 'echo "v=$reason" >> "$GITHUB_OUTPUT"', "}"], False),
+    (["false && {", '  echo "v=$reason"', '} >> "$GITHUB_OUTPUT"'], False),
+])
+def test_issue_572_a_source_may_name_the_write_of_the_output(lines, holds):
+    write_text = 'echo "v=$reason"'
+    names_found, used = _source_558(lines, write_text)
+    assert ("VALUE" not in names_found, len(used) == 1) == (holds, holds)
+    # It constrains nothing in the body itself, and its words alone name nothing.
+    assert "VALUE" in _after_558(lines, write_text)[0]
+    assert "VALUE" in _source_558(lines, "v=$reason")[0]
+
+
+def test_issue_572_set_e_is_not_relied_on_in_a_script():
+    path = "actions/x/x.sh"
+    entry = guard.Allowed(path, "VALUE", "r", after="ANCHOR")
+    for check, held in (('[ "$VALUE" = ANCHOR ]', False), (CHECK_572, True)):
+        found = guard.audit_body(guard.Body(path, "x.sh", {}, [check, PRINT_558], 1), None, (entry,), set())
+        assert (found == []) is held
+
+
+@pytest.mark.parametrize("before", [
+    # What the test tests is the reason's.
+    ['[ x != ANCHOR ] || exit 1'],
+    ['[[ "$VALUE" == ANCHOR ]] && exit 1 || true'],
+    # An `exit` replaced, or `set -e` switched off, where the guard doesn't read it.
+    ["printf 'exi%s() { :; }' t > f; source ./f", CHECK_572],
+    ["printf 'set \\053e' > f; source ./f", '[ "$VALUE" = ANCHOR ]'],
+])
+def test_issue_572_documented_gap_a_check_that_passes_the_value(before, tmp_path):
+    assert _printed_572(before, tmp_path)
+    assert "VALUE" not in _after_558(before)[0]
+    assert "VALUE" not in _source_558(before)[0]
+
+
+def test_issue_572_a_text_quoted_with_its_blanks_is_a_word_of_the_test(tmp_path):
+    before = ["[ -n '" + CHECK_572 + "' ] || exit 1"]
+    assert _printed_572(before, tmp_path)
+    for check in (TEST_572, '"$VALUE" != ANCHOR'):
+        assert "VALUE" in _after_558(before, check)[0] and "VALUE" in _source_558(before, check)[0]
+        assert "VALUE" not in _after_558([CHECK_572], check)[0] + _source_558([CHECK_572], check)[0]
+    # "Not covered": a text without a blank.
+    assert "VALUE" not in _after_558(before)[0] + _source_558(before)[0]
+
+
+def test_issue_572_the_structure_is_read_once_for_all_readings_and_anew_when_lines_change(monkeypatch):
+    calls = []
+    checks = guard.Checks
+    monkeypatch.setattr(guard, "Checks", lambda *args: calls.append(1) or checks(*args))
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, ["x='a", "b'", CHECK_572, PRINT_558], 1)
+    assert guard.audit_body(body, None, ()) == [] or not calls, "no entry asks: nothing is read"
+    assert calls == []
+    assert guard.audit_body(body, None, (entry,)) == [] and len(calls) == 1
+    body.lines[2] = "x='" + CHECK_572 + "'"
+    assert guard.audit_body(body, None, (entry,)) != [] and len(calls) == 2
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "; ".join([CHECK_572] * n),
+    lambda n: "true && " * n + CHECK_572,
+    lambda n: TEST_572 + " && :" * n + " && exit 1 || true",
+    lambda n: "[[ a " * n,
+    lambda n: "[[ a || " * n,
+    lambda n: "[[ a; " * n + CHECK_572,
+    lambda n: "true; " + TEST_572 + " ANCHOR" * n,
+    lambda n: CHECK_572 + " || true" * n,
+    lambda n: ": ${x:-" + "; " * n + "}; " + CHECK_572,
+])
+def test_issue_572_the_checks_of_a_long_line_are_read_in_linear_time(line):
+    # The reader itself: the audit's other rules take their own time.
+    start = time.process_time()
+    guard.checks_of(guard.Body(W_558, "Step", {}, [line(8000)], 1)).lines("ANCHOR")
     assert time.process_time() - start < 10

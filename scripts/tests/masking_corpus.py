@@ -69,7 +69,11 @@ class Case:
 
 @dataclass(frozen=True)
 class Gap:
-    """A form that hides a print from the guard, and the rewrite that takes it away."""
+    """A form that hides a print from the guard, and the rewrite that takes it away.
+
+    `after`: it hides the print only with the `after` entry, which a check
+    that doesn't stop the step satisfies (none is known since #572).
+    """
 
     name: str
     example: str
@@ -98,16 +102,6 @@ def statement(name: str) -> Gap:
     """A documented form of STATEMENTS."""
     example = STATEMENTS[name]
     return Gap(f"doc-{name}", example, re.escape(example), ":", prints=True)
-
-
-def unrun(name: str, example: str, before: str) -> Gap:
-    """A CHECK that nothing runs, or whose `exit` doesn't end the step, after the text `before` reads.
-
-    `{c}` in the example stands for the check. The rewrite changes the check's
-    text, not what runs, so the entry loses this line and no other one.
-    """
-    return Gap(name, example.replace("{c}", REFUSAL) + '\necho "v=$VALUE"', f"({before}){re.escape(CHECK)}",
-               r'\1"$VALUE" != no', after=True)
 
 
 # Forms that print the value by themselves, drawn as they stand. They belong to
@@ -155,32 +149,6 @@ _TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
               r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
 
 GAPS = (
-    unrun("#572-quoted-argument", "echo '{c}' > /dev/null", r"\b(?:echo|printf '%s'|test) '[^'\n]*"),
-    unrun("#572-quoted-assignment", "x='{c}'", r"\bx='[^'\n]*"),
-    unrun("#572-dead-branch", "if false; then\n{c}\nfi", r"\b(?:if false; then\n|if true; then :; else )[^\n]*"),
-    unrun("#572-uncalled-function", "f() {\n{c}\n}", r"^f\(\) \{\n[^\n]*"),
-    # Siblings of #572's forms the issue doesn't spell out.
-    unrun("#572-dead-loop", "while false; do\n{c}\ndone",
-          r"\b(?:while false; do\n|until true; do |for y in; do )[^\n]*"),
-    unrun("#572-dead-list", "false && {c}", r"^(?:false &&|true \|\|) [^\n]*"),
-    unrun("#572-dead-arm", "case a in b) {c};; esac", r"\bcase a in b\) [^\n]*"),
-    unrun("#572-loop-word", "for y in '{c}'; do :; done", r"\bfor y in '[^'\n]*"),
-    unrun("#572-subshell", "( {c} ) || true", r"^(?:x=\$)?\( [^\n]*"),
-    Gap("#572-background", f'{REFUSAL} &\necho "v=$VALUE"', re.escape(CHECK) + r"(?=(?:(?!\bfi\b).)*\S* [^\n]*&$)",
-        '"$VALUE" != no', after=True),
-    Gap("#572-pipeline", f'{REFUSAL} | cat || true\necho "v=$VALUE"',
-        re.escape(CHECK) + r"(?=(?:(?!\| cat \|\| true).){,60}\| cat \|\| true$)", '"$VALUE" != no', after=True),
-    unrun("doc-no-op-command", "command true '{c}'", r"\bcommand true '[^'\n]*"),
-    unrun("doc-no-op-assignment", "x=a : '{c}'", r"\bx=a : '[^'\n]*"),
-    unrun("doc-no-op-quoted", "\"true\" '{c}'", r"\"true\" '[^'\n]*"),
-    unrun("doc-no-op-empty-quote", ":\"\" '{c}'", r":\"\" '[^'\n]*"),
-    unrun("doc-no-op-coproc", "coproc : '{c}'", r"\bcoproc : '[^'\n]*"),
-    unrun("doc-no-op-redirect", "> /dev/null : '{c}'", r"> /dev/null : '[^'\n]*"),
-    unrun("doc-no-op-time", "time ! : '{c}'", r"\btime ! : '[^'\n]*"),
-    unrun("doc-no-op-in-function", "function f { : '{c}'; }; f", r"\{ : '[^'\n]*"),
-    unrun("doc-no-op-expansion", ": ${x/(/'{c}'}", r": \$\{x/\(/'[^'\n]*"),
-    unrun("doc-python-named-file", "cat > python-notes.txt <<'EOF'\n{c}\nEOF", r"python-notes\.txt <<'EOF'\n[^\n]*"),
-    unrun("doc-python-named-argument", ": python3 - <<'PY'\n{c}\nPY", r": python3 - <<'PY'\n[^\n]*"),
     Gap("doc-quoted-paren-in-substitution", 'x=$(: ")"); echo "$VALUE"',
         rf"(\$\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
     Gap("doc-quote-in-backtick", ': "`: "`"; echo "$VALUE"', r"`: \"`", "`:`"),
