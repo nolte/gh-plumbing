@@ -22,6 +22,7 @@ import importlib.util
 import pathlib
 import shutil
 import sys
+import time
 
 import pytest
 
@@ -7454,6 +7455,8 @@ NO_CHECK_558 = {
 NO_CHECK_IN_ONE_READING_558 = {
     "no-op argument quoted over lines": [": '", CHECK_558, "'"],
     "no-op below an escaped backslash": ["echo ok \\\\", ": ANCHOR"],
+    # The comment begins after the string's real close (#569).
+    "comment after an escaped quote": ["echo $'\\'' > /dev/null # ANCHOR'"],
 }
 # The lines before the print that do run a check: the entry holds.
 CHECK_LINES_558 = {
@@ -7547,7 +7550,6 @@ GAPS_558 = [
     ["node - <<'JS'", "/'/.test('x') // ANCHOR", "JS"],
     ["python3 - <<'PY'", "x = '''a", "b''' # ANCHOR", "PY"],
     ["python3 - <<'PY'", "x = f\"{'\"'}\"  # ANCHOR", "PY"],
-    ["echo $'\\'' > /dev/null # ANCHOR'"],
 ]
 
 
@@ -7785,3 +7787,147 @@ def test_issue_558_the_repositorys_own_entries_still_hold():
     # 0 findings, 0 stale: every `after` and `source` check of ALLOWED is a
     # shell line that runs it.
     assert guard.audit(REPO_ROOT) == ([], [])
+
+
+# --- #569: an escaped quote in a `$'...'` string doesn't end it -----------------------
+
+PRINT_569 = 'echo "v=$VALUE"'
+HIDDEN_569 = {
+    "an escaped quote alone": ["x=$'\\''; " + PRINT_569],
+    "an escaped quote in text": ["x=$'a\\'b'; " + PRINT_569],
+    "after an escaped backslash": ["x=$'\\\\\\''; " + PRINT_569],
+    "in a command's words": [": $'\\'' && " + PRINT_569],
+    "in an expansion": ["x=${y:-$'\\''}; " + PRINT_569],
+    "in an array": ["x=(a $'\\'' b); " + PRINT_569],
+    "in a condition": ["if [[ a != $'\\'' ]]; then " + PRINT_569 + "; fi"],
+    "in a case pattern": ["case a in $'\\'') ;; *) " + PRINT_569 + ";; esac"],
+    "beside a substitution": ["x=$(: $'\\''; " + PRINT_569 + " >&2)"],
+    "inside a backtick": ["x=`: $'\\''; " + PRINT_569 + " >&2`"],
+    "before a heredoc's lines": ["cat <<E > f; x=$'\\''; " + PRINT_569, "E"],
+    "in a heredoc's substitution": ["cat <<E > f", "it's \"$(x=$'\\''; " + PRINT_569 + " >&2)", "E"],
+    "in a heredoc's backtick": ["cat <<E > f", "`x=$'\\''; " + PRINT_569 + " >&2`", "E"],
+    "a redirect after it": ["echo \"v=$VALUE\" > f $'\\' #' >&2"],
+    "after one in double quotes": ["x=\"$'\"; y=$'\\''; " + PRINT_569],
+    "after one a comment holds": [": # $'", "x=$'\\''; " + PRINT_569],
+    "after one behind the process id": ["x=$$'a\\'; y=$'\\''; " + PRINT_569],
+    "after a string over lines": ["x=$'a", "b'; y=$'\\''; " + PRINT_569],
+}
+
+
+@pytest.mark.parametrize("form", sorted(HIDDEN_569))
+def test_issue_569_a_print_after_an_escaped_quote_is_read(form):
+    # bash prints the value from each; the guard took the escaped quote for
+    # the string's end and the print for quoted text.
+    assert "VALUE" in audit_lines(HIDDEN_569[form])
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=$'a'; " + PRINT_569],
+    ["x=\\$'a\\'; " + PRINT_569],
+    ["x=$$'a\\'; " + PRINT_569],
+    ["x=$'a\\\\'; " + PRINT_569],
+    ["echo $'a\\'b'\"$VALUE\""],
+    ["eval $'echo \"$VALUE\"'"],
+    ["eval $'x=\\'a\\'; echo \"$VALUE\"'"],
+    ["x=$'a", "\\''; " + PRINT_569],
+])
+def test_issue_569_what_was_refused_stays_refused(lines):
+    assert {"VALUE", guard.EVAL_NAME, guard.LEADING} & set(audit_lines(lines))
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=$'a\\'b'"],
+    ["x=$'it\\'s'; echo ok"],
+    ["$'a\\'b' || true"],
+    ["trap $'echo \\'a\\'' EXIT"],
+    ["eval $'x=\\'a\\''"],
+    ["x=\"$(printf '%s' \"$VALUE\" | tr -d $'\\'\"')\""],
+    ["# $'\\''; " + PRINT_569],
+    ["echo a # $'\\''; " + PRINT_569],
+    ["cat <<E > f", "$'\\'' $VALUE \"", "E"],
+    ["cat <<'E' > f", "x=$'\\''; " + PRINT_569, "E"],
+    [HELPER, "x=$'\\''; echo \"v=$(shown \"$VALUE\")\""],
+])
+def test_issue_569_a_harmless_line_with_an_escaped_quote_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("escaped, plain", [
+    (["x=$'a\\'b'; echo \"$x\""], ["x=$'ab'; echo \"$x\""]),
+    (["x=$'\\''; cat <<< a > \"$f\""], ["x=$'a'; cat <<< a > \"$f\""]),
+])
+def test_issue_569_a_harmless_line_is_refused_as_after_any_other_string(escaped, plain):
+    # "Refused although harmless".
+    assert audit_lines(escaped) == audit_lines(plain) != []
+
+
+@pytest.mark.parametrize("lines", [
+    ["$(((1))<<\\E)", PRINT_569],
+    ['if "";then', "e", "fi", "$(((1))<<\\E)", PRINT_569],
+    ["a=(|<<E", PRINT_569],
+    ["cat <<EOF > f", "$(", "x=$'\\''; " + PRINT_569 + " >&2", ")", "EOF"],
+])
+def test_issue_569_documented_gap_a_heredoc_bash_ends_elsewhere_hides_a_print(lines):
+    # "Not covered".
+    assert audit_lines(lines) == []
+
+
+def _entry_569(lines, **constraint):
+    entry = guard.Allowed(W_558, "VALUE", "r", **constraint)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    used: set = set()
+    found = [f["message"].split("`")[1] for f in guard.audit_body(body, None, (entry,), used)]
+    return found, used == {entry}
+
+
+QUOTE_CHECK_569 = "if [[ \"$VALUE\" == *$'\\''* ]]; then exit 1; fi"
+
+
+def test_issue_569_an_entry_is_compared_with_the_text_as_written():
+    hidden = "x=$'\\''; " + PRINT_569
+    assert _entry_569([QUOTE_CHECK_569, hidden], after="== *$'\\''* ]]") == ([], True)
+    assert _entry_569([hidden], line=hidden) == ([], True)
+    # Another escape is another check.
+    assert _entry_569([QUOTE_CHECK_569.replace("\\''", "\\_'"), hidden], after="== *$'\\''* ]]") == (["VALUE"], False)
+    assert _entry_569([hidden], after="ANCHOR") == (["VALUE"], False)
+
+
+def test_issue_569_a_source_check_that_holds_an_escaped_quote_stands():
+    names_found, used = _source_558([QUOTE_CHECK_569], "== *$'\\''* ]]")
+    assert names_found == [] and used
+
+
+@pytest.mark.parametrize("text, marked", [
+    ("x=$'a\\'b' 'c\\'", "x=$'a\\\x01b' 'c\\'"),
+    ("$$'a\\' $'\\''", "$$'a\\' $'\\\x01'"),
+    ("a # $'\\''", "a # $'\\''"),
+    ("\"$'\\''\" \"$(a $'\\'')\"", "\"$'\\''\" \"$(a $'\\\x01')\""),
+])
+def test_issue_569_ansi_quotes_marked(text, marked):
+    assert guard.ansi_quotes_marked(text) == marked
+
+
+def test_issue_569_the_marked_reading_keeps_a_heredoc_s_language():
+    lines = ["x=$'\\''; python3 - <<'PY'", "print('a\\'b')", "PY", "node <<JS # $'\\''", "1", "JS"]
+    tokens = [(flag, flag.set(True)) for flag in (guard.BASH_JOINS, guard.QUOTE_JOINS)]
+    plain = guard.logical_lines(lines)
+    mark = guard.ANSI_MARKS.set(True)
+    marked = guard.logical_lines(lines)
+    guard.ANSI_MARKS.reset(mark)
+    for flag, token in reversed(tokens):
+        flag.reset(token)
+    assert [(u.index, u.lang, u.dest) for u in marked] == [(u.index, u.lang, u.dest) for u in plain]
+    assert [u.lang for u in marked] == ["sh", "py", "sh", "js"]
+    assert marked[0].text != plain[0].text and marked[1].text == plain[1].text
+
+
+@pytest.mark.parametrize("lines", [
+    lambda n: ["x=$'\\'' " * n],
+    lambda n: [": " + "$'\\'a' " * n + PRINT_569 + " > f"],
+    lambda n: ["x=$'\\''"] * n,
+])
+def test_issue_569_the_marks_are_told_in_linear_time(lines):
+    body = lines(20000)
+    start = time.process_time()
+    assert guard.marks_quotes(body)
+    assert time.process_time() - start < 10
