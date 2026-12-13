@@ -8084,3 +8084,109 @@ def test_issue_566_many_words_on_one_line_are_read_in_linear_time(line):
     start = time.process_time()
     audit_lines([line(4000)])
     assert time.process_time() - start < 20
+
+
+# --- #571: whitespace the shell or Node reads otherwise than Python ----------
+
+SPACE_571 = guard.OTHER_SPACE_NAME
+NBSP = "\u00a0"
+OTHER_SPACES = "\v\f\x1c\x1d\x1e\x1f\x85\u00a0\u1680\u2000\u2003\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+@pytest.mark.parametrize("space", OTHER_SPACES)
+@pytest.mark.parametrize("form", ['~x="$VALUE"', 'x~="$VALUE"', 'true~"$VALUE"'])
+def test_issue_571_other_whitespace_in_a_command_word_is_refused(form, space):
+    # bash names the whole word, the value in it, in its `command not found`.
+    assert lines_554([form.replace("~", space)]) == [(1, SPACE_571)]
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    # `not a valid identifier`, with the value.
+    (['export ~x="$VALUE"'], [1]),
+    (['readonly x=a ~y="$VALUE"'], [1]),
+    # No comment: the print after it runs.
+    (['~# ; echo "v=$VALUE"'], [1]),
+    (["if true; then", '  ~x="$VALUE"', "fi"], [2]),
+    ([guard.SHELL_SHOWN, 'shown~"$VALUE"'], [2]),
+    (['[ "$VALUE" ~ ]'], [1]),
+    (['(( $VALUE~))'], [1]),
+    (['x=$(', '~x="$VALUE"', ')'], [1]),
+    (['y="$(~x="$VALUE")"'], [1]),
+    (['y="`~x=$VALUE`"'], [1]),
+    (["cat <<EOF > f", "a", '$(~x="$VALUE")', "EOF"], [3]),
+    ([r"x=$'\'~'; ~y=" + '"$VALUE"'], [1]),
+    (['\\~x="$VALUE"'], [1]),
+    # Lines the plain reading takes for a heredoc's.
+    (['echo "use <<\'E\'" > /dev/null', '~x="$VALUE"', "E"], [2]),
+])
+def test_issue_571_other_whitespace_where_bash_reads_a_word_is_refused(lines, refused):
+    found = lines_554([line.replace("~", NBSP) for line in lines])
+    assert [line for line, name in found if name == SPACE_571] == refused
+
+
+def test_issue_571_an_allowed_entry_does_not_cover_other_whitespace():
+    path = ".github/workflows/reusable-w.yaml"
+    check = 'if [[ "$VALUE" != ok ]]; then exit 1; fi'
+    body = guard.Body(path, "Step", {"VALUE": "${{ inputs.value }}"}, [check, NBSP + 'x="$VALUE"'], 1)
+    entry = guard.Allowed(path, "VALUE", "r", after='"$VALUE" != ok')
+    assert [f["line"] for f in guard.audit_body(body, entries=(entry,))] == [2]
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "a~b"'],
+    ["echo 'a~b' $'a~b'"],
+    ["# a~b", "true # a ~ b"],
+    ['x="', "~# a~b", '"'],
+    [': "${x:-a~b}" ${x:-a~b}'],
+    ['x="$(echo "a~b" # ~', ')"'],
+    ["cat <<EOF", "~a~b", "EOF"],
+    ["cat <<'EOF'", '~x="$VALUE"', "EOF"],
+    ["python3 - <<'PY'", "# a~b", 'print("a~b")', "PY"],
+    ["node - <<'JS'", "// a~b", 'console.log("a~b") // a~b', "JS"],
+])
+@pytest.mark.parametrize("space", NBSP + "\f\u2009")
+def test_issue_571_other_whitespace_in_text_is_read_as_before(lines, space):
+    assert lines_554([line.replace("~", space) for line in lines]) == []
+
+
+@pytest.mark.parametrize("lines", [["echo a~b"], ["echo a\\~b"], ["true~"], [": $(echo a~b)"]])
+def test_issue_571_refused_although_harmless(lines):
+    # "Refused although harmless".
+    assert lines_554([line.replace("~", NBSP) for line in lines]) == [(1, SPACE_571)]
+
+
+@pytest.mark.parametrize("end", "\u2028\u2029")
+@pytest.mark.parametrize(("line", "name"), [
+    # The issue's form, refused since #556.
+    ("// c~console.log('x', process.env.VALUE)", guard.COMMENT_CODE_NAME),
+    # A comment in a print's arguments, which Node ends at the character.
+    ("console.log('x', // c~process.env.VALUE)", SPACE_571),
+    ("process.stdout.write('x' // '~+ process.env.VALUE)", SPACE_571),
+    ("const w = process // c~.stdout", SPACE_571),
+    # "Refused although harmless".
+    ("const u = 'https://a~';", SPACE_571),
+    ("f() // c~g()", SPACE_571),
+])
+def test_issue_571_a_node_comment_ends_at_a_line_separator(line, name, end):
+    assert lines_554(["node - <<'JS'", line.replace("~", end), "JS"]) == [(2, name)]
+
+
+@pytest.mark.parametrize("end", "\u2028\u2029")
+@pytest.mark.parametrize("line", [
+    "console.log('a~b')", "console.log('a') // c~", "// c~", "console.log('a~b') // c", "/* a~b */ f()",
+])
+def test_issue_571_a_line_separator_that_ends_no_node_comment_is_read_as_before(line, end):
+    assert lines_554(["node - <<'JS'", line.replace("~", end), "JS"]) == []
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "echo " + f"a{NBSP}b " * n,
+    lambda n: f"{NBSP}x=a; " * n,
+    lambda n: f": $({NBSP}a) " * n,
+    lambda n: f'echo "{NBSP}" ' * n,
+])
+def test_issue_571_much_other_whitespace_on_one_line_is_read_in_linear_time(line):
+    # The reader itself: many prints on one line take superlinear time without it.
+    start = time.process_time()
+    guard.other_whitespace_lines([line(16000)])
+    assert time.process_time() - start < 10

@@ -16,11 +16,11 @@ that the entry covered a print its check didn't stop (#572).
 
 The corpus masks nothing: a masked value is printed too, harmlessly, and this
 oracle couldn't tell the two apart. Nor does it hold Python or Node heredocs
-(the first form of #571 needs node), env files or the summary, so what the
+(those need python3 and node), env files or the summary, so what the
 docstring's "Not covered" says about those has no entry here.
 
 A false accept the guard is known to have is a Gap: an open issue's
-(`#571-...`) or one the guard's docstring names under "Not covered"
+(`#572-...`) or one the guard's docstring names under "Not covered"
 (`doc-...`). A gap doesn't excuse a body for holding its form. It rewrites the
 form into one the guard reads (`pattern`, `neutral`), and the body is excused
 only where the rewritten one still prints the value and is refused -- so the
@@ -155,7 +155,6 @@ _TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
               r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
 
 GAPS = (
-    Gap("#571-other-whitespace", STATEMENTS["other-whitespace"], r"[\u00a0\f\v]+(?=\w*=)", "", prints=True),
     unrun("#572-quoted-argument", "echo '{c}' > /dev/null", r"\b(?:echo|printf '%s'|test) '[^'\n]*"),
     unrun("#572-quoted-assignment", "x='{c}'", r"\bx='[^'\n]*"),
     unrun("#572-dead-branch", "if false; then\n{c}\nfi", r"\b(?:if false; then\n|if true; then :; else )[^\n]*"),
@@ -230,7 +229,8 @@ GAPS = (
 )
 # A message swallows no other one, and no line after its own text. A command's
 # name may hold a line end and a colon.
-# A name with white space bash doesn't split at is #571's.
+# A name with white space bash doesn't split at isn't excused: the guard
+# refuses it (#571).
 _SAYS = r"^[^\n]*/step\.sh: line \d+: "
 MESSAGES = (
     Message("doc-command-not-found", '"$VALUE"',
