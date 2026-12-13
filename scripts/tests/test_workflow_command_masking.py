@@ -8464,3 +8464,151 @@ def test_issue_572_the_checks_of_a_long_line_are_read_in_linear_time(line):
     start = time.process_time()
     guard.checks_of(guard.Body(W_558, "Step", {}, [line(8000)], 1)).lines("ANCHOR")
     assert time.process_time() - start < 10
+
+
+# --- #573: a check's block ends at its own `fi`, not at a later block's -------
+
+LATER_573 = ["if true; then", "  y=1", "fi"]
+MULTI_573 = ["if " + TEST_572 + "; then", "  echo no", "  exit 1", "fi"]
+# A body, and the lines that still are a finding with the entry.
+BODIES_573 = {
+    # The check ends on its own line, whatever block follows.
+    "the issue's reproduction": (['if [ "$VALUE" = "$ANCHOR" ]; then exit 1; fi', PRINT_558, *LATER_573], []),
+    "a one-line if": ([CHECK_572, PRINT_558, *LATER_573], []),
+    "a one-line if, not": (['if ! [[ "$VALUE" == ANCHOR ]]; then exit 1; fi', PRINT_558, *LATER_573], []),
+    "a one-line if and a comment": ([CHECK_572 + " # no", PRINT_558, *LATER_573], []),
+    "a one-line if and a command": ([CHECK_572 + "; y=2", PRINT_558, *LATER_573], []),
+    "a later block with another print": ([CHECK_572, "if true; then", "  " + PRINT_558, "fi", PRINT_558], []),
+    "a later else with another print": (
+        [CHECK_572, "if [ a = b ]; then", "  y=1", "else", "  " + PRINT_558, "fi"], []),
+    "a heredoc in a later block": ([CHECK_572, "if true; then", "cat <<EOF", "v=$VALUE", "EOF", "fi"], []),
+    "a fi in later text": ([CHECK_572, PRINT_558, ": '", "fi", "'"], []),
+    "a fi in a later heredoc": ([CHECK_572, PRINT_558, "cat > f <<'E'", "fi", "E"], []),
+    "a heredoc before it": (
+        ["cat <<EOF >> \"$SUMMARY\"", "fi", "EOF", "cat <<< a", CHECK_572, PRINT_558, *LATER_573], []),
+    "in a group": (["{", CHECK_572, PRINT_558, *LATER_573, "}"], []),
+    "in a loop": (["for y in 1 2; do", CHECK_572, PRINT_558, *LATER_573, "done"], []),
+    "in a branch": (["if [ a = a ]; then", "  " + CHECK_572, "  " + PRINT_558, "  if true; then", "  y=1", "  fi",
+                     "fi"], []),
+    "between two checks": ([CHECK_572, PRINT_558, *MULTI_573], []),
+    # A check over several lines ends at its own `fi`, however that is written.
+    "a fi and a comment": ([*MULTI_573[:-1], "fi # no", PRINT_558, *LATER_573], []),
+    "a fi indented otherwise": ([*MULTI_573[:-1], "  fi", PRINT_558, *LATER_573], []),
+    "a fi behind the exit": ([*MULTI_573[:2], "  exit 1; fi", PRINT_558, *LATER_573], []),
+}
+# Not moved by a later block, before #573 either.
+HELD_573 = {
+    "a one-line if alone": ([CHECK_572, PRINT_558], []),
+    "a list": (['[ "$VALUE" = ANCHOR ] || exit 1', PRINT_558, *LATER_573, PRINT_558], []),
+    "a list, &&": ([TEST_572 + " && exit 1 || true", PRINT_558, *LATER_573], []),
+    "a list in a loop": (["for y in 1; do", TEST_572 + " && exit 1 || true", PRINT_558, *LATER_573, "done"], []),
+    "an if over lines": ([*MULTI_573, PRINT_558, *LATER_573], []),
+    "an if over lines behind another": (["if true; then " + MULTI_573[0], *MULTI_573[1:], PRINT_558, "fi"], []),
+}
+# The check stops the step only below it, or not at all: bash prints the value.
+PRINTS_573 = {
+    "inside the check's block": ([*MULTI_573[:2], "  " + PRINT_558, *MULTI_573[2:], *LATER_573], [3]),
+    "inside the check's block, its fi with a comment": (
+        ["if " + TEST_572 + "; then", "  " + PRINT_558, "  exit 1", "fi # no", *LATER_573], [2]),
+    "on the check's line": (["if " + TEST_572 + "; then " + PRINT_558 + "; exit 1; fi", *LATER_573], [1]),
+    "above the check": ([PRINT_558, CHECK_572, *LATER_573], [1]),
+    "above the check, in a loop": (["for y in 1 2; do", PRINT_558, CHECK_572, *LATER_573, "done"], [2]),
+    "between two checks, the first in a dead branch": (
+        ["if [ a = b ]; then", CHECK_572, "fi", PRINT_558, *MULTI_573], [4]),
+    "below a block that doesn't run": (["if [ a = b ]; then " + CHECK_572 + "; fi", PRINT_558, *LATER_573], [2]),
+    "below a loop left before it": (
+        ["while true; do", 'br"ea"k', CHECK_572, "done", PRINT_558, *LATER_573], [5]),
+    "below a loop left before it, a named break": (
+        ["b=break; while true; do $b; " + CHECK_572 + "; done", PRINT_558, *LATER_573], [2]),
+    "below a check that leaves a loop": (
+        ["for y in 1; do", "if " + TEST_572 + "; then br\\eak; exit 1; fi", "done", PRINT_558, *LATER_573], [4]),
+    "a check with no exit": (["if " + TEST_572 + "; then echo exit 1; fi", PRINT_558, *LATER_573], [2]),
+    "a check in a subshell": (["( " + CHECK_572 + " ) || true", PRINT_558, *LATER_573], [2]),
+    "a check in a pipeline": ([CHECK_572 + " | cat || true", PRINT_558, *LATER_573], [2]),
+    "a check in the background": ([CHECK_572 + " &", PRINT_558, *LATER_573], [2]),
+    "a check in a heredoc": (["cat > f <<'E'", CHECK_572, "E", PRINT_558, *LATER_573], [4]),
+    # The second heredoc is read as statements ("Not covered"): the opener's line is refused too.
+    "a check in a line's second heredoc": (
+        ["cat > f <<A <<B", "x", "A", CHECK_572, "B", PRINT_558, *LATER_573], [1, 6]),
+    "a check in a heredoc whose << is split": (
+        ["cat > f <\\", "<E", CHECK_572, "E", PRINT_558, *LATER_573], [1, 5]),
+    "a check in a heredoc whose delimiter a backslash joins": (
+        ["cat > f <<E", "x \\", "E", CHECK_572, "E", PRINT_558, *LATER_573], [6]),
+    "a check in quoted text, opened below a comment's backslash": (
+        ["true # \\", "x='", CHECK_572, "'", PRINT_558, *LATER_573], [5]),
+    "a check in quoted text": (["x='", CHECK_572, "'", PRINT_558, *LATER_573], [4]),
+}
+# bash stops before the print, but the end is the next `fi` alone on its line
+# ("Refused although harmless").
+HARMLESS_573 = {
+    "an if that names the text and is no check": (
+        ["if " + TEST_572 + "; then echo no; fi", CHECK_572, PRINT_558, *LATER_573], [3]),
+    "a block opened before the check": (["if true; then " + CHECK_572, PRINT_558, "fi"], [2]),
+    "a shift in the body": ([CHECK_572, PRINT_558, "if true; then", "  y=$((1<<2))", "fi"], [2]),
+    "a backslash at a heredoc's line end": (
+        ["cat > f <<'E'", "x \\", "E", CHECK_572, PRINT_558, *LATER_573], [5]),
+    "a # in a statement over lines": (["x='#", "'", CHECK_572, PRINT_558, *LATER_573], [4]),
+    "a << in text": (['echo "<<E" > f', CHECK_572, PRINT_558, *LATER_573], [3]),
+    # Checks the guard doesn't count (#572), so their end isn't asked for.
+    "a case": (['case "$VALUE" in ANCHOR) ;; *) exit 1;; esac', PRINT_558, *LATER_573], [2]),
+    "a loop": (["while " + TEST_572 + "; do exit 1; done", PRINT_558, *LATER_573], [2]),
+}
+
+
+def _run_573(lines: list[str]) -> tuple[list[int], int]:
+    """The lines refused with the entry, and how many entries applied."""
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    used: set = set()
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted(f["line"] for f in guard.audit_body(body, None, (entry,), used)), len(used)
+
+
+def _bash_prints_573(lines: list[str], root, value: str = "9Zq") -> bool:
+    script = root / "step.sh"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    said = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                          env={"PATH": "/usr/bin:/bin", "VALUE": value, "ANCHOR": "9Zq", "SUMMARY": "s"}, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=30)
+    return f"v={value}" in said.stdout + said.stderr
+
+
+@pytest.mark.parametrize("form", sorted(BODIES_573 | HELD_573))
+def test_issue_573_a_checks_block_ends_at_its_own_fi(form, tmp_path):
+    lines, refused = (BODIES_573 | HELD_573)[form]
+    assert not _bash_prints_573(lines, tmp_path), "bash stops before the print"
+    assert _run_573(lines) == (refused, 1)
+
+
+@pytest.mark.parametrize("form", sorted(PRINTS_573))
+def test_issue_573_a_print_the_check_does_not_stop_is_still_refused(form, tmp_path):
+    lines, refused = PRINTS_573[form]
+    assert _bash_prints_573(lines, tmp_path), "bash prints the value"
+    assert _run_573(lines) == (refused, 0)
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_573))
+def test_issue_573_refused_although_harmless(form, tmp_path):
+    lines, refused = HARMLESS_573[form]
+    assert not _bash_prints_573(lines, tmp_path), "bash stops before the print"
+    assert _run_573(lines) == (refused, 0)
+
+
+def test_issue_573_a_source_check_on_one_line_holds_whatever_block_follows():
+    for check in (CHECK_572, '[ "$VALUE" = ANCHOR ] || exit 1'):
+        names_found, used = _source_558([check, *LATER_573])
+        assert "VALUE" not in names_found and len(used) == 1
+
+
+@pytest.mark.parametrize("lines", [
+    lambda n: [CHECK_572, PRINT_558] * n,
+    lambda n: [CHECK_572, *LATER_573 * n],
+    lambda n: ["if true; then " * n + CHECK_572 + "; fi" * n, "fi"],
+    lambda n: ["; ".join([CHECK_572] * n), "fi"],
+    lambda n: [CHECK_572, 'cat "a" ' * n + '<<E "', "E", '"'],
+    lambda n: [CHECK_572, *["cat <<E > f", "a", "E"] * n],
+])
+def test_issue_573_the_end_of_a_check_is_read_in_linear_time(lines):
+    body = guard.Body(W_558, "Step", {}, lines(4000), 1)
+    start = time.process_time()
+    guard.checks_of(body).end_line("ANCHOR", 0)
+    assert time.process_time() - start < 10
