@@ -492,6 +492,30 @@ That reading finds a line by its text as the guard joins it, so another
 line of exactly the same text is read joined too -- in that reading only,
 and towards more findings, failing closed.
 
+A line with a carriage return is refused (`<carriage return>`, #554),
+wherever the guard reads the line as code: a shell line -- each physical
+line of a statement that runs over several --, a line of a heredoc whose
+delimiter is unquoted, and a line of a Python or Node heredoc. bash takes a
+carriage return for a character of the word it stands in, not for a blank
+or a line end: `cat <<'D'\\r` ends on a line that is exactly `D\\r`, not on
+`D`; `echo "$V" \\`, a carriage return, then `> f` is a print to the log
+and a second command, no line continuation; `shown\\r"$V"` is no call of
+the helper but one word, which bash names in its `command not found`; and
+Python and Node end a line at a lone carriage return (`# c\\rprint(v)`
+prints). The guard's readings split words and strip lines at any
+whitespace, a carriage return included, so none of them can be relied on
+to read such a line as bash does. A workflow file with CRLF line endings
+isn't concerned: YAML reads a block scalar's line breaks as line feeds. A
+carriage return reaches a body through a double-quoted scalar (`run:
+"...\\r\\n..."`) or a shell file beside an action, whose carriage returns
+are read as the file holds them: bash doesn't run a file with CRLF line
+endings as written either, and in one with mixed line endings ends a
+heredoc on another line than a reading with every line end a line feed
+would. Read as the data it is, and not refused: a carriage return inside a
+line of a heredoc whose delimiter is quoted and that feeds neither Python
+nor Node (`cat <<'EOF'`, then `a\\rb`), unless it stands at the line's start
+or end, blanks aside, where the guard's line readings would strip it.
+
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
 link, an image, a heading, a mention or a table cell. Every line whose output
@@ -1469,6 +1493,26 @@ finding, #557):
     word other than a name and a `]` after the `<<` (`a[1<<2]=x`,
     `a[1<<E+1]=x`) was before #557 -- keep the word on one line.
 
+Refused although harmless (the reading of a carriage return errs towards a
+finding, #554):
+
+  * a carriage return in a line that prints no value: at the end of a
+    statement or a comment (`true\\r`, `# note\\r`, `echo ok\\r`: bash runs
+    `true\\r`, a command it doesn't find, and prints `ok\\r`), inside a quote
+    (`echo "a\\rb"`), in a line of an unquoted heredoc (`cat <<EOF`, then
+    `a\\rb`) or of a Python or Node heredoc (`print("a")\\r`), also where
+    every line of the body ends in one, and a heredoc so ends on its
+    delimiter and the carriage return (`cat <<'D'\\r`, then `text\\r`, then
+    `D\\r`; `cat <<E\\`, a carriage return, then `E\\r`: the opener's line
+    is a `<heredoc delimiter>` as well, whose word runs on, #552, or holds
+    a backslash-quoted character, #542), and so every line of a shell
+    file beside an action that has CRLF line endings -- write line feeds
+    only; for a carriage return in the output, `printf 'a\\rb\\n'`;
+  * a carriage return at the start or the end, blanks aside, of a line of a
+    heredoc whose delimiter is quoted (`cat <<'EOF' > f`, then `text\\r`),
+    which is data to bash -- keep it inside the line, or write the file
+    with `printf`.
+
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
 """
@@ -2025,10 +2069,11 @@ def candidate_files(root: Path) -> list[Path]:
 
 def bodies_of(root: Path, path: Path) -> list[Body]:
     rel = path.relative_to(root).as_posix()
-    text = path.read_text(encoding="utf-8")
     if path.suffix == ".sh":
-        return [Body(rel, path.name, {}, text.split("\n"), 1)]
-    return step_bodies(rel, text)
+        # The file's own carriage returns kept, as bash reads them (#554):
+        # `read_text` would make a line feed of each, and of a CRLF one.
+        return [Body(rel, path.name, {}, path.read_bytes().decode("utf-8").split("\n"), 1)]
+    return step_bodies(rel, path.read_text(encoding="utf-8"))
 
 
 # --- one run body --------------------------------------------------------------
@@ -4231,6 +4276,31 @@ def logical_lines(lines: list[str]) -> list[Logical]:
                        fd_logged, summary)
         i += 1
     return out
+
+
+CARRIAGE_RETURN_NAME = "<carriage return>"
+
+
+def carriage_return_lines(lines: list[str], units: list[Logical]) -> list[int]:
+    """The physical lines with a carriage return that the reading `units` takes as code (#554).
+
+    bash reads a carriage return as a character of its word -- `<<'D'\\r`
+    ends on `D\\r`, a backslash before one escapes it and joins no line --
+    and Python and Node as a line end; the guard's readings strip it and
+    split at it as at a blank. So a line with one is refused wherever it is
+    code: a shell line, a line of an unquoted heredoc, a line of a Python or
+    Node heredoc. A line of a quoted heredoc that feeds neither (`data`) is
+    left to bash as the text it is, where no strip of the line drops the
+    carriage return -- one at the line's start or end, blanks aside, is
+    refused as well, so that no text the guard joins from lines (`strip`,
+    `tight_lines`) is that of a line with one. A heredoc's closing line
+    holds none: it is the name HEREDOC reads.
+    """
+    if not any("\r" in line for line in lines):
+        return []
+    data = {unit.index for unit in units if unit.lang == "data"}
+    return [i for i, line in enumerate(lines)
+            if "\r" in line and not (i in data and line.strip().count("\r") == line.count("\r"))]
 
 
 def indent_of(text: str) -> int:
@@ -8500,6 +8570,15 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 f"({', '.join(capped(n) for n in dict.fromkeys(evaluated))}), which eval reads as shell code -- a "
                 "line end, ';' or '$(...)' in it prints what it likes, masked or not. Keep values out of eval, "
                 "or add the line to ALLOWED with the reason it is constrained."))
+    for i in carriage_return_lines(body.lines, checker.units):
+        findings.append(finding(
+            body.path, body.first_line + i, body.step,
+            f"`{CARRIAGE_RETURN_NAME}`: this line holds a carriage return. bash reads it as a character of the "
+            "word it stands in -- a heredoc opened by <<'EOF' and a carriage return ends only on a line with "
+            "both, a backslash before one continues no line -- and Python and Node as a line end, while the "
+            "guard would read it as a blank, so it can't tell where a heredoc ends or what the line runs. Write "
+            "the body with line feeds only (a block scalar, `run: |`); for a carriage return in the output, "
+            "printf 'a\\rb\\n'."))
     for k, unit in enumerate(checker.units):
         if unit.lang == "sh" and not is_comment(unit.text) and opens_after_heredoc(unit.text) \
                 and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
