@@ -1084,15 +1084,15 @@ Not covered (each would need a parser this script doesn't have):
     64000, 10 s to over a minute before): `stray_at` counts what the text
     before a `<<` holds once per text (`_stray_marks`), and the walks read
     that text in place, not a copy of it per `<<` (`walk_prefix`). A line
-    of many case arms (`case x in x) a[1<<b]=x;; x) ...`, then `esac`)
-    still grows somewhat faster than linearly as a whole, no longer with
-    its shifts: `assignments` copies the rest of the line once per
-    assignment on it, #567 (seconds at 4000 arms, 40 s to a minute at 32000,
-    about two minutes before). A `$((` holding many parenthesised shifts
-    (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`) is read in linear time
-    (seconds at 8000, under a minute at 64000). Neither is read once per
-    `(` or `)` by `process_substitutions` any more, nor is a line of
-    thousands of `)` that close nothing, read in linear time since #553.
+    of many case arms (`case x in x) a[1<<b]=x;; x) ...`, then `esac`) is
+    read in linear time as a whole since #567 (some 5 s at 4000 arms, 35 s at
+    32000): `assignments` copied the rest of the line once per assignment on
+    it, and all the text before each `!`, and reads both in place now. A `$((`
+    holding many parenthesised shifts (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`)
+    is read in linear time (seconds at 8000, under a minute at 64000). Neither
+    is read once per `(` or `)` by `process_substitutions` any more, nor is a
+    line of thousands of `)` that close nothing, read in linear time since
+    #553.
     Lines of one statement each are read in linear time too, prints of a
     value included (`echo "v=$VALUE"` 32000 times, #564: `refused_before`
     walked over all the lines above each print before), except where one
@@ -1869,6 +1869,12 @@ ASSIGNMENT = re.compile(
     STATEMENT_START + r"(?:(?:local|readonly|export|declare|typeset)(?:\s+-\w+)*\s+)?" + TARGET + RHS)
 # A further assignment word after one (`a=1 x="$v"`).
 CHAINED = re.compile(r"\s+" + TARGET + RHS)
+# A command word after the last of them (`a=1 x="$v" cmd`), not a redirect or
+# a comment.
+COMMAND_WORD = re.compile(r"\s*(?![0-9]*[<>]|#)[^\s;&|()]")
+# Where a `!` may start a statement, up to that `!`: at the line's start,
+# after an operator or after a reserved word.
+BANG_START = re.compile(r"(?:^|[;&|(){]|\b(?:then|do|else|elif|if|while|until|time))\s*(?=!)")
 DECLARE_LIST = re.compile(r"""^\s*(?:local|readonly|declare|export|typeset)\b""")
 # `declare x=...`, `typeset x+=...`, `declare x[0]=...` (group 2: the subscript).
 DECLARED = re.compile(r"""\s([A-Za-z_][A-Za-z0-9_]*)(""" + SUBSCRIPT + r""")?(\+?)=("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;]*)""")
@@ -4761,15 +4767,19 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
             found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)))
     else:
         bare = unquoted(text, "x")
+        # The line is read in place, not copied per assignment (#567).
+        bangs: set[int] | None = None  # where a `!` may start a statement
         ends: list[int] | None = None  # where the line's commands end, and the reserved words of each
         reserved: dict[int, set[int]] = {}
         for m in ASSIGNMENT.finditer(text):
             opener = m.group(0)[0]
             if opener in "({)!" and bare[m.start()] != opener:
                 continue  # inside quotes or a `$(...)`: no statement starts there
-            if opener == "!" and not re.search(r"(?:^|[;&|(){]|\b(?:then|do|else|elif|if|while|until|time))\s*$",
-                                               bare[:m.start()]):
-                continue  # `[[ ! x=1 ]]` tests a string
+            if opener == "!":
+                if bangs is None:
+                    bangs = {b.end() for b in BANG_START.finditer(bare)}
+                if m.start() not in bangs:
+                    continue  # `[[ ! x=1 ]]` tests a string
             argument = False
             if (opener.isalpha() or opener in "{!") and WORD_OPENER.match(m.group(0)) and bare[m.start()] == opener:
                 # A reserved word only where a command may start: `echo do
@@ -4790,8 +4800,7 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
             # subshell, so it neither masks nor makes the name constant.
             # Assignment words before a command set its environment only
             # (`a=1 x="$v" cmd`): unknown too.
-            rest = bare[chain[-1].end():]
-            prefix = re.match(r"\s*(?![0-9]*[<>]|#)[^\s;&|()]", rest) is not None
+            prefix = COMMAND_WORD.match(bare, chain[-1].end()) is not None
             for c in chain:
                 indexed = text[c.end(1)] == "["
                 rhs = ("+" if c.group(2) or indexed else "") + c.group(3)
@@ -4801,8 +4810,11 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
         found.append((name, None))
     for statement, _, _ in statements_of(text):
         words = shell_words(statement)
-        while words and (words[0] in KEYWORDS or words[0] == "time" or re.match(TARGET, words[0])):
-            words.pop(0)
+        first = 0  # the command's first word
+        while first < len(words) and (words[first] in KEYWORDS or words[first] == "time"
+                                      or re.match(TARGET, words[first])):
+            first += 1
+        words = words[first:]
         if len(words) > 1 and words[0] in ("for", "select") and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", words[1]):
             found.append((words[1], None))  # `for x; do` and `for x do` too: x runs through "$@"
         if words and words[0] in READERS:

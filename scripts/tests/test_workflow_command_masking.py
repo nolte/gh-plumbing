@@ -8842,3 +8842,55 @@ OTHER_564 = [line.replace("VALUE", "OTHER") for line in REFUSAL_564]
 def test_issue_564_a_refusal_covers_the_prints_it_did(lines, refused):
     body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
     assert sorted({f["line"] for f in guard.audit_body(body, entries=())}) == refused
+
+
+# --- #567: the assignments of a line are read in place, not on copies of it ---
+
+# A character of four bytes makes a copy of a line that ends in it dear.
+TAIL_567 = "echo '" + "a" * 2000000 + "' \U00020000"
+ASSIGNMENTS_567 = {
+    "statements, a long tail": (32000, lambda n: "x=1; " * n + TAIL_567, [("x", "1")]),
+    "case arms, a long tail": (32000, lambda n: "case x in " + "x) a[1<<b]=x;; " * n + "esac; " + TAIL_567,
+                               [("a", "+x")]),
+    "after a !": (16000, lambda n: "! x=1; " * n, [("x", "1")]),
+    "one chain": (500000, lambda n: "x=1 " * n, [("x", "1")]),
+}
+
+
+@pytest.mark.parametrize("form", sorted(ASSIGNMENTS_567))
+def test_issue_567_many_assignments_on_one_line_are_read_in_linear_time(form):
+    # The rest of the line was copied per assignment, the text before it per
+    # `!`, and a chain's words were taken off its front one by one: 25 to 50 s
+    # on an idle machine before, 3 s at most since.
+    n, line, each = ASSIGNMENTS_567[form]
+    unit = guard.Logical(0, line(n), "sh")
+    start = time.process_time()
+    found = guard.assignments(unit)
+    assert time.process_time() - start < 12
+    assert found == each * n
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    # A `!` starts a statement at the line's start, after an operator and
+    # after a reserved word, blanks between or not.
+    ("! x=1", [("x", "1")]),
+    ("a;! x=1 &&  ! y=2 | ! z=3", [("x", "1"), ("y", "2"), ("z", "3")]),
+    ("if ! x=1; then\t! y=2; fi", [("x", "1"), ("y", "2")]),
+    ("{ ! x=1; }; ( ! y=2 )", [("x", "1"), ("y", "2")]),
+    ("time  ! x=1", [("x", "1")]),
+    # Elsewhere it is an argument.
+    ("[[ ! x=1 ]]", []),
+    ("a ! x=1; ! y=2", [("y", "2")]),
+    ("athen ! x=1", []),
+    ("! ! x=1", []),
+    ("'a;' ! x=1", []),
+    # A command word after the last assignment: they set its environment.
+    ("x=1 y=2 cmd; z=3", [("x", None), ("y", None), ("z", "3")]),
+    ("x=1 2cmd", [("x", None)]),
+    ("x=1 'a b'", [("x", None)]),
+    # A redirect, a comment or an operator is none.
+    ("x=1 2> f; y=2 > f; z=3 # c", [("x", "1"), ("y", "2"), ("z", "3")]),
+    ("x=1  && y=2  ", [("x", "1"), ("y", "2")]),
+])
+def test_issue_567_the_assignments_of_a_line_are_the_same(line, found):
+    assert guard.assignments(guard.Logical(0, line, "sh")) == found
