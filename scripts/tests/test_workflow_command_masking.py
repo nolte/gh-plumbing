@@ -8727,3 +8727,118 @@ def test_issue_576_the_audit_names_the_entry_as_stale(tmp_path):
           "          VALUE: ${{ inputs.value }}\n        run: |\n" + "".join(f"          {line}\n" for line in lines))
     findings, stale = guard.audit(tmp_path, (entry,))
     assert len(findings) == 1 and stale == [entry]
+
+
+# --- #564: the closers of a line, and the lines above a print, are read once --
+
+INTO_SUMMARY_564 = '>> "$GITHUB_STEP_SUMMARY"'
+TEE_ENV_564 = '| tee "$GITHUB_ENV"'
+CLOSERS_564 = {
+    "a group, piped": (4000, lambda n: ["{ echo a; } | cat; " * n, "true"]),
+    "a subshell in a group, piped": (4000, lambda n: ["{ ( echo a ) | cat; } | cat; " * n, "true"]),
+    "an if, piped": (4000, lambda n: ["if true; then echo a; fi | cat; " * n, "true"]),
+    "a loop, piped": (4000, lambda n: ["while read -r x; do echo a; done | cat; " * n, "true"]),
+    "a group, piped into tee": (4000, lambda n: ["{ echo a; } | tee f; " * n, "true"]),
+    "groups nested on the line, piped": (8000, lambda n: ["{ " * n + "echo a; " + "} | cat; " * n, "true"]),
+    "groups over lines, closed on one": (8000, lambda n: ["{"] * n + ["echo a", "} | cat; " * n, "true"]),
+    "groups nested over lines, piped": (24000, lambda n: ["{"] * n + ["echo a"] + ["} | cat"] * n),
+    "subshells nested over lines, into the summary":
+        (24000, lambda n: ["("] * n + ["echo a"] + [f") {INTO_SUMMARY_564}"] * n),
+}
+
+
+@pytest.mark.parametrize("form", sorted(CLOSERS_564))
+def test_issue_564_many_group_closers_are_read_in_linear_time(form):
+    # Each closer copied and searched the rest of its line, and listed every
+    # line of its group: over 15 s before, a second or two at most since.
+    n, lines = CLOSERS_564[form]
+    units = guard.logical_lines(lines(n))
+    start = time.process_time()
+    guard.redirected_groups(units)
+    assert time.process_time() - start < 8
+
+
+def test_issue_564_a_line_of_many_piped_groups_is_audited_in_linear_time():
+    # 20 s at 2000 and about a minute at 4000 before, about 5 s since.
+    start = time.process_time()
+    n, lines = CLOSERS_564["a group, piped"]
+    assert audit_lines(lines(n)) == []
+    assert time.process_time() - start < 30
+
+
+def test_issue_564_many_cats_on_one_line_are_searched_for_a_here_string_in_linear_time():
+    # Each `cat` searched the rest of the line for its `<<<`: over 20 s before.
+    start = time.process_time()
+    assert guard.print_words("{ true; } | cat; " * 100000) == []
+    assert time.process_time() - start < 8
+
+
+def test_issue_564_a_cat_reads_the_next_here_string_of_its_part():
+    line = "cat a cat b <<< c; cat <<< d; cat e; cat f <<< g"
+    ends = [line.index(text) for text in (" c;", " d;", " g")]
+    assert [(p.start(1), p.end()) for p in guard.print_words(line)] == [
+        (0, ends[0]), (6, ends[0]), (19, ends[1]), (30, ends[2]), (37, ends[2])]
+    # Only up to the end of the part asked for.
+    assert [(p.start(1), p.end()) for p in guard.print_words(line, 19, 35)] == [(19, ends[1])]
+
+
+def test_issue_564_many_prints_over_lines_are_read_in_linear_time():
+    # Each print of a value walked over all the lines above it for a refusal.
+    n = 24000
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [PRINT_558] * n, 1)
+    checker = guard.Checker(body, [body], (), set())
+    start = time.process_time()
+    assert not any(checker.refused_before("VALUE", k) for k in range(n))
+    assert time.process_time() - start < 5
+
+
+@pytest.mark.parametrize(("lines", "redirected", "envfile", "summary", "piped"), [
+    # The file stands after the first closer and before the second, whose
+    # group goes into `cat` only -- and the other way round.
+    (["{", "echo a", f"}} {TEE_ENV_564}; {{", "echo b", "} | cat"],
+     set(), {0, 1, 2}, set(), {0, 1, 2, 3, 4}),
+    (["{", "echo a", "} | cat; {", "echo b", f"}} {TEE_ENV_564}"], set(), {2, 3, 4}, set(), {0, 1, 2, 3, 4}),
+    # One match answers for both closers it stands behind, not for the third.
+    (["{", "{", "{", "echo a", f"}} | cat; }} {TEE_ENV_564}; }} | cat"],
+     set(), {1, 2, 3, 4}, set(), {0, 1, 2, 3, 4}),
+    # A match that starts inside an earlier one counts for a later closer.
+    (["{", "{", "echo a", f"}} | tee ( }} {TEE_ENV_564}"], set(), {0, 1, 2, 3}, set(), {0, 1, 2, 3}),
+    # Both files after one closer: the summary is read first.
+    (["true; {", "echo a", f"}} {TEE_ENV_564} | tee \"$GITHUB_STEP_SUMMARY\""],
+     {1}, set(), {0, 1, 2}, {0, 1, 2}),
+    # Nothing but blanks after the pipe: the next shell line with text, a comment too.
+    (["{", "echo a", "} |  ", "", TEE_ENV_564[2:]], set(), {0, 1, 2}, set(), {0, 1, 2}),
+    (["{", "echo a", "} |", "# x", TEE_ENV_564[2:]], set(), set(), set(), {0, 1, 2}),
+    (["{", "echo a", "} |"], set(), set(), set(), {0, 1, 2}),
+    # A statement before the opener or after the closer keeps its own line a log line.
+    (["true; {", "echo a", f"}} {INTO_SUMMARY_564}; true"], {1}, set(), {0, 1, 2}, set()),
+    (["true; { echo a; } " + INTO_SUMMARY_564 + "; true"], set(), set(), {0}, set()),
+    # A heredoc's line inside the group is no shell line.
+    (["true; {", "cat <<E", "a", "E", f"}} {TEE_ENV_564}"], set(), {0, 1, 3}, set(), {0, 1, 3}),
+    # Nested subshells over lines: the inner one only, then both.
+    (["(", "(", "echo a", ') >> "$GITHUB_ENV"', ")"], set(), {1, 2, 3}, set(), set()),
+    (["(", "(", "echo a", ') >> "$GITHUB_ENV"', f") {INTO_SUMMARY_564}"],
+     set(), {1, 2, 3}, {0, 1, 2, 3, 4}, set()),
+])
+def test_issue_564_each_closer_sends_its_group_where_it_did(lines, redirected, envfile, summary, piped):
+    assert guard.redirected_groups(guard.logical_lines(lines)) == (redirected, envfile, summary, piped)
+
+
+REFUSAL_564 = ["if [[ \"$VALUE\" == *[[:cntrl:]]* || \"$VALUE\" == *'##['* ]]; then", "  exit 1", "fi"]
+OTHER_564 = [line.replace("VALUE", "OTHER") for line in REFUSAL_564]
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    ([PRINT_558, *REFUSAL_564, PRINT_558], [1]),  # only below its `fi`
+    ([*OTHER_564, PRINT_558], [4]),
+    ([*OTHER_564, *REFUSAL_564, PRINT_558], []),
+    # The first refusal that holds counts: one without its `exit`, then one with it.
+    ([REFUSAL_564[0], "  true", "fi", PRINT_558, *REFUSAL_564, PRINT_558], [4]),
+    # An assignment after a refusal voids it, also below the print; a later refusal holds.
+    ([*REFUSAL_564, PRINT_558, 'VALUE="$1"'], [4]),
+    ([*REFUSAL_564, PRINT_558, 'VALUE="$1"', *REFUSAL_564, PRINT_558], [4]),
+    (['VALUE="$1"', *REFUSAL_564, PRINT_558], []),
+])
+def test_issue_564_a_refusal_covers_the_prints_it_did(lines, refused):
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    assert sorted({f["line"] for f in guard.audit_body(body, entries=())}) == refused

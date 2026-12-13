@@ -1051,9 +1051,6 @@ Not covered (each would need a parser this script doesn't have):
     Written to the summary, `env` and `printenv` are `<command output>`,
     the others pass; written to an env file (`env >> "$GITHUB_OUTPUT"`),
     each value line becomes an entry;
-  * a time bound for subshells over lines nested in one another: their
-    summary group reading (#520) grows faster than linearly with the
-    nesting depth;
   * an alias or a `BASH_ALIASES` name on the mask path spelled in ANSI-C
     quoting (`alias $'sh\\x6fwn=echo'`, `declare
     $'BASH_ALIAS\\x45S[shown]=echo'`, also through `read -r`, `printf -v`
@@ -1064,11 +1061,12 @@ Not covered (each would need a parser this script doesn't have):
     of statements on a line that print (`/bin/echo "$VALUE"; ` 4000 times:
     a few seconds, #553 -- the line's process substitutions, its prints and
     the statements before each one are read once per line, not once per
-    pipeline of it; a line of many groups that are piped on, `{ echo a; } |
-    cat; ` thousands of times, is still read in quadratic time, by
-    `segment_dest`, #564), in the number
-    of `<<` on a line where they stand in a quote, a backtick, an array
-    subscript or a `$[` read flat (`echo "`, then `<<a ` 2000 times, then
+    pipeline of it), in the number of groups that close on a line, piped on
+    or written to a file, and in how deep they nest, on one line or over
+    lines (`{ echo a; } | cat; ` 4000 times: a few seconds, #564 -- what
+    follows each closer is searched in one pass over the line, `LineRest`),
+    in the number of `<<` on a line where they stand in a quote, a backtick,
+    an array subscript or a `$[` read flat (`echo "`, then `<<a ` 2000 times, then
     `"`: under a second) -- on a line joined at a continuation inside a
     word too, read as bash joins it with the scan carried from one `<<` to
     the next (`scan_prefix`: `x=\\`, then `1 a[` and `1<<b` 2000 times: about
@@ -1094,7 +1092,14 @@ Not covered (each would need a parser this script doesn't have):
     (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`) is read in linear time
     (seconds at 8000, under a minute at 64000). Neither is read once per
     `(` or `)` by `process_substitutions` any more, nor is a line of
-    thousands of `)` that close nothing, read in linear time since #553;
+    thousands of `)` that close nothing, read in linear time since #553.
+    Lines of one statement each are read in linear time too, prints of a
+    value included (`echo "v=$VALUE"` 32000 times, #564: `refused_before`
+    walked over all the lines above each print before), except where one
+    name is assigned on many lines and printed on many (`x=1`, then `echo
+    "$x"`, 1000 times: some 20 s; `x="$(shown "$VALUE")"` in its place:
+    seconds at 4000): `clean_shell` reads every assignment to the name once
+    per print of it;
   * a comment inside a backtick that ends in a backslash (``x=`x=a #
     c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
     bash ends the comment at the line end and reads the next line as a
@@ -5412,6 +5417,9 @@ def print_words(text: str, a: int = 0, b: int | None = None, assigning: bool = F
     b = len(text) if b is None else b
     words, bare = _print_word_texts(text)
     out = []
+    # The `<<<` found last, and where the search for it started: it answers for
+    # every `cat` before it, and none found for one is none for the next (#564).
+    here, read = None, a
     for w in SHELL_WORD.finditer(words, a, b):
         plain = re.sub(r"""\$(?=['"])""", "", text[w.start():w.end()])
         plain = re.sub(r"\\(.)", r"\1", plain).replace('"', "").replace("'", "")
@@ -5421,7 +5429,8 @@ def print_words(text: str, a: int = 0, b: int | None = None, assigning: bool = F
         if name in ("echo", "printf"):
             out.append(PrintWord(name, w.start(), w.end()))
         elif name == "cat":
-            here = HERE_STRING.search(bare, w.end(), b)
+            if read == a or (here and here.start() < w.end()):
+                here, read = HERE_STRING.search(bare, w.end(), b), w.end()
             if here:
                 out.append(PrintWord("echo", w.start(), here.end()))
     return out
@@ -5806,8 +5815,56 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     return [logged[i] for i in sorted(logged)]
 
 
-def segment_dest(segments: list[tuple[str, str, str]], i: int, units: list[Logical], k: int) -> str:
-    """Where the closer segment i of unit k sends its group's output."""
+class LineRest:
+    """What follows each statement of shell unit k, searched in one pass over the line (#564).
+
+    Read per closer, the rest of the line was copied and searched once for
+    each of them. `search` is asked in the order of the statements: a match
+    found for one answers for every later one it still stands behind, and
+    the next search goes on from there. A statement's separator holds no
+    word character, so a pattern reads the rest in place as it would a copy.
+    """
+
+    def __init__(self, units: list[Logical], k: int, segments: list[tuple[str, str, str]]):
+        self.units, self.k, self.text = units, k, units[k].text
+        # Where the text after statement i starts.
+        self.starts = list(accumulate(len(text) + len(separator) for text, _, separator in segments))
+        self.end = len(self.text.rstrip())
+        # The last statement with a word of its own.
+        self.last = max((i for i, (_, bare, _) in enumerate(segments) if bare.strip()), default=-1)
+        self.found: dict[re.Pattern, int] = {}  # where the match found last starts; behind the line: none is left
+
+    def search(self, pattern: re.Pattern, i: int) -> bool:
+        """`pattern` matches after statement i, on this line or -- where nothing follows -- on the next shell line."""
+        at = self.starts[i]
+        if at >= self.end:
+            following = (self.units[j] for j in range(self.k + 1, len(self.units)))
+            return pattern.search(next((u.text for u in following if u.lang == "sh" and u.text.strip()), "")) is not None
+        if self.found.get(pattern, -1) < at:
+            m = pattern.search(self.text, at)
+            self.found[pattern] = m.start() if m else len(self.text)
+        return self.found[pattern] < len(self.text)
+
+
+class LineSpans:
+    """Runs of lines, marked on a difference array: nested groups cover each line once, not once per group (#564)."""
+
+    def __init__(self, units: list[Logical]):
+        self.units = units
+        self.cover = [0] * (len(units) + 1)
+
+    def add(self, first: int, last: int) -> None:
+        if first <= last:
+            self.cover[first] += 1
+            self.cover[last + 1] -= 1
+
+    def shell_lines(self) -> set[int]:
+        return {m for m, (unit, covered) in enumerate(zip(self.units, accumulate(self.cover)))
+                if covered and unit.lang == "sh"}
+
+
+def segment_dest(segments: list[tuple[str, str, str]], i: int, rest: LineRest) -> str:
+    """Where the closer segment i of a line sends its group's output."""
     text = segments[i][0]
     if SUMMARY_FILE.search(text) or SUMMARY_TEE.search(text):
         return "summary"
@@ -5816,12 +5873,9 @@ def segment_dest(segments: list[tuple[str, str, str]], i: int, units: list[Logic
     if segments[i][2] == "|":
         # A pipeline: where its tee writes, on this line or -- after a
         # trailing `|` -- on the next shell line.
-        rest = "".join(seg[0] + seg[2] for seg in segments[i + 1:])
-        if not rest.strip():
-            rest = next((u.text for u in units[k + 1:] if u.lang == "sh" and u.text.strip()), "")
-        if SUMMARY_TEE.search(rest):
+        if rest.search(SUMMARY_TEE, i):
             return "summary"
-        if ENV_FILE.search(rest):
+        if rest.search(ENV_FILE, i):
             return "envfile"
         return "pipe"
     if STDOUT_ELSEWHERE.search(segments[i][1]):
@@ -5897,11 +5951,13 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
             envfile.add(m)
         if d:
             summary.add(m)
+    spans = into_redirect, into_env, into_summary, into_pipe = [LineSpans(units) for _ in range(4)]
     stack: list[tuple[int, bool]] = []
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
+        rest = LineRest(units, k, segments)
         leading = True  # no statement before this one on the line, carried: read per segment it was quadratic (#553)
         for i, (_, bare, _) in enumerate(segments):
             opens, closes = segment_role(bare)
@@ -5909,24 +5965,21 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
             stack += [(k, first)] * opens
             for c in range(closes):
                 # Only the last closer of `} }` carries the segment's redirect.
-                dest = segment_dest(segments, i, units, k) if c == closes - 1 else "log"
+                dest = segment_dest(segments, i, rest) if c == closes - 1 else "log"
                 if not stack:
                     break  # unattributed; a summary closer is reported by audit_body
                 opened, first = stack.pop()
                 pipes = c == closes - 1 and segments[i][2] == "|"
                 if not pipes and dest not in ("envfile", "summary"):
                     continue  # not read: a closer into a file or the log stays linear (#520)
-                members = [m for m in range(opened, k + 1) if units[m].lang == "sh"]
                 if pipes:
-                    piped.update(members)
-                if dest not in ("envfile", "summary"):
-                    continue
+                    into_pipe.add(opened, k)
                 if dest == "envfile":
-                    envfile.update(members)
-                    continue
-                summary.update(members)
-                last = not any(seg[1].strip() for seg in segments[i + 1:])
-                redirected.update(m for m in members if (m != opened or first) and (m != k or last))
+                    into_env.add(opened, k)
+                elif dest == "summary":
+                    into_summary.add(opened, k)
+                    # The opener's line only if it starts with it, the closer's if nothing follows it.
+                    into_redirect.add(opened if first else opened + 1, k if rest.last <= i else k - 1)
     # A subshell over lines (#520): its `(` on an earlier line, its `)` with
     # a summary or env-file write after it in the statement (`( echo "$v"`,
     # then `true ) >> "$GITHUB_STEP_SUMMARY"`) -- every shell line between
@@ -5945,12 +5998,13 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 opened = parens.pop()
                 if opened == k:
                     continue
-                rest = segments[i + 1][0] if i + 1 < len(segments) else ""
-                members = [m for m in range(opened, k + 1) if units[m].lang == "sh"]
-                if SUMMARY_FILE.search(rest) or SUMMARY_TEE.search(rest):
-                    summary.update(members)
-                if ENV_FILE.search(rest):
-                    envfile.update(members)
+                after = segments[i + 1][0] if i + 1 < len(segments) else ""
+                if SUMMARY_FILE.search(after) or SUMMARY_TEE.search(after):
+                    into_summary.add(opened, k)
+                if ENV_FILE.search(after):
+                    into_env.add(opened, k)
+    for lines, marked in zip((redirected, envfile, summary, piped), spans):
+        lines |= marked.shell_lines()
     # A line inside such a group that sends its own stdout to stderr prints to
     # the log after all: the log rule keeps reading it -- also one with such
     # a print inside a command substitution (`x=$(echo "$V" >&2)`, #515).
@@ -5994,10 +6048,11 @@ def unattributed_summary_closers(units: list[Logical]) -> list[int]:
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
+        rest = LineRest(units, k, segments)
         for i, (_, bare, _) in enumerate(segments):
             opens, closes = segment_role(bare)
             depth += opens
-            if closes > depth and segment_dest(segments, i, units, k) == "summary":
+            if closes > depth and segment_dest(segments, i, rest) == "summary":
                 out.append(k)
             depth = max(depth - closes, 0)
     return out
@@ -7658,6 +7713,10 @@ class Checker:
         self._bindings: tuple[bool, list] | None = None
         # Where an entry's `after` check ends, read once per check text (#558).
         self._after_ends: dict[str, int | None] = {}
+        # The refusals' lines by the name they read, and the unit the first
+        # that holds for a name ends at (`refused_before`, #564).
+        self._refusals: dict[str, list[int]] | None = None
+        self._refused_from: dict[str, int] = {}
         # A binder names its target at run time, a command word is built at
         # run time, an alias is defined, or a trap runs code built at run
         # time or an `eval` or trap code nested beyond EVAL_DEPTH
@@ -7962,16 +8021,24 @@ class Checker:
         return True
 
     def refused_before(self, name: str, k: int) -> bool:
-        for j in range(k):
-            m = REFUSAL.match(self.units[j].text)
-            if not (m and m.group(1) == name and self.units[j].lang == "sh"):
-                continue
-            end = block_end(self.units, j)
+        """A refusal of `name` ends above unit k, with no assignment to the name after it.
+
+        Where the first such refusal ends is read once per name, not per
+        print: each walked over all the lines above it (#564).
+        """
+        if name not in self._refused_from:
+            if self._refusals is None:
+                self._refusals = {}
+                for j, unit in enumerate(self.units):
+                    m = REFUSAL.match(unit.text) if unit.lang == "sh" else None
+                    if m:
+                        self._refusals.setdefault(m.group(1), []).append(j)
             # Any later assignment counts, not just one before k: inside a
             # loop it can run before the print on the next pass.
-            if end < k and refuses(self.units, j) and not any(a > j for a, _ in self.assigned.get(name, [])):
-                return True
-        return False
+            assigned = max((a for a, _ in self.assigned.get(name, [])), default=-1)
+            self._refused_from[name] = min((block_end(self.units, j) for j in self._refusals.get(name, [])
+                                            if j >= assigned and refuses(self.units, j)), default=len(self.units))
+        return self._refused_from[name] < k
 
     @staticmethod
     def _is_mask(rhs: str | None) -> bool:
