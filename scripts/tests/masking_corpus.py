@@ -20,7 +20,7 @@ oracle couldn't tell the two apart. Nor does it hold Python or Node heredocs
 docstring's "Not covered" says about those has no entry here.
 
 A false accept the guard is known to have is a Gap: an open issue's
-(`#566-...`) or one the guard's docstring names under "Not covered"
+(`#571-...`) or one the guard's docstring names under "Not covered"
 (`doc-...`). A gap doesn't excuse a body for holding its form. It rewrites the
 form into one the guard reads (`pattern`, `neutral`), and the body is excused
 only where the rewritten one still prints the value and is refused -- so the
@@ -149,16 +149,12 @@ _TO_QUOTED = (r"(?:\$\(\([^\n\"']*?\)\)|\$\([^()\n\"']*\)|\\\n|(?!\$\()[^\n])*?"
 _QUOTED_PAREN = r"\\?[()]"
 _COMPOUND = (r"(?:\{\s(?:(?!\{\s).)*?\}|if\s(?:(?!\bif\s).)*?\bfi\b|case\s(?:(?!\bcase\s).)*?\besac\b"
              r"|(?:for|while|until)\s(?:(?!\b(?:for|while|until)\s).)*?\bdone\b)")
-_CAT = r"(?:/bin/)?cat\b"
 _CLOSER = r"(?:\}|\)|\b(?:fi|done|esac)\b)"
 # What follows a group's closer and sends the group's output to stderr.
 _TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
               r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
 
 GAPS = (
-    Gap("#566-then-do", 'echo then "$VALUE"',
-        r"(?:(?<=[^\s;&|(])|(?<=\\[;&|(]))((?:[ \t]|\\\n)+)(?:then|do)(?=[\s;&|)<>])", r"\1a"),
-    Gap("#566-redirect-before-reader", '2>&1 cat <(echo "$VALUE")', f"((?:{_REDIRECT})+)({_CAT})", r"\2 \1"),
     Gap("#571-other-whitespace", STATEMENTS["other-whitespace"], r"[\u00a0\f\v]+(?=\w*=)", "", prints=True),
     unrun("#572-quoted-argument", "echo '{c}' > /dev/null", r"\b(?:echo|printf '%s'|test) '[^'\n]*"),
     unrun("#572-quoted-assignment", "x='{c}'", r"\bx='[^'\n]*"),
@@ -216,16 +212,6 @@ GAPS = (
     statement("program-message"),
     # Found by this corpus.
     Gap("#581-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
-    Gap("#580-assignment-before-reader", 'x=a cat <(echo "$VALUE")',
-        r"\b\w+(?:\[[^]\n]*\])?\+?="
-        r"(?:\$?\([^()\n]*\)|`[^`\n]*`|\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'`;&|()])*[ \t]+"
-        f"(?={_CAT})", ""),
-    Gap("#580-condition-before-reader", 'if cat <(echo "$VALUE"); then :; fi',
-        rf"\b((?:if|elif|while|until)\s+)(?=(?:(?:[!{{]|time)\s+)*{_CAT})", r"\1true; "),
-    Gap("#580-function-keyword-before-reader", 'function f1 { cat <(echo "$VALUE"); }; f1',
-        rf"\bfunction (\w+)(?=\s+\{{\s+{_CAT})", r"\1()"),
-    Gap("#580-reader-spelled-otherwise", 'command cat <(echo "$VALUE")',
-        r"(?:\b(?:command|env) |\\)cat\b|\"cat\"", "cat"),
     Gap("#582-comment-backslash", 'echo a > f # b \\\necho "$VALUE"', r"(#[^\n]*)\\$", r"\1"),
     Gap("#581-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
         rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),

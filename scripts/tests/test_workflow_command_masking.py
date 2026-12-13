@@ -7931,3 +7931,156 @@ def test_issue_569_the_marks_are_told_in_linear_time(lines):
     start = time.process_time()
     assert guard.marks_quotes(body)
     assert time.process_time() - start < 10
+
+
+# --- a reserved word as an argument, a `cat` behind other words (#566) ------------
+
+HIDDEN_566 = {
+    "then": ['echo then "$VALUE"'],
+    "do": ['echo do "$VALUE"'],
+    "do in a stage": ['true | echo do "$VALUE" | cat'],
+    "then later": ['printf \'%s\\n\' a then b "$VALUE"'],
+    "do in a word": ['echo a-do "$VALUE"'],
+    "do beside a substitution": ['echo "$(true)" do "$VALUE"'],
+    "then after another print word": ['echo then echo do "$VALUE"'],
+    "do after a quoted command": ['"echo" do "$VALUE"'],
+    "do after time": ['time echo do "$VALUE"'],
+    "do after a redirect": ['2>&1 echo do "$VALUE"'],
+    "do after if": ['if echo do "$VALUE"; then :; fi'],
+    "do in a for NAME do": ['set -- a; for y do echo do "$VALUE"; done'],
+    "do in a stage's for NAME do": ['set -- a; true | for y do echo do "$VALUE"; done'],
+    "do after a [[ ]]": ['if [[ a == a ]] then echo do "$VALUE"; fi'],
+    "do after a group": ['if { true; } then echo do "$VALUE"; fi'],
+    "do in a function": ['function f { echo do "$VALUE"; }; f'],
+    "do in a coproc": ['coproc echo a do "$VALUE" >&2; wait'],
+    "do in a named coproc": ['coproc N { echo do "$VALUE" >&2; }; wait'],
+    "then in a substitution": ['x=$(echo then "$VALUE" >&2)'],
+    "then before the redirect": ['x=$(echo then "$VALUE" a >&2)'],
+    "do in a group to a file": ['{ echo do "$VALUE" >&2; } > f'],
+    "a redirect before the cat": ['2>&1 cat <(echo "$VALUE")'],
+    "a file redirect before the cat": ['2> f cat <(echo "$VALUE")'],
+    "two redirects before the cat": ['3>&1 2> f cat < <(echo "$VALUE")'],
+    "the substitution before the cat": ['< <(echo "$VALUE") cat'],
+    "a redirect before the cat in a stage": ['true |& 2>&1 cat <(echo "$VALUE")'],
+    "a redirect before the cat and do": ['2>&1 cat <(echo do "$VALUE")'],
+    "an assignment before the cat": ['x=a cat <(echo "$VALUE")'],
+    "if cat": ['if cat <(echo "$VALUE"); then :; fi'],
+    "if ! cat": ['if ! cat <(echo "$VALUE"); then :; fi'],
+    "until cat": ['until cat <(echo "$VALUE"); do :; done'],
+    "function { cat": ['function f1 { cat <(echo "$VALUE"); }; f1'],
+    "command cat": ['command cat <(echo "$VALUE")'],
+    "env cat": ['env -i /bin/cat <(echo "$VALUE")'],
+    "a quoted cat": ['"cat" <(echo "$VALUE")'],
+    "an escaped cat": ['\\cat <(echo "$VALUE")'],
+}
+
+
+@pytest.mark.parametrize("form", sorted(HIDDEN_566))
+def test_issue_566_a_print_behind_an_argument_or_before_a_cat_is_read(form):
+    # bash prints the value from each.
+    assert "VALUE" in audit_lines(HIDDEN_566[form])
+
+
+# With `f=/dev/stderr` and the value in `x` from an earlier step's
+# `$GITHUB_ENV`, bash prints it: `echo do f=a` assigns nothing.
+@pytest.mark.parametrize("word", ["then", "do", "else", "if", "while", "time", "!", "{"])
+def test_issue_566_an_assignment_after_an_argument_makes_no_constant_and_no_file_target(word):
+    assert "VALUE" in audit_lines([f"echo {word} f=a", 'echo "v=$VALUE" > "$f"'])
+    assert audit_lines([f"echo a {word} x=a", 'echo "v=$x"']) == ["x"]
+
+
+@pytest.mark.parametrize("lines", [
+    ['if [[ $x == echo ]] then y="$VALUE"; fi'],
+    ['for echo do y="$VALUE"; done'],
+    ['if echo a; then y="$VALUE"; fi'],
+    ['while echo a; do y="$VALUE"; done'],
+    ['echo do "$VALUE" > f'],
+    ['2>&1 cat <(echo "$VALUE") > f'],
+    ['diff <(echo "$VALUE") f'],
+    ['cat f | diff - <(echo "$VALUE")'],
+    ['mapfile -t a < <(echo "$VALUE"); cat f'],
+    ['true; x=a cat <(echo a); y="$VALUE"'],
+    ['echo a; y="$VALUE', 'b"'],
+    [HELPER, 'echo then "v=$(shown "$VALUE")"'],
+])
+def test_issue_566_a_harmless_line_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["if true; then x=a; else x=b; fi"],
+    ["if ! x=a; then x=b; fi"],
+    ["if [[ a == b ]] then x=a; fi"],
+    ["if { true; } then x=a; fi"],
+    ["if if true; then true; fi then x=a; fi"],
+    ["for y do x=a; done"],
+    ["time { x=a; }"],
+    ["true 2>&1; { x=a; }"],
+    ["function f { x=a; }; f"],
+    ["f() { x=a; }; f"],
+    ["coproc N { x=a; }"],
+    ["case a in a) { x=a; };; esac"],
+])
+def test_issue_566_an_assignment_after_a_reserved_word_stays_a_constant(lines):
+    assert audit_lines([*lines, 'echo "v=$x"']) == []
+
+
+@pytest.mark.parametrize("lines, named", [
+    (['diff <(echo "v=$VALUE") cat'], ["VALUE"]),
+    (['mapfile -t cat < <(echo "v=$VALUE")'], ["VALUE"]),
+    (['diff <(echo "v=$VALUE") f # no cat'], ["VALUE"]),
+    (['x=/bin/cat diff <(echo "v=$VALUE")'], ["VALUE"]),
+    (["echo do x=a", "x=b", 'echo "v=$x"'], ["x"]),
+    (["echo { x=a", "x=b", 'echo "v=$x"'], ["x"]),
+    (["awk '", "a { x=1 }", "' f", "x=b", 'echo "v=$x"'], ["x"]),
+    (["cmd=(a do x=a)", "x=b", 'echo "v=$x"'], ["x"]),
+    (['true | echo a; y="$VALUE', 'b"'], ["VALUE"]),
+    (['( cat >&2 ) <<< a; cat <(echo a); y="$VALUE"'], ["VALUE"]),
+])
+def test_issue_566_refused_although_harmless(lines, named):
+    # "Refused although harmless".
+    assert audit_lines(lines) == named
+
+
+@pytest.mark.parametrize("lines", [
+    ['( cat >&2 ) <<< "$VALUE" > f; x=a cat <(echo a)'],
+    ['( cat >&2 ) <<< "$VALUE" > f; < <(echo do.x > "$f") cat"$y"'],
+    ['{ echo do a >&2; } > f; ( cat >&2 ) <<< "$VALUE"'],
+    ['cat"$y" <(echo "$VALUE")'],
+    ['echo VALUE=b then VALUE=a', 'echo "$VALUE"'],
+])
+def test_issue_566_what_was_refused_stays_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("words, reserved", [
+    ("then do x then", [0, 5]),
+    ("echo then", []),
+    ("if ! time -p { x", [0, 3, 5, 10, 13]),
+    ("[[ do == then ]] then x", [17]),
+    ("for do do x do", [7]),
+    ("for x in do", []),
+    ("function f { x {", [11]),
+    ("coproc N { x", [9]),
+    ("coproc echo a do", []),
+    ("fi then x", [0, 3]),
+    ("", []),
+    ("[[ a", []),
+    ("for", []),
+    ("coproc", []),
+])
+def test_issue_566_reserved_words(words, reserved):
+    assert guard.reserved_words(words, 0, len(words)) == reserved
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "echo " + "do " * n + '"$VALUE"',
+    lambda n: "echo do a; " * n,
+    lambda n: "x=a cat " + "<(echo a) " * n,
+    lambda n: "2>&1 " + "cat " * n + '<(echo "$VALUE")',
+    lambda n: "echo " + "then x=a " * n,
+])
+def test_issue_566_many_words_on_one_line_are_read_in_linear_time(line):
+    start = time.process_time()
+    audit_lines([line(4000)])
+    assert time.process_time() - start < 20
