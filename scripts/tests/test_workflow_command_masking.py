@@ -1369,6 +1369,9 @@ def test_a_source_entry_goes_stale_with_its_check(tmp_path):
     findings, stale = guard.audit(tmp_path, (entry,))
     assert len(findings) == 1 and stale == [entry], "a comment is not a check"
     write(tmp_path, REL, workflow(': check-line\necho "::error::$VALUE"'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry], "the words of a no-op are not a check (#558)"
+    write(tmp_path, REL, workflow('test check-line\necho "::error::$VALUE"'))
     assert guard.audit(tmp_path, (entry,)) == ([], [])
 
 
@@ -7245,3 +7248,171 @@ def test_issue_554_a_carriage_return_is_read_in_every_reading_of_the_body():
 def test_issue_554_a_body_without_a_carriage_return_is_read_as_before():
     assert guard.carriage_return_lines(["cat <<'D'", "a", "D", "true"], []) == []
     assert lines_554(["cat <<'D'", "D", 'echo "$VALUE"']) == [(3, guard.LEADING), (3, "VALUE")]
+
+
+# --- #558: an ALLOWED check named where nothing runs it ----------------------
+
+W_558 = ".github/workflows/reusable-w.yaml"
+CHECK_558 = 'if [ "$VALUE" = "$ANCHOR" ]; then exit 1; fi'
+PRINT_558 = 'echo "v=$VALUE"'
+# The lines before the print, by form: none of them runs a check in bash.
+NO_CHECK_558 = {
+    "unquoted heredoc": ["cat > f <<EOF", CHECK_558, "EOF"],
+    "quoted heredoc": ["cat > f <<'EOF'", CHECK_558, "EOF"],
+    "tab-stripped heredoc": ["cat > f <<-'EOF'", "\t" + CHECK_558, "\tEOF"],
+    "no-op argument, quoted": [": 'ANCHOR'"],
+    "no-op argument, bare": [": ANCHOR"],
+    "no-op argument, the check's own text": [': if [ "$VALUE" = "$ANCHOR" ]'],
+    "true": ["true ANCHOR"],
+    "false": ["false ANCHOR || :"],
+    "no-op after a reserved word": ["if true 'ANCHOR'; then :; fi"],
+    "no-op after !": ["! : ANCHOR"],
+    "no-op in a group": ["{ : ANCHOR; }"],
+    "trailing comment of a no-op": ["true # ANCHOR"],
+    "trailing comment of a command": ['[ "$VALUE" = x ] && exit 1 # ANCHOR'],
+    "python trailing comment": ["python3 - <<'PY'", "pass  # ANCHOR", "PY"],
+    "node trailing comment": ["node - <<'JS'", "void 0 // ANCHOR", "JS"],
+    "node block comment": ["node - <<'JS'", "void 0 /* ANCHOR */", "JS"],
+}
+# The lines before the print that do run a check: the entry holds.
+CHECK_LINES_558 = {
+    "one line": [CHECK_558],
+    "a block": ['if [ "$VALUE" = "$ANCHOR" ]; then', "  exit 1", "fi"],
+    "a test and an exit": ['[ "$VALUE" != "$ANCHOR" ] || exit 1'],
+    "after a no-op on the line": ["true; " + CHECK_558],
+    "before a no-op on the line": [CHECK_558 + "; : 'ANCHOR'"],
+    "with a trailing comment": [CHECK_558 + " # ANCHOR"],
+    "below a no-op that names it": [": 'ANCHOR'", CHECK_558],
+    "below a heredoc that names it": ["cat > f <<'EOF'", "ANCHOR", "EOF", CHECK_558],
+    "piped from a no-op": [": | " + CHECK_558],
+    "python": ["python3 - <<'PY'", "import os, sys",
+               'sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])  # refuse', "PY"],
+    "python, a # inside a string": ["python3 - <<'PY'", "import os, sys",
+                                    'sys.exit("# x" and os.environ["VALUE"] == os.environ["ANCHOR"])', "PY"],
+    "node": ["node - <<'JS'", "/* refuse */ if (process.env.VALUE === process.env.ANCHOR) process.exit(1) // x",
+             "JS"],
+}
+# Checks bash does run, which the guard no longer reads as one ("Refused
+# although harmless", #558).
+HARMLESS_558 = {
+    "an inner shell's heredoc": ["bash <<'EOF'", CHECK_558, "EOF"],
+    "an inner shell's heredoc, -s": ["bash -s <<'EOF'", CHECK_558, "EOF"],
+    "sh's heredoc": ["sh <<'EOF'", CHECK_558, "EOF"],
+    "a no-op's expansion": [': "${ANCHOR:?}"'],
+    "a no-op's substitution": ['true "$(if [ "$VALUE" = "$ANCHOR" ]; then kill $$; fi)"'],
+    "python, a # in a string from the line before": [
+        "python3 - <<'PY'", "import os, sys", 'x = """',
+        'a # """; sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])', "PY"],
+    "node, // in a regex's class": [
+        "node - <<'JS'", 'if (/[ //]/.test(" ") && process.env.VALUE === process.env.ANCHOR) process.exit(1)', "JS"],
+}
+
+
+def _after_558(before: list[str]) -> tuple[list[str], set]:
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558], 1)
+    used: set = set()
+    found = guard.audit_body(body, None, entries=(entry,), used=used)
+    return [f["message"].split("`")[1] for f in found], used
+
+
+def _source_558(origin_lines: list[str]) -> tuple[list[str], set]:
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", "ANCHOR"))
+    origin = guard.Body(W_558, "Origin", {}, [*origin_lines, "true"], 1)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [PRINT_558], 1)
+    used: set = set()
+    found = guard.audit_body(body, [origin, body], entries=(entry,), used=used)
+    return [f["message"].split("`")[1] for f in found], used
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_558))
+def test_issue_558_a_check_named_where_nothing_runs_it_satisfies_no_after(form):
+    # bash runs no check and prints the value: the entry doesn't hold, and
+    # it is reported as unused.
+    names_found, used = _after_558(NO_CHECK_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_558))
+def test_issue_558_a_check_named_where_nothing_runs_it_satisfies_no_source(form):
+    names_found, used = _source_558(NO_CHECK_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(CHECK_LINES_558))
+def test_issue_558_a_line_that_runs_the_check_still_satisfies_after(form):
+    names_found, used = _after_558(CHECK_LINES_558[form])
+    assert "VALUE" not in names_found
+    assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(CHECK_LINES_558))
+def test_issue_558_a_line_that_runs_the_check_still_satisfies_source(form):
+    names_found, used = _source_558(CHECK_LINES_558[form])
+    assert "VALUE" not in names_found
+    assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_558))
+def test_issue_558_refused_although_harmless(form):
+    assert "VALUE" in _after_558(HARMLESS_558[form])[0]
+    assert "VALUE" in _source_558(HARMLESS_558[form])[0]
+
+
+def test_issue_558_a_source_check_inside_this_bodys_own_heredoc_is_no_check():
+    # The body is its own sibling: its units are read once.
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Step", "ANCHOR"))
+    for before, held in ((["cat > f <<'EOF'", CHECK_558, "EOF"], False), ([CHECK_558], True)):
+        body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558], 1)
+        found = guard.audit_body(body, None, entries=(entry,), used=set())
+        assert ("VALUE" not in [f["message"].split("`")[1] for f in found]) is held
+
+
+def test_issue_558_an_after_entry_holds_only_below_the_first_line_that_names_the_check_too():
+    # As before #558: the block of the first non-comment line naming the
+    # check bounds the entry, a heredoc's `if` line too, so no line gains
+    # the entry by the new reading.
+    before = ["cat > f <<'EOF'", "if ANCHOR", "EOF", "  " + CHECK_558]
+    assert "VALUE" not in _after_558(before)[0]
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558, "fi"], 1)
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    found = guard.audit_body(body, None, entries=(entry,), used=set())
+    assert "VALUE" in [f["message"].split("`")[1] for f in found]
+
+
+@pytest.mark.parametrize("before", [
+    ["echo 'ANCHOR' > /dev/null"],
+    ["x='ANCHOR'"],
+    ["command true ANCHOR"],
+    ['"true" ANCHOR'],
+    ["X=1 : ANCHOR"],
+    ["if false; then", "  " + CHECK_558, "fi"],
+])
+def test_issue_558_documented_gap_a_check_named_in_other_text_still_counts(before):
+    # bash runs no check here either; the line counts as before #558 ("Not
+    # covered").
+    assert "VALUE" not in _after_558(before)[0]
+    assert "VALUE" not in _source_558(before)[0]
+
+
+@pytest.mark.parametrize(("lang", "text", "expected"), [
+    ("sh", "true # ANCHOR", " " * 5),
+    ("sh", "exit 1 # ANCHOR", "exit 1 "),
+    ("sh", ": 'ANCHOR'; echo ANCHOR", "          ; echo ANCHOR"),
+    ("sh", "if true ANCHOR; then x ANCHOR; fi", "              ; then x ANCHOR; fi"),
+    ("sh", "echo 'a # ANCHOR'", "echo 'a # ANCHOR'"),
+    ("data", "if ANCHOR", ""),
+    ("sh-heredoc", "if ANCHOR", ""),
+    ("py", "x = '# ANCHOR'  # ANCHOR", "x = '# ANCHOR'          "),
+    ("js", "f(/* ANCHOR */ 1) // ANCHOR", "f(" + " " * 12 + " 1)" + " " * 10),
+])
+def test_issue_558_check_text(lang, text, expected):
+    assert guard.check_text(guard.Logical(0, text, lang)) == expected
+
+
+def test_issue_558_the_repositorys_own_entries_still_hold():
+    # 0 findings, 0 stale: every `after` and `source` check of ALLOWED is a
+    # shell line that runs it.
+    assert guard.audit(REPO_ROOT) == ([], [])
