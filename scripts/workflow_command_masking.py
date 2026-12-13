@@ -716,8 +716,10 @@ Not covered (each would need a parser this script doesn't have):
     `x='<check>'`) or in code that never runs (`if false; then <check>;
     fi`, a function nobody calls);
     after a no-op spelled another way (`command true <check>`, `"true"
-    <check>`, `X=1 : <check>`, `coproc : <check>`, `> /dev/null : <check>`
-    with the redirect first), in a function's body on the line that calls
+    <check>`, an empty quote at the word as in `true'' <check>`, `:""
+    <check>` or `""true <check>`, `X=1 : <check>`, `coproc : <check>`,
+    `> /dev/null : <check>` with the redirect first, `time ! : <check>`,
+    `time -p -p : <check>`), in a function's body on the line that calls
     it (`function f { : <check>; }; f`), or among a no-op's words after a
     `(` inside an expansion, where the statement reading ends the no-op's
     statement (`: ${x/(/<check>}`);
@@ -730,8 +732,9 @@ Not covered (each would need a parser this script doesn't have):
     the guard reads as a statement;
     in a comment the guard doesn't read as one: a Node block comment's
     lines after its first (`/*`, then ` * <check>`, then ` */`), a `//`
-    right after a digit or a `]` (`var x = 1// <check>`, `a[0]//
-    <check>`), one after a regex that holds a quote (`/'/.test('x') //
+    right after a character that is neither white space nor one of
+    `,;(){}` (`var x = 1// <check>`, `a[0]// <check>`, `var s = "a"//
+    <check>`, `a => a// <check>`), one after a regex that holds a quote (`/'/.test('x') //
     <check>`), a Python `#` after a string that ends on the line but began
     on one before (`x = '''a`, then `b''' # <check>`) or after an
     f-string with its own quote in a field (`f"{'"'}"  # <check>`), and a
