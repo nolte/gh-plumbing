@@ -688,10 +688,13 @@ Python's nor Node's, outside a trailing comment and outside the statement of
 a `:`, `true` or `false` (`: '<check>'`, `if true <check>; then`, `time -p :
 <check>`, `true>f <check>`). An `after` entry holds below the block of the
 first such line, and below the block of the first non-comment line that names
-the check at all; a `source` check must stand on such a line in every reading
-`audit_body` takes of the sibling step (`body_readings`: the sibling read as
-a body of its own, once for all the steps that name it), and on one of its
-raw lines.
+the check at all. The block of a check that counts ends at its own `fi`, on
+one line too (`if <test>; then exit 1; fi`), whatever blocks follow (#573);
+that of another `if` line naming the text ends at the next line that is a
+`fi` alone, indented like it. A `source` check must stand on a line as above
+in every reading `audit_body` takes of the sibling step (`body_readings`: the
+sibling read as a body of its own, once for all the steps that name it), and
+on one of its raw lines.
 
 Selector: every `run:` step of every `.github/workflows/reusable-*.y*ml` and
 of every composite action under `actions/` (its `action.y*ml` and the `*.sh`
@@ -1696,6 +1699,16 @@ named above, so any other errs towards a finding, #572):
   * one on a line the guard reads with a backtick or a `${` open before it;
   * every check of a body whose blocks the guard can't tell, as for a mask
     (#507), and of one that names `expand_aliases` or `posix`.
+  * one below an `if` line that names the check's text and is no such check
+    (`if <test>; then echo no; fi`, then the check, the print and a later `if`
+    block), or that opens another block around it (`if true; then <check>`,
+    then the print and the `fi`): the entry holds below the next line that is
+    a `fi` alone, indented like that line, whichever block it closes (#573).
+    So it does in a body with a `<<` other than a `<<<` or one heredoc opened
+    plainly on its line (`cat <<'A' <<'B'`, `$((1<<2))`, `echo "<<E"`), and
+    in one with a heredoc's line that ends in a backslash or a statement
+    over several lines that holds a `#`.
+    Bind the entry to a text that only the check holds, on a line of its own.
   Write the check as an `if` of its own at the step's top level.
 
 Refused although harmless (the reading of a carriage return errs towards a
@@ -6183,6 +6196,10 @@ CHECK_REBIND = re.compile(
 ERREXIT_OFF = re.compile(r"\bset\s[^;&|]*[+$`]|\bshopt\b")
 # The reserved words after which a command starts.
 COMMAND_AFTER = ("then", "do", "else", "elif", "if", "while", "until", "{")
+# A line that opens one heredoc and nothing the guard may read otherwise than bash (#573).
+PLAIN_HEREDOC = re.compile(
+    r"""(?:[^"'`\\(\[<\n]|"[^"`\\\n]*"|'[^'\n]*')*<<-?[ \t]*(['"]?)[A-Za-z_][A-Za-z0-9_]*\1"""
+    r"""(?![^\s;&|>])(?:[^"'`\\(\[<\n]|"[^"`\\\n]*"|'[^'\n]*')*""")
 TEST_CLOSE = re.compile(r"(?<!\S)\]\](?!\S)")
 CONSTANT_STATUS = {":": True, "true": True, "false": False}
 
@@ -6255,6 +6272,7 @@ class Checks:
         self.writes: dict[int, list[Place]] = {}
         self.filled: dict[int, str] = {}
         self._found: dict[str, dict[tuple[int, ...], int]] = {}
+        self._ifs: dict[int, int] | None = None  # the `if` block each unit starts with (`starting_ifs`)
         code = [u.text for u in units if u.lang == "sh" and not is_comment(u.text)]
         if not blocks.ok or any(CHECK_REBIND.search(text) or CHECK_REBIND.search(dequoted(text)) for text in code):
             return
@@ -6499,6 +6517,50 @@ class Checks:
         shared = next((i for i, (a, b) in enumerate(zip(low, high)) if a != b), min(len(low), len(high)))
         found = self.lines(text)
         return bool(found) and any(found.get(low[:i], k) < k for i in range(shared + 1))
+
+    def end_line(self, text: str, line: int) -> int | None:
+        """The line the `if` block that this line starts with closes on, where `text` names a check on the line (#573).
+
+        None where it names none, or no block is told for the line
+        (`starting_ifs`): then the caller's own reading of the end stands.
+        """
+        k = bisect_left(self.units, line, key=lambda u: u.index)
+        places = self.places.get(k, []) if k < len(self.units) and self.units[k].index == line else []
+        if not places or not (named := self.named(text, k, places)):
+            return None
+        if self._ifs is None:
+            self._ifs = self.starting_ifs()
+        if k not in self._ifs:
+            return None
+        return self.units[max(self._ifs[k], *(place.last for place in named))].index
+
+    def starting_ifs(self) -> dict[int, int]:
+        """The unit each `if` block closes on that is the first thing on its unit, by that unit (#573).
+
+        None is told where the guard may take the end of a heredoc or a
+        comment elsewhere than bash does, so that text stands as statements,
+        a check among them (`cat <<A <<B`): in a body with a `<<` other than
+        a `<<<` or one PLAIN_HEREDOC reads that opens a heredoc on the next
+        line, with a heredoc's line that ends in a backslash, or with a
+        statement over several lines that holds a `#` (`# a \\`).
+        """
+        for k, unit in enumerate(self.units):
+            following = self.units[k + 1] if k + 1 < len(self.units) else None
+            apart = following is not None and following.index == unit.index + 1
+            if unit.lang != "sh":
+                if unit.text.rstrip().endswith("\\"):
+                    return {}
+                continue
+            if following is not None and not apart and "#" in unit.text:
+                return {}
+            if not is_comment(unit.text) and "<<" in (text := unit.text.replace("<<<", "")) \
+                    and not (PLAIN_HEREDOC.fullmatch(text) and apart and following.lang != "sh"):
+                return {}
+        ends: dict[int, int] = {}
+        for block, (k, i) in self.blocks.opened.items():
+            if i == 0 and self.blocks.kinds[block] == "if" and block in self.blocks.closed:
+                ends.setdefault(k, self.blocks.closed[block][0])
+        return ends
 
     def source(self, text: str) -> bool:
         """A check or a write `text` names runs whenever the step does."""
@@ -7793,15 +7855,28 @@ class Checker:
         entry holds only below the block of the first that names it at all
         as well, as before #558, so that no line gains an entry by it.
         Whether a check the text names stops the step before the line is
-        `Checks.holds_at`'s to tell (#572).
+        `Checks.holds_at`'s to tell (#572), and so is where the block of one
+        ends: at its own `fi` (`Checks.end_line`, #573). Only a line that
+        names the text and is no such check keeps the end `block_end` finds
+        by the indentation.
         """
         if text not in self._after_ends:
             anchors = [j for j, u in enumerate(self.units)
                        if text in as_written(u.text) and not is_comment(u.text, True)]
             check = next((j for j in anchors if text in as_written(check_text(self.units[j]))), None)
-            self._after_ends[text] = None if check is None else max(block_end(self.units, anchors[0]),
-                                                                    block_end(self.units, check))
+            self._after_ends[text] = None if check is None else max(self.check_end(text, anchors[0]),
+                                                                    self.check_end(text, check))
         return self._after_ends[text]
+
+    def check_end(self, text: str, at: int) -> int:
+        """The unit the block ends at that unit `at`, which names the check `text`, starts with.
+
+        `block_end`'s, or an earlier one `Checks.end_line` tells: a later one
+        is that of a block around the check (`if true; then <check>`).
+        """
+        end = block_end(self.units, at)
+        line = checks_of(self.body).end_line(text, self.units[at].index) if end > at else None
+        return end if line is None else min(end, bisect_right(self.units, line, key=lambda u: u.index) - 1)
 
     def source_stands(self, source: tuple[str, str]) -> bool:
         """A sibling step of that name holds the `source` check on a line that runs it (`source_check`)."""
