@@ -6419,10 +6419,17 @@ def test_issue_543_a_two_slash_line_in_a_node_heredoc_is_still_a_comment(line):
     ['# echo "$VALUE"'],
     ['  # //bin/echo "$VALUE"'],
     ["python3 - <<'PY'", "# print(os.environ['VALUE'])", "# sys.stdout", "PY"],
-    ["node <<'JS'", "# console.log(process.env.VALUE)", "JS"],
+    ["node <<'JS'", "#! console.log(process.env.VALUE)", "JS"],
 ])
 def test_issue_543_a_hash_comment_reads_as_before(lines):
     assert audit_lines(lines) == []
+
+
+def test_issue_556_a_hash_line_of_a_node_heredoc_is_no_comment():
+    # Node reads `#` as a comment only in a `#!` as the program's first
+    # characters (#556): `# x` there is a syntax error, refused although
+    # harmless, read as a comment by the guard before.
+    assert audit_lines(["node <<'JS'", "# console.log(process.env.VALUE)", "JS"]) == [guard.COMMENT_CODE_NAME]
 
 
 # --- #542 -------------------------------------------------------------------
@@ -6556,12 +6563,146 @@ def test_issue_543_unknown_writer_reads_two_slashes_as_the_language_does(lines, 
     assert checker.unknown_writer(k) is unknown
 
 
-def test_issue_543_documented_gap_a_comment_marker_line_the_language_reads_as_code_is_accepted():
-    # Python reads the line as f-string text and evaluates `{print(...)}`:
-    # bash prints the value; the guard reads comments line by line ("Not
-    # covered", #543).
+def test_issue_543_a_comment_marker_line_the_language_reads_as_code_is_refused():
+    # A gap ("Not covered", #543) until #556: Python reads the line as
+    # f-string text and evaluates `{print(...)}`, and bash prints the value.
     assert audit_lines(["python3 - <<'PY'", "import os", 'x = f"""', "# {print(os.environ['VALUE'])}", '"""',
-                        "PY"]) == []
+                        "PY"]) == [guard.COMMENT_CODE_NAME]
+
+
+# --- #556: a line starting with a comment marker that the language reads as code
+
+
+JS_PRINT = "console.log(process.env.VALUE)"
+PY_PRINT = "print(os.environ['VALUE'])"
+
+
+@pytest.mark.parametrize("lines", [
+    # The issue's forms: the interpreter prints the value, the guard read
+    # each line as a comment before.
+    ["node <<'JS'", "/*", f"// */ {JS_PRINT}", "JS"],
+    ["node <<'JS'", "const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    ["node <<'JS'", "const s = 'a\\", f"// b'; {JS_PRINT}", "JS"],
+    ["python3 - <<'PY'", "import os", 's = f"""', f"# {{{PY_PRINT}}}", '"""', "PY"],
+    ["node <<'JS'", "class A {", f"#x = {JS_PRINT}", "}", "new A()", "JS"],
+    # The same constructs spelled otherwise.
+    ["node <<'JS'", 'const s = "a\\', f'// b"; {JS_PRINT}', "JS"],
+    ["node <<'JS'", "/* a", "  // */ var f = console.log;", "f(process.env.VALUE)", "JS"],
+    ["python3 - <<'PY'", "import os", "s = 'a\\", f"# b'; {PY_PRINT}", "PY"],
+    ["python3 - <<'PY'", "import os", "s = '''", f"# ''' ; {PY_PRINT}", "PY"],
+    ["python3 - <<'PY'", "import os", "s = t'''", f"# {{{PY_PRINT}}}", "'''", "PY"],
+    ["python3 - <<'PY'", "import os", "s = rf'''x", f"# \\{{{PY_PRINT}}}'''", "PY"],
+    ["python3 - <<'PY'", "import os", 's = f"""', f"# {{{PY_PRINT}!r:>{{1}}}}", '"""', "PY"],
+    # A regex's backtick or quote opens nothing: the template opened after
+    # it is still open on the next line.
+    ["node <<'JS'", "const r = /`/; const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    ["node <<'JS'", "const r = /'/; const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    # A script's HTML-like comment: the backtick after it opens nothing.
+    ["node <<'JS'", "var x = 1; x <!-- `", "const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    # Node ends a `//` comment at a line separator inside the line.
+    ["node <<'JS'", f"// x {JS_PRINT}", "JS"],
+    ["node <<'JS'", f"// x {JS_PRINT}", "JS"],
+])
+def test_issue_556_a_comment_marker_line_the_language_reads_code_on_is_refused(lines):
+    assert guard.COMMENT_CODE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<'JS'", "/*", "// note", "*/", "console.log('x')", "JS"],
+    ["node <<'JS'", "const s = `", "// text", "`;", "JS"],
+    ["node <<'JS'", "const s = `${", "// in the field", "1}`;", "JS"],
+    ["node <<'JS'", "#!/usr/bin/env node", "console.log('x')", "JS"],
+    ["node <<'JS'", "// a", "const r = /'/;", "// b", "x = 1 / 2; // c", "// d", "JS"],
+    ["node <<'JS'", "const s = 'a\\", "// b'", "JS"],
+    ["python3 - <<'PY'", 's = """', "# heading", '"""', "PY"],
+    ["python3 - <<'PY'", "s = '''", "# don't", "'''", "PY"],
+    ["python3 - <<'PY'", 's = f"""', "# {{x}}", '"""', "PY"],
+    ["python3 - <<'PY'", "s = f'{(", "# c", "1)}'", "PY"],
+    ["python3 - <<'PY'", "# a", "x = '#'", "# b", "PY"],
+    ["python3 - <<'PY'", "s = 'a\\", "# b'", "PY"],
+])
+def test_issue_556_a_comment_marker_line_that_is_a_comment_or_text_is_not_refused(lines):
+    # Inside a block comment or a string that goes on over it, or at a
+    # statement's start: the comment or text the guard reads it as.
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<'JS'", "class A {", "#count = 0;", "}", "JS"],
+    ["node <<'JS'", "console.log('x')", "#!/usr/bin/env node", "JS"],
+    ["node <<'JS'", "var s = 'a\\", "// b';", "JS"],
+    ["node <<'JS'", "/* a", "// b */ var z = 1;", "JS"],
+    ["node <<'JS'", "const s = `", "// text ${'x'}", "`;", "JS"],
+    ["python3 - <<'PY'", "s = f'''", "# {1}", "'''", "PY"],
+    ["python3 - <<'PY'", "s = f\"{'''", "# '''}\"", "PY"],
+    # No reading left: a string the line end ends (a syntax error).
+    ["python3 - <<'PY'", "s = 'a", "# b", "PY"],
+    ["node <<'JS'", "const s = 'a", "// b", "JS"],
+])
+def test_issue_556_a_comment_marker_line_is_refused_although_harmless(lines):
+    # Refused although harmless (#556): the line holds code that prints
+    # nothing, or the lexer reads the program as none.
+    assert audit_lines(lines) == [guard.COMMENT_CODE_NAME]
+
+
+def test_issue_556_a_private_field_after_an_empty_element_is_read_as_code():
+    # The way out the docstring names: the line no longer starts with `#`,
+    # and its print is read as any other.
+    assert audit_lines(["node <<'JS'", "class A {", ";#count = 0;", "}", "JS"]) == []
+    assert "process.env.VALUE" in audit_lines(["node <<'JS'", "class A {", f";#x = {JS_PRINT}", "}", "new A()", "JS"])
+
+
+def test_issue_556_every_later_comment_line_is_refused_past_too_deep_a_reading():
+    # Templates nested past LEX_DEPTH: no reading left, failing closed.
+    nested = "x = " + "`${" * (guard.LEX_DEPTH + 1)
+    found = guard.hidden_code(guard.logical_lines(["node <<'JS'", "// a", nested, "// b", "// c", "JS"]))
+    assert found == [3, 4]
+
+
+def test_issue_556_the_refusal_names_the_line():
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["true", "node <<'JS'", "/*", f"// */ {JS_PRINT}", "JS"], 10)
+    [found] = guard.audit_body(body, entries=())
+    assert found["line"] == 13 and found["message"].startswith(f"`{guard.COMMENT_CODE_NAME}`")
+
+
+def test_issue_556_no_allowed_entry_covers_the_refusal():
+    # The refusal names no value: an entry for the value neither covers it
+    # nor is used by it.
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "VALUE", "r", after="ANCHOR")
+    used: set = set()
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["if [[ ! \"$VALUE\" =~ ^[0-9]+$ ]]; then exit 1; fi  # ANCHOR", "node <<'JS'", "/*",
+                       f"// */ {JS_PRINT}", "JS"], 1)
+    assert [f["message"].split("`")[1] for f in guard.audit_body(body, entries=(entry,), used=used)] == [
+        guard.COMMENT_CODE_NAME]
+    assert used == set()
+
+
+@pytest.mark.parametrize("line", [
+    "x = 1" + " / 2" * 16000,
+    "x = 1" + " / '2" * 16000,
+    "x" + " <!-- `" * 16000,
+])
+def test_issue_556_many_forks_on_one_line_are_read_in_linear_time(line):
+    # Each `/`, `<!--` or `-->` is read both ways: the readings that meet
+    # are read on once, not each on its own (exponential before that).
+    import time
+    start = time.monotonic()
+    assert audit_lines(["node <<'JS'", line, "// c", "JS"]) == []
+    assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<'JS'"] + ["/*", "// note", " */"] * 10000 + ["JS"],
+    ["node <<'JS'"] + ["const s = `", "// text", "`;"] * 10000 + ["JS"],
+    ["python3 - <<'PY'"] + ["x = f'''", "# {{1}}", "'''", "# c"] * 7500 + ["PY"],
+])
+def test_issue_556_many_comment_lines_are_read_in_linear_time(lines):
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines) == []
+    assert time.monotonic() - start < 30
 
 
 # --- #542 review: a split delimiter quoted in part --------------------------
