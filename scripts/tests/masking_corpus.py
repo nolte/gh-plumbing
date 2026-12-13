@@ -222,7 +222,7 @@ GAPS = (
         r"(?:\$?\([^()\n]*\)|`[^`\n]*`|\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'`;&|()])*[ \t]+"
         f"(?={_CAT})", ""),
     Gap("#580-condition-before-reader", 'if cat <(echo "$VALUE"); then :; fi',
-        rf"\b((?:if|elif|while|until)\s+)(?=(?:[!{{]\s+)*{_CAT})", r"\1true; "),
+        rf"\b((?:if|elif|while|until)\s+)(?=(?:(?:[!{{]|time)\s+)*{_CAT})", r"\1true; "),
     Gap("#580-function-keyword-before-reader", 'function f1 { cat <(echo "$VALUE"); }; f1',
         rf"\bfunction (\w+)(?=\s+\{{\s+{_CAT})", r"\1()"),
     Gap("#580-reader-spelled-otherwise", 'command cat <(echo "$VALUE")',
