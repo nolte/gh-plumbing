@@ -531,6 +531,25 @@ line of a heredoc whose delimiter is quoted and that feeds neither Python
 nor Node (`cat <<'EOF'`, then `a\\rb`), unless it stands at the line's start
 or end, blanks aside, where the guard's line readings would strip it.
 
+Any other whitespace than a blank, a tab and a line end -- a vertical tab, a
+form feed, a no-break space (U+00A0), U+2028, every character Python's `\\s`
+matches -- is a character of the word it stands in to bash, in every locale
+tried, where the guard's readings strip it, split at it or end a word at it
+(#571). So a no-break space before `x="$V"` makes a command word of it, which
+bash names with the value in its `command not found`; `export`, a blank, a
+no-break space and `x="$V"` a name `export` refuses, with the value; and a
+no-break space before `# ; echo "$V"` no comment. A shell statement that
+holds one outside its quotes and its comments is refused (`<other
+whitespace>`, `other_whitespace_lines`), also inside a `$(...)`, a backtick
+or arithmetic -- in a quote, or in an unquoted heredoc's text -- and after a
+backslash. Read as before: one in a quote, a comment, the text of a
+`${x:-...}` or of a heredoc, where a blank is as plain a character.
+In a Node heredoc U+2028 and U+2029 end a `//` comment, which the guard reads
+to the line's end (`console.log('a', // c`, a U+2028, then `v)`): a line
+with text after one that follows a `//` is refused as `<other whitespace>`
+too, a comment-marker line as `<comment marker>` (#556, below). Python ends
+no line at any of them.
+
 The step summary is a third sink with its own rule (#506). GitHub renders
 `$GITHUB_STEP_SUMMARY` as Markdown, so a controlled value there can add a
 link, an image, a heading, a mention or a table cell. Every line whose output
@@ -1672,6 +1691,21 @@ finding, #554):
     heredoc whose delimiter is quoted (`cat <<'EOF' > f`, then `text\\r`),
     which is data to bash -- keep it inside the line, or write the file
     with `printf`.
+
+Refused although harmless (the reading of other whitespace errs towards a
+finding, #571):
+
+  * a shell statement with whitespace other than a blank or a tab outside
+    quotes that names no value there (with a no-break space for the `~`:
+    `echo a~b`, `echo a\\~b`, `true~`, `: $(echo a~b)`): whether bash reads
+    it as a word's character without harm depends on the word -- `export
+    a~b="$V"` prints --, so none is told apart. Write a blank, or quote the
+    text (`echo "a~b"`);
+  * a line of a Node heredoc with a `//` that is no comment, or a comment
+    that code without a print follows, before a U+2028 or U+2029 and more
+    text (`const u = 'https://a'`, a U+2028, then `;`; `f() // c`, a U+2028,
+    then `g()`). Write `\\u2028` in a string, and the code after the comment
+    on a line of its own.
 
 Refused although harmless (the reading of a line that starts with a comment
 marker errs towards a finding, #556):
@@ -3876,6 +3910,17 @@ NESTED_CODE_CONTEXTS = frozenset({"(", "`", "=("})
 # (#569): quotes are text there, `"` too, and a `$(`, a `${`, an arithmetic
 # or a backtick opens what it opens in a `"..."`.
 HEREDOC_CONTEXT = "<<"
+# Whitespace to Python -- `\s`, `split`, `strip` -- that bash reads as a
+# character of a word: a vertical tab, a form feed, a no-break space, ...
+# (#571). Its blanks are the space and the tab, in every locale checked; a
+# carriage return has a rule of its own (`carriage_return_lines`).
+OTHER_SPACE = re.compile(r"[^\S \t\r\n]")
+# What stands for one in the text `other_whitespace_lines` reads: a
+# noncharacter, no whitespace to any reading and no part of a name.
+OTHER_SPACE_MARK = "\uffff"
+# The contexts in which a blank is as plain a character as any: quotes, the
+# text of a `${...}` and a heredoc's.
+SPACED_TEXT_CONTEXTS = frozenset({"'", '"', "$'", "{", HEREDOC_CONTEXT})
 # A word bash reads as an assignment (`a=x`, `a+=x`, `a[1]=x`), and the words
 # after which the next one is a command's first: an assignment keeps it so.
 ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=", re.S)
@@ -3897,7 +3942,8 @@ def subscript_depth(stack: tuple[str, ...]) -> int:
 def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                 counted: frozenset[str] = SUBSCRIPT_CONTEXTS,
                 checkpoint: WalkCheckpoint | None = None, upto: int | None = None,
-                escaped: list[int] | None = None) -> tuple[tuple[str, ...], int, int]:
+                escaped: list[int] | None = None,
+                spaces: list[int] | None = None) -> tuple[tuple[str, ...], int, int]:
     """The contexts a shell text leaves open, read inside backticks and array subscripts too, on from `stack` (#523).
 
     Read as `arithmetic_walk` reads quotes, substitutions and arithmetic,
@@ -3936,6 +3982,10 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
     a character from text[upto] on. `escaped` collects where each escaped
     quote of a `$'...'` string stands (`ansi_quotes_marked`, #569); with it,
     `$$` is read as the process id, so the quote of `$$'a'` is a plain one.
+    `spaces` collects where each OTHER_SPACE_MARK stands that is neither in
+    a comment nor in a text a blank is as plain in (SPACED_TEXT_CONTEXTS);
+    one after an escaping backslash is collected too
+    (`other_whitespace_lines`, #571).
     """
     open_ = list(stack)
     n = len(text) if upto is None else min(upto, len(text))
@@ -4021,6 +4071,9 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
         c = text[i]
         top = open_[-1] if open_ else None
         step = 1
+        if spaces is not None and top not in SPACED_TEXT_CONTEXTS \
+                and text.startswith(OTHER_SPACE_MARK, i + (c == "\\"), n):
+            spaces.append(i)
         if c == "\\" and (top != "'" or "`" in open_):
             if top is None or top in NESTED_CODE_CONTEXTS:
                 start(i)
@@ -4551,6 +4604,54 @@ def carriage_return_lines(lines: list[str], units: list[Logical]) -> list[int]:
     data = {unit.index for unit in units if unit.lang == "data"}
     return [i for i, line in enumerate(lines)
             if "\r" in line and not (i in data and line.strip().count("\r") == line.count("\r"))]
+
+
+OTHER_SPACE_NAME = "<other whitespace>"
+
+
+def other_whitespace_lines(lines: list[str]) -> list[int]:
+    """The lines holding whitespace the shell or Node reads otherwise than the guard's readings do (#571).
+
+    The first physical line of each shell statement with one of OTHER_SPACE
+    where bash reads it as a character of a word and the readings as a
+    blank: outside quotes, comments and the text of a `${...}`, and in an
+    unquoted heredoc's `$(...)`, backticks and arithmetic. In a quote a
+    blank is as plain a character as it is, so the readings err on neither.
+    And each line of a Node heredoc on which a `//` comment ends at one of
+    Node's line ends (`ends_comment`). The lines are read as bash reads them -- joined where
+    bash joins them, with the escaped quotes of `$'...'` marked and no `<<`
+    that is text taken for an opener --, OTHER_SPACE_MARK in the place of
+    each, so nothing strips one or splits at it.
+    """
+    if not any(OTHER_SPACE.search(line) for line in lines):
+        return []
+    return Context().run(_other_whitespace_lines, lines)
+
+
+def ends_comment(line: str) -> bool:
+    """A line of a Node heredoc holds a U+2028 or U+2029 after a `//`, and text after that (#571).
+
+    Node's `//` comment ends there, the guard's (`comment_end`) at the line
+    end, so it would not read the rest of a print's arguments. A line the
+    guard skips as a comment is `hidden_code`'s.
+    """
+    text = line.rstrip()
+    end = max(text.rfind("\u2028"), text.rfind("\u2029"))
+    return 0 <= text.find("//") < end and not is_comment(line, True)
+
+
+def _other_whitespace_lines(lines: list[str]) -> list[int]:
+    """`other_whitespace_lines`, in a context of its own."""
+    for flag in (BASH_JOINS, QUOTE_JOINS, ANSI_MARKS, STRAY_SKIPPED, STRAY_EXTENDED, STRAY_NESTED):
+        flag.set(True)
+    out = []
+    for unit in logical_lines([OTHER_SPACE.sub(OTHER_SPACE_MARK, line) for line in lines]):
+        found: list[int] = []
+        if unit.lang in ("sh", "sh-heredoc") and OTHER_SPACE_MARK in unit.text:
+            nested_walk(unit.text, () if unit.lang == "sh" else (HEREDOC_CONTEXT,), escaped=[], spaces=found)
+        if found or unit.lang == "js" and ends_comment(lines[unit.index]):
+            out.append(unit.index)
+    return out
 
 
 def indent_of(text: str) -> int:
@@ -9139,7 +9240,15 @@ def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple
             STRAY_NESTED.reset(tokens[2])
             STRAY_EXTENDED.reset(tokens[1])
             STRAY_SKIPPED.reset(tokens[0])
-    return findings
+    return findings + [finding(
+        body.path, body.first_line + i, body.step,
+        f"`{OTHER_SPACE_NAME}`: this statement holds whitespace other than a space or a tab outside quotes (a "
+        "no-break space, a form feed, ...), or this line of a Node heredoc a U+2028 or U+2029 after a '//'. bash reads the one "
+        "as a character of the word it stands in -- so x=\"$value\" after a no-break space is a command, which bash "
+        "names with the value in its error -- and Node ends the comment at the other, while the guard would read "
+        "both as a blank, so it can't tell what the line runs. Write a space, or quote the text; in Node, end the "
+        "line after the comment.")
+        for i in other_whitespace_lines(body.lines)]
 
 
 def nested_strays(lines: list[str]) -> bool:
