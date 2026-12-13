@@ -37,7 +37,9 @@ Predicate: EVERY line of a `run:` body that
     whatever the last command does (`echo "$V" >&2 | grep q > f`, `|&` too:
     bash adds its `2>&1` after the stage's own redirects, #517) --, also
     inside a process substitution -- a `>(...)`, or a `<(...)` read by `cat`
-    (`cat <(echo "$V")`, #515) -- or next to a backtick substitution, the
+    (`cat <(echo "$V")`, #515, whatever stands before the `cat` or the
+    substitution: `2>&1 cat <(...)`, `< <(...) cat`, `if cat <(...)`, `env
+    cat <(...)`, #566) -- or next to a backtick substitution, the
     line read both with it blanked like a `$(...)` (`` echo `true | tee f`
     "$V" ``) and with its text as the line's own, as before (#515) -- one after a
     prefix, by its path or with its word quoted or escaped too (`time echo`,
@@ -45,7 +47,9 @@ Predicate: EVERY line of a `run:` body that
     `/bin/echo`, `"echo"`, `\\echo`, `e\\cho`), and a `cat <<<` here-string,
     failing closed: every word of the pipeline that is `echo` or `printf`
     once its quotes, backslashes and path are removed is read as a print
-    from there (#513) -- every such
+    from there (#513), to its statement's end, which a `then` or `do` is only
+    where bash reads it as a reserved word, not as an argument (`echo then
+    "$V"`, #566) -- every such
     statement of the line, not only the first, each read by its own
     pipeline's redirects and those of a group, compound or subshell the line
     closes around it (`echo x > f; echo "$V"`, `echo x | tee f && echo
@@ -1418,6 +1422,27 @@ string errs towards a finding, #569):
     <<< a > "$f"` as `x=$'a'; cat <<< a > "$f"`, whose target the guard
     can't name). Nothing is refused for holding the string.
 
+Refused although harmless (the reading of a reserved word and of the `cat`
+that reads a process substitution errs towards a finding, #566):
+
+  * a print inside a `<(...)` on a pipeline stage where `cat` is a word but
+    not the command: an argument, a variable, a word of the line's trailing
+    comment or the end of a path (`diff <(echo "$V") cat`, `mapfile -t cat <
+    <(echo "$V")`, `diff <(echo "$V") f # no cat`, `x=/bin/cat diff
+    <(...)`): which word a prefix (`env -i`, `sudo -u u`) runs isn't told --
+    name the file `./cat.txt`, or the variable something else;
+  * an assignment after a reserved word that is an argument (`echo do x=a`,
+    `echo { x=a`), also on a line inside a quote or an array literal that
+    reads so: bash assigns nothing there, and the name is read as assigned
+    an unknown value, so it is no constant and no file target (`echo do
+    x=a`, then `x=b`, `echo "$x"`) -- quote the argument;
+  * a name outside every print on a line that leaves a quote open after a
+    print (`true | echo a; y="$V`, then `b"`), or that feeds an input to a
+    group on its closer whose commands print to stderr (`( cat >&2 ) <<< a;
+    cat <(echo a); y="$V"`), where the line's only log prints stand in a
+    process substitution or at a pipeline's end: the line counts whole, as
+    one without a log print does -- put the statement on a line of its own.
+
 Refused although harmless (the redirect target trust errs towards a
 finding, #520):
 
@@ -1770,6 +1795,8 @@ LOOP_OR_READ = re.compile(r"""\b(?:(?:for|select)\s+([A-Za-z_][A-Za-z0-9_]*)\s+i
 SHELL_PRINT = re.compile(r"(?:^\s*|[;&|()]\s*|\b(?:then|do|else|if|!)\s+|\{\s+)(echo|printf)\b(?!\s+-v\b)")
 # Where a print's statement ends. Not at a pipe: what the commands after it
 # print reaches the same sink (`{ echo a | sed "s/a/$V/"; } >> "$GITHUB_OUTPUT"`).
+# A `then` or `do` ends it only where bash reads it as a reserved word
+# (`reserved_words`, #566), not as an argument (`echo then "$V"`).
 STATEMENT_END = re.compile(r";|&&|\|\||\bthen\b|\bdo\b")
 # A pipe into `tee` and tee's words up to the next pipe: they name the files
 # tee writes, which it doesn't print (`| tee "$f"`, #513) -- up to a process
@@ -4565,7 +4592,9 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
     plain assignment and an appended raw value keeps the name unclean. So is
     an indexed one (`x[1]=...`, `declare x[1]=...`, `x[${a[0]}]=...`): it
     sets one element, and `$x` is `x[0]`, so `x[1]=$(shown "$x")` masks
-    nothing; it still counts for the constant rule. A line read alone: one
+    nothing; it still counts for the constant rule. One after a reserved
+    word that is an argument (`echo do x=a`) is unknown (#566). A line read
+    alone: one
     whose right-hand side goes on over an expansion on the next lines is
     read as unknown by the callers (`open_assignments`, #520).
     """
@@ -4578,6 +4607,8 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
             found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)))
     else:
         bare = unquoted(text, "x")
+        ends: list[int] | None = None  # where the line's commands end, and the reserved words of each
+        reserved: dict[int, set[int]] = {}
         for m in ASSIGNMENT.finditer(text):
             opener = m.group(0)[0]
             if opener in "({)!" and bare[m.start()] != opener:
@@ -4585,6 +4616,18 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
             if opener == "!" and not re.search(r"(?:^|[;&|(){]|\b(?:then|do|else|elif|if|while|until|time))\s*$",
                                                bare[:m.start()]):
                 continue  # `[[ ! x=1 ]]` tests a string
+            argument = False
+            if (opener.isalpha() or opener in "{!") and WORD_OPENER.match(m.group(0)) and bare[m.start()] == opener:
+                # A reserved word only where a command may start: `echo do
+                # f=a` assigns nothing (#566). Kept, as unknown: the name is
+                # neither constant nor a file target by it.
+                if ends is None:
+                    ends = [s.start() for s in COMMAND_SPLIT.finditer(bare)]
+                i = bisect_left(ends, m.start())
+                if i not in reserved:
+                    reserved[i] = set(reserved_words(bare, ends[i - 1] + 1 if i else 0,
+                                                     ends[i] if i < len(ends) else len(bare)))
+                argument = m.start() not in reserved[i]
             chain = [m]
             while (more := CHAINED.match(text, chain[-1].end())) is not None:
                 chain.append(more)
@@ -4598,7 +4641,7 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
             for c in chain:
                 indexed = text[c.end(1)] == "["
                 rhs = ("+" if c.group(2) or indexed else "") + c.group(3)
-                found.append((c.group(1), None if opener == "(" or prefix else rhs))
+                found.append((c.group(1), None if opener == "(" or prefix or argument else rhs))
     for m in LOOP_OR_READ.finditer(text):
         name = m.group(1) or m.group(2) or m.group(3)
         found.append((name, None))
@@ -5100,6 +5143,51 @@ def segment_role(bare: str) -> tuple[int, int]:
     return opens, closes
 
 
+# Where a command ends on a line for `assignments`: at an operator, and at a
+# backtick, whose substitution's text stands on the line.
+COMMAND_SPLIT = re.compile(r"[;&|()`]")
+# An ASSIGNMENT match that starts with a reserved word.
+WORD_OPENER = re.compile(r"(?:then|do|else|elif|if|while|until|time|!|\{)\s")
+
+
+def reserved_words(words: str, a: int, b: int) -> list[int]:
+    """Where a reserved word stands in the command `words[a:b]`, as bash reads it: where a command may start (#566).
+
+    `words` is a line's `unquoted(text, "x")`, the part read one without an
+    operator. bash reads `then`, `do`, `{`, `!`, `time`, ... as themselves
+    only before the command's first word -- after another one of them, a
+    closer (`fi then`), a `[[ ... ]]`, the NAME of a `for NAME do`, a
+    `function NAME` or a `coproc NAME {` too -- and as an argument
+    after it (`echo then`, `time echo do`).
+    """
+    found: list[int] = []
+    tokens = SHELL_WORD.finditer(words, a, b)
+    ahead: list[re.Match] = []  # words read ahead and given back
+    while (m := ahead.pop() if ahead else next(tokens, None)) is not None:
+        word = m.group()
+        if word in KEYWORDS or word in CLOSERS or word in ("time", "-p", "--"):
+            found.append(m.start())
+        elif word == "[[":
+            while (m := next(tokens, None)) is not None and m.group() != "]]":
+                pass
+        elif word in ("for", "select"):
+            next(tokens, None)
+            m = next(tokens, None)
+            if m is None or m.group() != "do":
+                break
+            ahead.append(m)
+        elif word == "function":
+            next(tokens, None)
+        elif word == "coproc":
+            name, then = next(tokens, None), next(tokens, None)
+            ahead += [w for w in (then, name) if w is not None]
+            if then is not None and (then.group() in OPENERS or then.group() == "[["):
+                ahead.pop()  # `coproc NAME {`
+        else:
+            break
+    return found
+
+
 # Where a shell line splits into pipelines: `;`, `&&`, `||`, a background
 # `&` (not the `&` of `|&`, `2>&1` or `&>`) and a subshell's `(` / `)`.
 PIPELINE_SPLIT = re.compile(r";|&&|\|\||(?<![>&|])&(?![>&])|[()]")
@@ -5278,8 +5366,9 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     its statement ends (`match.start(1)` is where it starts). A print inside a
     process substitution counts too, read the same way within it (#515): in
     a `>(...)` its stdout is the line's, in a `<(...)` read by `cat` on a
-    pipeline that reaches the log it is what cat prints (`cat <(echo "$V")`);
-    a `<(...)` read by another command (`mapfile -t a < <(printf ...)`) is
+    pipeline that reaches the log it is what cat prints (`cat <(echo "$V")`),
+    the `cat` any word of the pipeline's stage (`cat_stages`, #566); a
+    `<(...)` read by another command (`mapfile -t a < <(printf ...)`) is
     that command's input, not read -- but for a print in it that sends its
     own stdout to stderr or a standard stream (`<(echo "$V" >&2)`).
 
@@ -5407,6 +5496,36 @@ def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWo
     return [out[i] for i in sorted(out)]
 
 
+def statement_ends(text: str, bare: str, a: int, b: int) -> list[int]:
+    """Where a `then` or `do` in the pipeline `bare[a:b]` is a reserved word, which ends a print before it (#566)."""
+    words = _print_word_texts(text)[0]
+    out, start = [], a
+    for stop in [*(m.start() for m in PIPE.finditer(bare, a, b)), b]:
+        out += [at for at in reserved_words(words, start, stop) if STATEMENT_END.match(words, at)]
+        start = stop
+    return out
+
+
+def cat_stages(text: str, bare: str, a: int, b: int) -> list[tuple[int, bool]]:
+    """(start, holds a `cat` word) for every stage of the pipeline `bare[a:b]` of a line (#566).
+
+    Any word of the stage counts, its quotes, backslashes and path removed,
+    as `print_words` reads an `echo`: an assignment, a redirect, a keyword or
+    a prefix (`command`, `env -i`, `sudo -u u`) may stand before the command
+    word, and telling it from a prefix's argument needs each prefix's
+    options. Read on the text with its quoted parts blank as well, where a
+    word is what stands outside them (`cat"$x"`).
+    """
+    filled = _print_word_texts(text)[0]
+    out, start = [], a
+    for stop in [*(m.start() for m in PIPE.finditer(bare, a, b)), b]:
+        words = [*(dequoted(text[w.start():w.end()]) for w in SHELL_WORD.finditer(filled, start, stop)),
+                 *(w.group() for w in SHELL_WORD.finditer(bare, start, stop))]
+        out.append((start, any(word.rsplit("/", 1)[-1] == "cat" for word in words)))
+        start = stop
+    return out
+
+
 def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tuple[re.Match | PrintWord, int]]:
     """`logged_prints` for one reading of a backtick substitution (see `unquoted`).
 
@@ -5448,6 +5567,9 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     fed_logs = False
     for n, (a, b, sep) in enumerate(pieces):
         opens, closes = segment_role(bare[a:b])
+        readers: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
+        ends: list[int] | None = None
+        reach = a
         for c in range(closes):
             if not stack or stack[-1][0]:
                 break  # opened on an earlier line, or not a group the line opened
@@ -5479,17 +5601,29 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     pipe = PIPE.search(bare, m.end(), b)
                     if destination(text[at:pipe.start() if pipe else b], backticks, extended) == "file":
                         continue
+                # A `then` or `do` ends the statement only as a reserved word
+                # (#566). What a print before it already runs on over keeps
+                # the first one: no text is taken twice for it. So does the
+                # reading before #515.
                 end = STATEMENT_END.search(bare, m.end(), b)
-                logged[at] = (m, end.start() if end else b)
+                if end and extended and at >= reach:
+                    if ends is None:
+                        ends = statement_ends(text, bare, a, b)
+                    i = bisect_left(ends, m.end())
+                    stop = ends[i] if i < len(ends) else b
+                else:
+                    stop = end.start() if end else b
+                reach = max(reach, stop)
+                logged[at] = (m, stop)
                 (stack[-1][1] if stack else top).append(at)
         for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
             if kind == "<":
-                head = bare[a:start - 2] if logs else ""
-                pipes = list(PIPE.finditer(head))
-                stage = head[pipes[-1].end():].lstrip("&") if pipes else head
-                words = [w for w in stage.split() if w not in ("!", "{", "time", "then", "do", "else")]
-                read = bool(words and words[0].rsplit("/", 1)[-1] == "cat")
+                read = False
+                if logs:
+                    if readers is None:
+                        readers = cat_stages(text, bare, a, b)
+                    read = readers[bisect_right(readers, start, key=lambda stage: stage[0]) - 1][1]
                 # Fed to a group on its closer whose commands print to stderr
                 # or a standard stream, whatever the closer's redirect (`{
                 # cat >&2; } < <(echo "$V") > f`, #517).
@@ -6949,6 +7083,7 @@ class Checker:
         # a group or compound into an env file (`printed_segment`).
         self.groups = redirected_groups(self.units)
         self.envfile_groups = self.groups[1]
+        self.closed = ClosedGroups(self.units)  # reads the units it is asked for (`sunk_whole`)
         self._consumed: dict[int, list[tuple[int, int]]] | None = None
         self._heredoc_ids = list(range(len(self.units)))
         for j in range(1, len(self.units)):
@@ -7880,9 +8015,10 @@ class Checker:
             return text
         prints = logged_prints(text)
         if not prints or (grouped and not _logged_prints(text, backticks=False, extended=False)):
-            # A line of a group into an env file on which the reading before
-            # #515 finds no print counts whole, as it did then, whatever
-            # print the later reading finds on it.
+            # A line of a group into an env file -- or one that is a sink by
+            # more than its prints (`sunk_whole`, #566) -- on which the
+            # reading before #515 finds no print counts whole, as it did
+            # then, whatever print the later reading finds on it.
             return text
         segment = []
         # A `tee` inside a backtick substitution is not the print's (#515):
@@ -7897,11 +8033,24 @@ class Checker:
                 segment.append(text[at:stop])
         return " ; ".join(dict.fromkeys(segment))
 
+    def sunk_whole(self, k: int) -> bool:
+        """A shell line `sink_units` makes a sink by more than its prints, so it counts whole where none is read (#566).
+
+        A print over an open quote, or an input fed to a group on its closer
+        (`( cat >&2 ) <<< "$V" > f; x=a cat <(echo a)`).
+        """
+        unit = self.units[k]
+        if unit.lang != "sh" or k in self.continued:
+            return unit.lang == "sh"
+        fed = closer_fed(unit.text)
+        return bool(fed) and any(self.closed.group_reads(k, unit.text[:max(fed)]))
+
     def names_on(self, k: int) -> list[str]:
         unit = self.units[k]
         names = []
         if unit.lang in ("sh", "sh-heredoc"):
-            texts = [(self.printed_segment(unit, k in self.envfile_groups), unit.lang == "sh-heredoc")]
+            grouped = k in self.envfile_groups or self.sunk_whole(k)
+            texts = [(self.printed_segment(unit, grouped), unit.lang == "sh-heredoc")]
             continued = self.continuation_of.get(k)
             printed = continued.printed(k, unit.text) if continued is not None and unit.lang == "sh" else None
             if printed is not None:
