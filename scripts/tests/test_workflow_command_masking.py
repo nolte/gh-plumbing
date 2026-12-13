@@ -6659,6 +6659,34 @@ def test_issue_556_every_later_comment_line_is_refused_past_too_deep_a_reading()
     assert found == [3, 4]
 
 
+@pytest.mark.parametrize("fork", [
+    # Beside the reading that nests too deep, the fork leaves one that
+    # reads the rest as a comment.
+    "var x = 1; x <!-- /*",
+    "var a = 4; var x = a / 1; /* ' */ var y = '/*'",
+])
+def test_issue_556_a_reading_too_deep_is_not_dropped_beside_a_shallow_one(fork):
+    deep = guard.LEX_DEPTH // 2
+    lines = ["node <<'JS'", fork, "var z = " + "`${" * deep + "`", f"// ${{{JS_PRINT}}}", "`" + "}`" * deep + ";", "JS"]
+    assert guard.COMMENT_CODE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<JS", "x = 'a\\\\' // '; /*", f"// */ {JS_PRINT}", "JS"],
+    ["node <<JS", "/\\", "*", f"// */ {JS_PRINT}", "JS"],
+    ["python3 - <<PY", "import os", "x = 'a\\\\' # '; y = '''", f"# '''; {PY_PRINT}", "PY"],
+])
+def test_issue_556_a_backslash_bash_rewrites_in_an_unquoted_heredoc_is_refused(lines):
+    # bash reads `\\\\` as one backslash and joins a line at its trailing
+    # one before the interpreter sees the text: the lexer's text isn't it.
+    assert guard.COMMENT_CODE_NAME in audit_lines(lines)
+    # The delimiter quoted, the text is the interpreter's: a harmless
+    # comment below such a line is still read as one.
+    assert audit_lines(["node <<'JS'", "x = 'a\\\\';", "// note", "JS"]) == []
+    assert audit_lines(["node <<JS", "x = 'a\\\\';", "// note", "JS"]) == [guard.COMMENT_CODE_NAME]
+    assert audit_lines(["node <<JS", "x = 'a\\n';", "// note", "JS"]) == []
+
+
 def test_issue_556_the_refusal_names_the_line():
     body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
                       ["true", "node <<'JS'", "/*", f"// */ {JS_PRINT}", "JS"], 10)

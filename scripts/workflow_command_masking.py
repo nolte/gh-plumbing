@@ -1634,10 +1634,14 @@ marker errs towards a finding, #556):
     ${name}`; `f'''`, then `# {value}`). Close the construct on its own
     line, or start the line with something other than the marker;
   * every comment-marker line of a heredoc below a line the lexer reads as
-    no program -- a string or regex the line end ends, a reading nested
-    more than LEX_DEPTH deep -- or past which a Node heredoc's readings are
-    more than LEX_STATES: Python or Node refuses such a program whole, or
-    the guard can't tell which reading it is.
+    no program -- a string or regex the line end ends --, on which a
+    reading nests more than LEX_DEPTH deep, or past which a Node heredoc's
+    readings are more than LEX_STATES: Python or Node refuses such a
+    program whole, or the guard can't tell which reading it is;
+  * in a heredoc whose delimiter is unquoted (`<<JS`), every comment-marker
+    line from the first line on that holds an escape bash rewrites before
+    the interpreter reads it (`\\\\`, or a backslash at the line end, which
+    joins the next line). Quote the delimiter (`<<'JS'`).
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -4616,8 +4620,13 @@ COMMENT_CODE_NAME = "<comment marker>"
 # keeps apart; past this, its later comment lines are refused (#556).
 LEX_STATES = 32
 # A reading nested deeper than this -- templates in templates, f-strings in
-# f-strings -- is no reading the lexer keeps either, failing closed (#556).
+# f-strings -- may be the program's, but the lexer doesn't follow it: the
+# later comment lines are refused, whatever the other readings say (#556).
 LEX_DEPTH = 64
+# What bash rewrites in a heredoc whose delimiter is unquoted before the
+# interpreter reads it: an escaped backslash, `$` or backtick, and a
+# backslash at the line end, which joins the next line (#556).
+HEREDOC_ESCAPE = re.compile(r"\\[\\$`]|\\$")
 
 JS_CODE_STOP = re.compile(r"""[/'"`{}<#-]""")
 JS_QUOTE_STOP = {"'": re.compile(r"[\\']"), '"': re.compile(r'[\\"]')}
@@ -4637,7 +4646,7 @@ def _py_string_stop(quote: str, interpolated: bool) -> re.Pattern:
     return re.compile("[\\\\" + re.escape(quote) + ("{}" if interpolated else "") + "]")
 
 
-def _js_line(text: str, s: int, e: int, stack: tuple[str, ...]) -> tuple[list[tuple[str, ...]], bool]:
+def _js_line(text: str, s: int, e: int, stack: tuple[str, ...]) -> tuple[list[tuple[str, ...]] | None, bool]:
     """The readings of a Node heredoc's text after its line text[s:e], from one reading at its start (#556).
 
     And whether that line holds code in any of them: a character other
@@ -4647,7 +4656,9 @@ def _js_line(text: str, s: int, e: int, stack: tuple[str, ...]) -> tuple[list[tu
     block comment), `/` (a regex) or `[` (a regex's class). Where a `/` can
     start a regex or divide, a `<!--` or a `-->` start a comment or not (a
     script's or a module's), both readings are taken. A reading that ends
-    a string or regex at the line end is no program's: it is dropped.
+    a string or regex at the line end is no program's: it is dropped. One
+    nested more than LEX_DEPTH deep may be the program's: no readings
+    (None) then, whatever the others read.
     """
     ends: list[tuple[str, ...]] = []
     code = False
@@ -4669,7 +4680,7 @@ def _js_line(text: str, s: int, e: int, stack: tuple[str, ...]) -> tuple[list[tu
         i, st = work.pop()
         while True:
             if len(st) > LEX_DEPTH:
-                return [], True
+                return None, True
             top = st[-1]
             if top == "c" or top[0] == "s":
                 m = JS_CODE_STOP.search(text, i, e)
@@ -4757,7 +4768,7 @@ def _js_line(text: str, s: int, e: int, stack: tuple[str, ...]) -> tuple[list[tu
     return ends, code
 
 
-def _py_line(text: str, s: int, e: int, stack: tuple[tuple, ...]) -> tuple[list[tuple[tuple, ...]], bool]:
+def _py_line(text: str, s: int, e: int, stack: tuple[tuple, ...]) -> tuple[list[tuple[tuple, ...]] | None, bool]:
     """`_js_line` for a Python heredoc (#556).
 
     A frame is `("c",)` (code), `("q", quote, interpolated)` (a string
@@ -4771,7 +4782,7 @@ def _py_line(text: str, s: int, e: int, stack: tuple[tuple, ...]) -> tuple[list[
     st, i, code = stack, s, False
     while True:
         if len(st) > LEX_DEPTH:
-            return [], True
+            return None, True
         top = st[-1]
         if top[0] in "cf":
             m = (PY_CODE_STOP if top[0] == "c" else PY_FIELD_STOP).search(text, i, e)
@@ -4846,10 +4857,11 @@ def hidden_code(units: list[Logical]) -> list[int]:
     `_js_line`, every reading of a Node `/` kept), and such a line that
     holds code in a reading is refused -- one inside a block comment or a
     string that goes on over it (`/*`, `// note`, `*/`) is not. Where no
-    reading is left -- a string or regex the line end ends, a reading
-    nested more than LEX_DEPTH deep -- or they are more than LEX_STATES,
-    that line and every later such line of the heredoc are refused,
-    failing closed.
+    reading is left -- a string or regex the line end ends --, one nests
+    more than LEX_DEPTH deep, they are more than LEX_STATES, or bash
+    rewrites a backslash of the line first (HEREDOC_ESCAPE, in a heredoc
+    whose delimiter is unquoted), that line and every later such line of
+    the heredoc are refused, failing closed.
     """
     out: list[int] = []
     k = 0
@@ -4867,14 +4879,16 @@ def hidden_code(units: list[Logical]) -> list[int]:
                 s, lost = 0, False
                 for n in range(end - k):
                     e = s + len(units[k + n].text)
+                    lost = lost or unit.expands and bool(HEREDOC_ESCAPE.search(units[k + n].text))
                     if not lost:
                         after: set[tuple] = set()
-                        code = False
+                        code = deep = False
                         for state in states:
                             ends, held = scan(text, s, e, state)
-                            after.update(ends)
+                            deep = deep or ends is None
+                            after.update(ends or ())
                             code = code or held
-                        lost = not after or len(after) > LEX_STATES
+                        lost = deep or not after or len(after) > LEX_STATES
                         states = after
                     if skipped[n] and (lost or code):
                         out.append(k + n)
