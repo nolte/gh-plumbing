@@ -20,14 +20,13 @@ oracle couldn't tell the two apart. Nor does it hold Python or Node heredocs
 docstring's "Not covered" says about those has no entry here.
 
 A false accept the guard is known to have is a Gap: an open issue's
-(`#566-...`), one the guard's docstring names under "Not covered" (`doc-...`),
-or one found by this corpus and not filed yet (`unfiled-...`). A gap doesn't
-excuse a body for holding its form. It rewrites the form into one the guard
-reads (`pattern`, `neutral`), and the body is excused only where the rewritten
-one still prints the value and is refused -- so the form is what hid the
-print -- or, for a form that prints by itself (`prints`), where bash no longer
-prints the value without it. bash's error messages that name a value, a gap
-too, are told by the output (Message).
+(`#566-...`) or one the guard's docstring names under "Not covered"
+(`doc-...`). A gap doesn't excuse a body for holding its form. It rewrites the
+form into one the guard reads (`pattern`, `neutral`), and the body is excused
+only where the rewritten one still prints the value and is refused -- so the
+form is what hid the print -- or, for a form that prints by itself (`prints`),
+where bash no longer prints the value without it. bash's error messages that
+name a value, a gap too, are told by the output (Message).
 """
 
 from __future__ import annotations
@@ -217,32 +216,32 @@ GAPS = (
     statement("symlink"),
     statement("program-message"),
     # Found by this corpus.
-    Gap("unfiled-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
-    Gap("unfiled-assignment-before-reader", 'x=a cat <(echo "$VALUE")',
+    Gap("#581-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
+    Gap("#580-assignment-before-reader", 'x=a cat <(echo "$VALUE")',
         r"\b\w+(?:\[[^]\n]*\])?\+?="
         r"(?:\$?\([^()\n]*\)|`[^`\n]*`|\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'`;&|()])*[ \t]+"
         f"(?={_CAT})", ""),
-    Gap("unfiled-condition-before-reader", 'if cat <(echo "$VALUE"); then :; fi',
+    Gap("#580-condition-before-reader", 'if cat <(echo "$VALUE"); then :; fi',
         rf"\b((?:if|elif|while|until)\s+)(?=(?:[!{{]\s+)*{_CAT})", r"\1true; "),
-    Gap("unfiled-function-keyword-before-reader", 'function f1 { cat <(echo "$VALUE"); }; f1',
+    Gap("#580-function-keyword-before-reader", 'function f1 { cat <(echo "$VALUE"); }; f1',
         rf"\bfunction (\w+)(?=\s+\{{\s+{_CAT})", r"\1()"),
-    Gap("unfiled-reader-spelled-otherwise", 'command cat <(echo "$VALUE")',
+    Gap("#580-reader-spelled-otherwise", 'command cat <(echo "$VALUE")',
         r"(?:\b(?:command|env) |\\)cat\b|\"cat\"", "cat"),
-    Gap("unfiled-comment-backslash", 'echo a > f # b \\\necho "$VALUE"', r"(#[^\n]*)\\$", r"\1"),
-    Gap("unfiled-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
+    Gap("#582-comment-backslash", 'echo a > f # b \\\necho "$VALUE"', r"(#[^\n]*)\\$", r"\1"),
+    Gap("#581-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
         rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),
-    Gap("unfiled-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
+    Gap("#581-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
         rf"({_CLOSER}{_TO_STDERR}.{{0,200}}?{_CLOSER})[ \t]+1?>[>|]?(?=[ \t]*[\"']?(?:\w|/dev/null))", r"\1 | cat >"),
-    Gap("unfiled-quoted-paren-in-process-substitution", 'cat <(echo "a ) $VALUE")',
+    Gap("#582-quoted-paren-in-process-substitution", 'cat <(echo "a ) $VALUE")',
         rf"([<>]\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
-    Gap("unfiled-quoted-brace-in-expansion", "x=a; echo a ${x:-'}'} \"$VALUE\"", r"(\$\{\w+:?[-+=?])'\}'", r"\1'a'"),
-    Gap("unfiled-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
+    Gap("#582-quoted-brace-in-expansion", "x=a; echo a ${x:-'}'} \"$VALUE\"", r"(\$\{\w+:?[-+=?])'\}'", r"\1'a'"),
+    Gap("#581-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
         rf"(\|&?\s*){_COMPOUND}", r"\1cat > /dev/null"),
-    Gap("unfiled-heredoc-line-continuation", "cat <<E\na \\\nE\n$VALUE\nE",
+    Gap("#582-heredoc-line-continuation", "cat <<E\na \\\nE\n$VALUE\nE",
         r"(<<-?[ \t]*(\w+)\b.*?)\\\n(?=\t*\2$)", r"\1"),
-    Gap("unfiled-substitution-over-heredoc-lines", "cat <<EOF > f\n$(\necho \"$VALUE\" >&2\n)\nEOF",
+    Gap("#582-substitution-over-heredoc-lines", "cat <<EOF > f\n$(\necho \"$VALUE\" >&2\n)\nEOF",
         r"(?:(?<=\$\()|(?<=[`|]))\n", " "),
-    Gap("unfiled-escaped-dollar-in-backtick", "cat <<EOF > f\n`echo \"\\$VALUE\" >&2`\nEOF", r"(`[^`]*?)\\\$", r"\1$"),
+    Gap("#582-escaped-dollar-in-backtick", "cat <<EOF > f\n`echo \"\\$VALUE\" >&2`\nEOF", r"(`[^`]*?)\\\$", r"\1$"),
 )
 # A message swallows no other one, and no line after its own text. A command's
 # name may hold a line end and a colon.
