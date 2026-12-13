@@ -7080,3 +7080,168 @@ def test_issue_560_a_walk_in_place_reads_what_a_walk_of_the_copied_prefix_reads(
             sliced = walk(text[:at], stack)
             assert walk(text, stack, upto=at) == sliced
             assert guard.walk_prefix(walk, text, at, stack) == sliced
+
+
+# --- a carriage return (#554) -----------------------------------------------
+
+CR_554 = guard.CARRIAGE_RETURN_NAME
+
+
+def lines_554(lines: list[str]) -> list[tuple[int, str]]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted((f["line"], f["message"].split("`")[1]) for f in guard.audit_body(body, entries=()))
+
+
+def test_issue_554_a_heredoc_whose_lines_end_in_a_carriage_return_is_refused():
+    # bash ends the heredoc on `D\r` and runs the line after it, which
+    # prints; the guard's name is `D`, and it read the print as data.
+    found = lines_554(["cat <<'D'\r", "D\r", 'echo "$VALUE"\r'])
+    assert [line for line, name in found if name == CR_554] == [1, 2, 3]
+    # As since #552: the delimiter's word runs on with the carriage return.
+    assert (1, guard.PARTLY_QUOTED_NAME) in found
+
+
+def test_issue_554_the_double_quoted_scalar_is_read_through_the_workflow(tmp_path):
+    # The form's only way into a body: a workflow file's own CRLF line ends
+    # are line feeds to YAML, a `\r` escape in a double-quoted scalar isn't.
+    text = ("name: W\non:\n  workflow_call:\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - name: Step\n        env:\n          VALUE: ${{ inputs.value }}\n"
+            '        run: "cat <<\'D\'\\r\\nD\\r\\necho \\"$VALUE\\"\\r\\n"\n')
+    write(tmp_path, ".github/workflows/reusable-w.yaml", text)
+    [body] = guard.step_bodies(".github/workflows/reusable-w.yaml", text)
+    assert body.lines == ["cat <<'D'\r", "D\r", 'echo "$VALUE"\r', ""]
+    found = names(tmp_path)
+    assert [name for _, name in found].count(CR_554) == 3
+    assert {line for line, name in found if name == CR_554} == {body.first_line, body.first_line + 1,
+                                                                body.first_line + 2}
+
+
+def test_issue_554_a_workflow_with_crlf_line_ends_is_read_as_before(tmp_path):
+    run = "cat <<'D' > /dev/null\ntext\nD\necho \"x $VALUE\""
+    write(tmp_path, ".github/workflows/reusable-w.yaml", workflow(run))
+    plain = names(tmp_path)
+    path = tmp_path / ".github/workflows/reusable-w.yaml"
+    path.write_bytes(workflow(run).replace("\n", "\r\n").encode())
+    assert names(tmp_path) == plain == [(15, "VALUE")]
+
+
+ACTION_554 = ("name: a\nruns:\n  using: composite\n  steps:\n"
+              "    - run: bash \"$GITHUB_ACTION_PATH/run.sh\"\n      shell: bash\n")
+
+
+def test_issue_554_a_shell_file_keeps_its_carriage_returns(tmp_path):
+    # Mixed line ends: bash reads `D\r` as a line of the first heredoc, the
+    # opener of `X` as its data too, ends it on `D` and runs the print. Read
+    # with every line end a line feed, the print was the data of `X`.
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    script = "cat > /dev/null <<'D'\nD\r\ncat > /dev/null <<'X'\nD\necho \"x $VALUE\"\nX\n"
+    (tmp_path / "actions/a/run.sh").write_bytes(script.encode())
+    assert (2, CR_554) in names(tmp_path)
+
+
+def test_issue_554_a_shell_file_with_crlf_line_ends_is_refused_on_every_line(tmp_path):
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"set -eu\r\necho ok\r\n")
+    assert names(tmp_path) == [(1, CR_554), (2, CR_554)]
+    (tmp_path / "actions/a/run.sh").write_bytes(b"set -eu\necho ok\n")
+    assert names(tmp_path) == []
+
+
+def test_issue_554_a_shell_file_is_not_split_at_a_lone_carriage_return(tmp_path):
+    # bash reads one line here: `x\rD\recho ...` is data of the heredoc, which
+    # ends on `D`. Split at each carriage return, the print was a statement.
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"cat > /dev/null <<'D'\nx\rD\recho \"x $VALUE\"\nD\n")
+    assert names(tmp_path) == []
+    # As the file's line ends, they leave bash one line, a heredoc opened on it.
+    (tmp_path / "actions/a/run.sh").write_bytes(b"cat <<'D'\rD\recho \"x $VALUE\"\r")
+    assert [line for line, name in names(tmp_path) if name == CR_554] == [1]
+
+
+def test_issue_554_a_shell_file_that_is_not_utf_8_is_one_finding_without_a_traceback(tmp_path, capsys):
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"\xff\xfe broken\r\n")
+    assert guard.main(["--root", str(tmp_path)]) == 1
+    [line] = output_lines(capsys)
+    assert line.startswith("::error file=actions/a/run.sh") and "could not be read or parsed" in line
+    assert "Traceback" not in line
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    # The opener's delimiter is `D\r`: no line ends the heredoc, bash reads
+    # the rest as its data (and expands it, the delimiter unquoted).
+    (["cat <<'D'\r", "D", 'echo "$VALUE"'], [1]),
+    (["cat <<D\r", "D", 'echo "$VALUE"'], [1]),
+    # The opener's delimiter is `D`: `D\r` is a line of the heredoc.
+    (["cat <<'D'", "D\r", 'echo "$VALUE"'], [2]),
+    (["cat <<D", "D\r", 'echo "$VALUE"'], [2]),
+    (["cat > /dev/null <<D", "D\r", 'echo "$VALUE"', "D"], [2]),
+    (["cat <<-'D'\r", "\tD\r", 'echo "$VALUE"\r'], [1, 2, 3]),
+    # A blank ends the word: the delimiter is `D`, the carriage return an
+    # argument of `cat`.
+    (["cat <<'D' \r", "D\r", 'echo "$VALUE"', "D"], [1, 2]),
+])
+def test_issue_554_mixed_line_ends_are_refused_on_each_line_with_a_carriage_return(lines, refused):
+    assert [line for line, name in lines_554(lines) if name == CR_554] == refused
+
+
+@pytest.mark.parametrize("lines", [
+    # An escaped carriage return, no line continuation: the print reaches
+    # the log, `> /dev/null` is a command of its own.
+    ['echo "x $VALUE" \\\r', "> /dev/null"],
+    # One word, which bash names in its `command not found`.
+    [guard.SHELL_SHOWN, 'echo "x $(shown\r"$VALUE")"'],
+    # Python and Node end a line at a lone carriage return.
+    ["python3 - <<'PY'", "import os", "# c\rprint('x', os.environ['VALUE'])", "PY"],
+    ["node - <<'JS'", "// c\rconsole.log('x', process.env.VALUE)", "JS"],
+    ['echo "x $VALUE"\r'],
+])
+def test_issue_554_a_carriage_return_in_a_line_that_prints_is_refused(lines):
+    assert CR_554 in [name for _, name in lines_554(lines)]
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    (["true\r"], [1]),
+    (["# note\r", "true"], [1]),
+    (["true", "\r", "true"], [2]),
+    (["echo ok\r"], [1]),
+    (['echo "a\rb"'], [1]),
+    (['echo "x $VALUE" > /dev/null\r'], [1]),
+    (["cat <<EOF", "a\rb", "EOF"], [2]),
+    (["python3 - <<'PY'", 'print("a")\r', "PY"], [2]),
+    (["node - <<'JS'", 'console.log("a")\r', "JS"], [2]),
+    (["cat <<'D'\r", "text\r", "D\r"], [1, 2, 3]),
+    (["cat <<E\\\r", "text\r", "E\r"], [1, 2, 3]),
+    # A quoted heredoc's line with one at its start or end, blanks aside.
+    (["cat <<'EOF' > f", "text\r", "EOF"], [2]),
+    (["cat <<'EOF' > f", "\rtext", "EOF"], [2]),
+    (["cat <<'EOF' > f", "a\rb \r\t", "EOF"], [2]),
+    (["cat <<-'EOF' > f", "\t\rtext", "\tEOF"], [2]),
+])
+def test_issue_554_refused_although_harmless(lines, refused):
+    found = lines_554(lines)
+    assert [line for line, name in found if name == CR_554] == refused
+    # Nothing else is refused but the opener's delimiter, as before #554.
+    assert {name for _, name in found} <= {CR_554, guard.PARTLY_QUOTED_NAME}
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<'EOF'", "a\rb", "EOF"],
+    ["cat <<'EOF' >> \"$GITHUB_OUTPUT\"", "k=a\rb $VALUE", "EOF"],
+    ["cat <<-\"EOF\"", "\ta \r b", "\tEOF", "true"],
+    ["cat <<\\EOF", "a\r\rb", "EOF"],
+])
+def test_issue_554_a_carriage_return_inside_a_line_of_quoted_heredoc_data_is_read_as_before(lines):
+    assert lines_554(lines) == []
+
+
+def test_issue_554_a_carriage_return_is_read_in_every_reading_of_the_body():
+    # The line is data in the reading that takes the `<<` in the quote for
+    # an opener, and a statement in bash's.
+    lines = ['echo "use <<\'E\'" > /dev/null', 'echo "x $(echo a\rb)" > /dev/null', "E"]
+    assert (2, CR_554) in lines_554(lines)
+
+
+def test_issue_554_a_body_without_a_carriage_return_is_read_as_before():
+    assert guard.carriage_return_lines(["cat <<'D'", "a", "D", "true"], []) == []
+    assert lines_554(["cat <<'D'", "D", 'echo "$VALUE"']) == [(3, guard.LEADING), (3, "VALUE")]
