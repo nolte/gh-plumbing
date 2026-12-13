@@ -292,7 +292,7 @@ PROTECTION_UNREADABLE = (
     "guess what is enforced."
 )
 # The answer to the question "does this repository exist for the token?"
-# that is neither a 404, a 403 nor a mapping with a string `full_name` (#549).
+# that is neither a 404, a 403 nor what is_repository() accepts (#549).
 REPOSITORY_UNREADABLE = (
     "::error::a repository read returned something other than a repository. "
     "An audit that cannot parse the answer must fail loudly, not guess "
@@ -336,6 +336,21 @@ def is_listing_entry(item) -> bool:
             and "archived" in item and "fork" in item)
 
 
+def is_repository(answer) -> bool:
+    """Whether the answer to `GET /repos/{owner}/{repo}` is a repository.
+
+    A mapping whose `full_name` reads `owner/name` (#563). The name isn't
+    compared with the one asked for: GitHub redirects a renamed or transferred
+    repository to where it is now, the settings read before this one followed
+    the same redirect, and names ignore case. A repository answering under
+    another name is still the one whose settings file is missing.
+    """
+    if not isinstance(answer, dict):
+        return False
+    name = answer.get("full_name")
+    return isinstance(name, str) and re.fullmatch(r"[^/\s]+/[^/\s]+", name) is not None
+
+
 def api_list(path: str, token: str) -> list:
     """GET every page of a list endpoint, `PER_PAGE` items at a time.
 
@@ -351,6 +366,13 @@ def api_list(path: str, token: str) -> list:
     list, the part read would be reported as all the rules. Whether it is
     still going is read, not assumed: after `MAX_PAGES` full pages one page
     more is asked for, and only an item on it ends the run (#549).
+
+    A 404 or 403 reads the same on every page, the one after the cap included
+    (#563). Neither can turn a verdict to `ok`: rules only add enforcement,
+    so a list cut short reports too little of it, never too much. At worst it
+    ends in a `drift` that isn't one, which is red and gets looked at. The
+    repository listing ends the run there instead, because a listing cut short
+    leaves repositories out of the report, which nobody would see.
     """
     items: list = []
     separator = "&" if "?" in path else "?"
@@ -436,10 +458,14 @@ def status_check_contexts(checks) -> list:
     The branch-protection API takes and answers them in two fields: `contexts`,
     a list of names, and `checks`, a list of mappings with a `context` (and an
     `app_id`). Read from `contexts` alone, a declaration written with `checks`
-    declared nothing and the repository ended `ok` (#549). In order, each once.
+    declared nothing and the repository ended `ok` (#549).
+
+    In order, each once: a context named twice, or in both fields as GitHub
+    answers it, is one check to pass. An empty name is returned from either
+    field, so a caller can refuse it or leave it out (#563).
     """
     names = list(checks.get("contexts") or [])
-    names += [check["context"] for check in checks.get("checks") or [] if check["context"]]
+    names += [check["context"] for check in checks.get("checks") or []]
     return list(dict.fromkeys(names))
 
 
@@ -447,14 +473,20 @@ def is_status_checks_mapping(checks) -> bool:
     """Whether status_check_contexts() can read `checks`.
 
     A mapping whose `contexts`, if any, is a list of strings and whose
-    `checks`, if any, is a list of mappings with a string `context`.
+    `checks`, if any, is a list of mappings with a string `context`. Absent
+    and null (a YAML key without a value) name nothing; any other value that
+    isn't a list, `0`, `{}`, `""` and `false` included, is a fault (#563).
     """
     if not isinstance(checks, dict):
         return False
-    contexts = checks.get("contexts") or []
+    contexts = checks.get("contexts")
+    if contexts is None:
+        contexts = []
     if not isinstance(contexts, list) or not all(isinstance(c, str) for c in contexts):
         return False
-    entries = checks.get("checks") or []
+    entries = checks.get("checks")
+    if entries is None:
+        entries = []
     return isinstance(entries, list) and all(
         isinstance(e, dict) and isinstance(e.get("context"), str) for e in entries)
 
@@ -556,10 +588,11 @@ def is_settings_mapping(doc, branch: str) -> bool:
     A mapping; its `branches` a list of mappings; in the entry named `branch`
     a mapping `protection`, whose `required_status_checks` is a mapping with
     a list of strings as `contexts` and a list of mappings with a string
-    `context` as `checks` (#549). Each may be absent, and null or empty
-    where the reads allow it. Anything else made declared_contexts(),
-    entry_findings() or audit_repo() raise, or read a string as a list of
-    one-letter contexts (#538).
+    `context` as `checks` (#549), no name empty: no check reports under an
+    empty name, so it declares nothing that can be enforced (#563). Each may
+    be absent, and null or empty where the reads allow it. Anything else made
+    declared_contexts(), entry_findings() or audit_repo() raise, or read a
+    string as a list of one-letter contexts (#538).
     """
     if not isinstance(doc, dict):
         return False
@@ -575,7 +608,7 @@ def is_settings_mapping(doc, branch: str) -> bool:
         checks = protection.get("required_status_checks")
         if checks is None:
             continue
-        if not is_status_checks_mapping(checks):
+        if not is_status_checks_mapping(checks) or "" in status_check_contexts(checks):
             return False
     return True
 
@@ -660,7 +693,7 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
                 "token reads, so whether it has a .github/settings.yml is unknown"
             ))
             return result
-        if not isinstance(repository, dict) or not isinstance(repository.get("full_name"), str):
+        if not is_repository(repository):
             raise SystemExit(REPOSITORY_UNREADABLE)
         result["status"] = "no-settings"
         result["notes"].append(note("no .github/settings.yml"))
@@ -763,7 +796,8 @@ def audit_repo(repo: str, branch: str, commons, token: str) -> dict:
     if not is_protection_mapping(protection):
         raise SystemExit(PROTECTION_UNREADABLE)
     checks = protection.get("required_status_checks") or {}
-    classic = status_check_contexts(checks)
+    # An empty name enforces nothing, as in ruleset_contexts().
+    classic = [c for c in status_check_contexts(checks) if c]
     result["strict"] = checks.get("strict")
     result["enforce_admins"] = (protection.get("enforce_admins") or {}).get("enabled")
     result["restrictions"] = "present" if protection.get("restrictions") else "null"

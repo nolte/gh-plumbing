@@ -62,11 +62,11 @@ jobs:
 | `ok` | Everything declared is enforced, by either mechanism. |
 | `drift` | A declared context is enforced by neither. This is the finding the audit exists for. |
 | `unprotected` | Contexts are declared and nothing enforces anything. |
-| `unparsable` | The repository's `.github/settings.yml` can't be decoded, isn't valid YAML, or parses into something other than a settings mapping, such as a list or a branch entry that isn't a mapping. The same holds for a file that's empty or holds only comments, and for one the API sends no content for, which it does for a file over 1 MB. What the repository declares is unknown, or nothing the audit can compare. The report quotes nothing from the file. |
+| `unparsable` | The repository's `.github/settings.yml` can't be decoded, isn't valid YAML, or parses into something other than a settings mapping, such as a list, a branch entry that isn't a mapping, a `contexts` or `checks` value that isn't a list, or an empty context name. The same holds for a file that's empty or holds only comments, and for one the API sends no content for, which it does for a file over 1 MB. What the repository declares is unknown, or nothing the audit can compare. The report quotes nothing from the file. |
 | `unreadable` | At least one endpoint refused the read, so part of the answer is unknown. A repository that answers not found (404) is `unreadable` too: GitHub answers that way for a private repository the token can't reach. The run reports it with a warning and doesn't fail on it. |
 | `no-settings` | The repository has no `.github/settings.yml`. The audit reads the repository itself to confirm that it exists for the token. |
 
-A declaration names its contexts under `required_status_checks`, as `contexts` or as `checks`. The audit reads both.
+A declaration names its contexts under `required_status_checks`, as `contexts` or as `checks`. The audit reads both and counts a context named more than once as one, on the declared and on the enforced side.
 
 `unreadable` isn't `unprotected`. A refused read tells you nothing about the branch, and reporting it as unprotected would send somebody to "fix" a repository that's correctly configured.
 
