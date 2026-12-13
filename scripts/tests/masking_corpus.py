@@ -159,7 +159,6 @@ GAPS = (
     Gap("#566-then-do", 'echo then "$VALUE"',
         r"(?:(?<=[^\s;&|(])|(?<=\\[;&|(]))((?:[ \t]|\\\n)+)(?:then|do)(?=[\s;&|)<>])", r"\1a"),
     Gap("#566-redirect-before-reader", '2>&1 cat <(echo "$VALUE")', f"((?:{_REDIRECT})+)({_CAT})", r"\2 \1"),
-    Gap("#569-escaped-quote", "x=$'a\\'b'; echo \"$VALUE\"", r"\$'(?:[^'\\]|\\.)*?\\'(?:[^'\\]|\\.)*'", "a"),
     Gap("#571-other-whitespace", STATEMENTS["other-whitespace"], r"[\u00a0\f\v]+(?=\w*=)", "", prints=True),
     unrun("#572-quoted-argument", "echo '{c}' > /dev/null", r"\b(?:echo|printf '%s'|test) '[^'\n]*"),
     unrun("#572-quoted-assignment", "x='{c}'", r"\bx='[^'\n]*"),

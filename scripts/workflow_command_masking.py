@@ -492,6 +492,17 @@ That reading finds a line by its text as the guard joins it, so another
 line of exactly the same text is read joined too -- in that reading only,
 and towards more findings, failing closed.
 
+An escaped quote in an ANSI-C string (`x=$'\\''; echo "$VALUE"`, `$'a\\'b'`)
+doesn't end the string, though the line readings take `$'a\\'` for a plain
+`'a\\'` and what follows for quoted text. A body that holds one is read once
+more, as bash reads it, with these quotes marked (ANSI_MARKS,
+`ansi_quotes_marked`, #569), so every rule reads the string up to its real
+close and the rest of the line as the statements they are; what that reading
+refuses is refused, the readings above unchanged. The string is told where
+bash tells it: not in a `'...'` or `"..."` (but in a `$(...)` or a `${x#...}`
+inside one), not in a comment, not after `\\$` or `$$` (the process id, then
+a plain quote), and in a heredoc's text only inside its substitutions.
+
 A line with a carriage return is refused (`<carriage return>`, #554),
 wherever the guard reads the line as code: a shell line -- each physical
 line of a statement that runs over several --, a line of a heredoc whose
@@ -750,9 +761,7 @@ Not covered (each would need a parser this script doesn't have):
     <check>`, `a => a// <check>`), one after a regex that holds a quote (`/'/.test('x') //
     <check>`), a Python `#` after a string that ends on the line but began
     on one before (`x = '''a`, then `b''' # <check>`) or after an
-    f-string with its own quote in a field (`f"{'"'}"  # <check>`), and a
-    shell `#` after a `$'...'` with an escaped quote (`echo $'\\'' >
-    /dev/null # <check>'`);
+    f-string with its own quote in a field (`f"{'"'}"  # <check>`);
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
@@ -935,9 +944,20 @@ Not covered (each would need a parser this script doesn't have):
     fed a heredoc, a here-string or a pipe at its call (`fn() { cat >&2;
     }`, then `fn <<EOF > f`): what a command or a function called elsewhere
     does with its input isn't read;
-  * a `#` inside ANSI-C quoting with an escaped quote (`$'\\' #'`): the
-    quotes are read as `'\\'`, so what follows reads as a comment and its
-    redirects -- a `>&2` too -- as quoted text (#517);
+  * the lines after a heredoc bash ends on its opener's own line, or never
+    opens (#569): one in a `$((` that bash, finding no arithmetic there,
+    reads as a substitution with a `((` command in it (`$(((1))<<\\E)`,
+    then `echo "$VALUE"`: the substitution's `)` ends the heredoc), and one
+    on a line that is a syntax error (`a=(|<<E`, then `echo "$VALUE"`,
+    which bash runs without `-e` only). The guard reads the lines up to the
+    delimiter, or to the body's end, as the heredoc's; a plain
+    `$((1<<2))` and a `$(cat <<'E')`, whose lines bash does read as the
+    heredoc's, stand in the same places;
+  * a `$'...'` string with an escaped quote in a substitution over the
+    lines of a heredoc (`cat <<EOF > f`, then `$(`, then `x=$'\\'';
+    echo "$VALUE" >&2`, then `)`, #569): each line of a heredoc is read by
+    itself, from the heredoc's text, so this print is hidden without the
+    string as well (#582);
   * a here-string or `< <(...)` fed to a group on its closer that writes an
     env file or the summary (`{`, `cat >> "$GITHUB_OUTPUT"`, `} <<<
     "$(shown "$V")" > f`): read by the log rule only, so a masked value
@@ -1387,6 +1407,16 @@ Refused although harmless (the line-joining reading errs towards a finding,
     refused as `<open quote>`, whatever it holds, since reading it as one
     unit grows with its length -- build the text on lines of its own (a
     heredoc's lines don't count: a heredoc opener ends the joining).
+
+Refused although harmless (the reading of an escaped quote in a `$'...'`
+string errs towards a finding, #569):
+
+  * a line after such a string that is refused after any other string, though
+    it prints no value or none unmasked: each entry of these lists, and the
+    log rule's line start, holds there too now (`x=$'a\\'b'; echo "$x"`
+    reads as `x=$'ab'; echo "$x"` does, `<leading value>`; `x=$'\\''; cat
+    <<< a > "$f"` as `x=$'a'; cat <<< a > "$f"`, whose target the guard
+    can't name). Nothing is refused for holding the string.
 
 Refused although harmless (the redirect target trust errs towards a
 finding, #520):
@@ -3815,6 +3845,10 @@ NESTED_TEXT_CONTEXTS = frozenset({"'", '"', "$'", "{", "((", "$[", "a(", "a[", "
 # The contexts it reads as code: a `$(`, `<(`, `>(` or subshell, a backtick
 # and a compound assignment's word list.
 NESTED_CODE_CONTEXTS = frozenset({"(", "`", "=("})
+# The text of a heredoc whose delimiter is unquoted, as a walk's `stack`
+# (#569): quotes are text there, `"` too, and a `$(`, a `${`, an arithmetic
+# or a backtick opens what it opens in a `"..."`.
+HEREDOC_CONTEXT = "<<"
 # A word bash reads as an assignment (`a=x`, `a+=x`, `a[1]=x`), and the words
 # after which the next one is a command's first: an assignment keeps it so.
 ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=", re.S)
@@ -3835,8 +3869,8 @@ def subscript_depth(stack: tuple[str, ...]) -> int:
 
 def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                 counted: frozenset[str] = SUBSCRIPT_CONTEXTS,
-                checkpoint: WalkCheckpoint | None = None,
-                upto: int | None = None) -> tuple[tuple[str, ...], int, int]:
+                checkpoint: WalkCheckpoint | None = None, upto: int | None = None,
+                escaped: list[int] | None = None) -> tuple[tuple[str, ...], int, int]:
     """The contexts a shell text leaves open, read inside backticks and array subscripts too, on from `stack` (#523).
 
     Read as `arithmetic_walk` reads quotes, substitutions and arithmetic,
@@ -3872,7 +3906,9 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
     taken on a walk with the same `counted`, as each walk `walk_prefix`
     resumes counts the same (`nested_arithmetic_walk` the arithmetic).
     `upto` reads `text[:upto]`, without copying it (#560): no step looks at
-    a character from text[upto] on.
+    a character from text[upto] on. `escaped` collects where each escaped
+    quote of a `$'...'` string stands (`ansi_quotes_marked`, #569); with it,
+    `$$` is read as the process id, so the quote of `$$'a'` is a plain one.
     """
     open_ = list(stack)
     n = len(text) if upto is None else min(upto, len(text))
@@ -3962,20 +3998,27 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
             if top is None or top in NESTED_CODE_CONTEXTS:
                 start(i)
             step = 2
+            if escaped is not None and top == "$'" and text.startswith("'", i + 1, n):
+                escaped.append(i + 1)
+        elif escaped is not None and top not in ("'", "$'") and text.startswith("$$", i, n):
+            if top is None or top in NESTED_CODE_CONTEXTS:
+                start(i)
+            step = 2
         elif c == "`" and "`" in open_:
             pop(len(open_) - 1 - open_[::-1].index("`"))  # the first backtick closes it
         elif top in ("'", "$'"):
             if c == "'":
                 pop(len(open_) - 1)
         elif top is not None and top not in NESTED_CODE_CONTEXTS:
-            if top != '"' and c == "'":
+            text_only = top in ('"', HEREDOC_CONTEXT)
+            if not text_only and c == "'":
                 push("'")
-            elif top != '"' and text.startswith("$'", i, n):
+            elif not text_only and text.startswith("$'", i, n):
                 push("$'")
                 step = 2
             elif c == '"' and top == '"':
                 pop(len(open_) - 1)
-            elif c == '"':
+            elif c == '"' and top != HEREDOC_CONTEXT:
                 push('"')
             elif c == "`":
                 push("`")
@@ -3993,7 +4036,7 @@ def nested_walk(text: str, stack: tuple[str, ...] = (), mark: int | None = None,
                     push("s[")
                 elif c == "]":
                     pop(len(open_) - 1)
-            elif top != '"':  # arithmetic, read as `arithmetic_walk` reads it
+            elif not text_only:  # arithmetic, read as `arithmetic_walk` reads it
                 if c == "(":
                     push("a(")
                 elif c == ")" and top in ("a(", "(("):
@@ -4164,6 +4207,34 @@ def ansi_escapes_blanked(text: str) -> str:
     return "".join(out)
 
 
+# What `ansi_quotes_marked` writes for the escaped quote of a `$'...'` string:
+# a control character no block scalar of a workflow can hold, so the text as
+# written can be told again (`as_written`).
+ANSI_QUOTE = "\x01"
+
+
+def ansi_quotes_marked(text: str, stack: tuple[str, ...] = ()) -> str:
+    """The text with each escaped quote inside a `$'...'` string replaced by ANSI_QUOTE (#569).
+
+    As `ansi_escapes_blanked`, on contexts told as bash tells them
+    (`nested_walk`): a comment opens none, a backtick's text is code, and
+    the quote of `$$'a'` is a plain one. `stack`: what the text stands in.
+    """
+    if "$'" not in text or "\\'" not in text:
+        return text
+    escaped: list[int] = []
+    nested_walk(text, stack, escaped=escaped)
+    out = list(text)
+    for i in escaped:
+        out[i] = ANSI_QUOTE
+    return "".join(out)
+
+
+def as_written(text: str) -> str:
+    """The text of a unit read under ANSI_MARKS with each marked quote put back; any other text as it is (#569)."""
+    return text.replace(ANSI_QUOTE, "'") if ANSI_MARKS.get() else text
+
+
 def continues_line(text: str, line: str | None = None) -> bool:
     """bash reads the next physical line as part of this one's command, joined at its trailing backslash (#520).
 
@@ -4214,6 +4285,14 @@ def read_apart(lines: list[str]) -> bool:
 # refuses what either reading refuses (#520).
 QUOTE_JOINS: ContextVar[bool] = ContextVar("QUOTE_JOINS", default=False)
 QUOTED_CONTEXTS = frozenset({'"', "'", "$'"})
+# Whether `logical_lines` marks the escaped quotes of a shell unit's `$'...'`
+# strings (`ansi_quotes_marked`). Every reader of a unit's text but the
+# context walks takes `$'a\'` for a `'...'` string that the escaped quote
+# closes, so what follows on the line has its quoting inverted (`x=$'\'';
+# echo "$VALUE"`); on the marked text they all read the string to its close.
+# `audit_body` reads a body so as well, under QUOTE_JOINS, where that marks
+# anything, and refuses what any reading refuses (#569).
+ANSI_MARKS: ContextVar[bool] = ContextVar("ANSI_MARKS", default=False)
 # Where a `<<` is text, not a heredoc opener: a quote and a `${...}` (#520).
 STRAY_HEREDOC_CONTEXTS = QUOTED_CONTEXTS | {"{"}
 
@@ -4300,6 +4379,8 @@ def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) ->
     over lines nests deeper on each): such a statement is `long`, refused
     as `<open quote>`, failing closed.
     """
+    # Under ANSI_MARKS `logical_lines` marks the escaped quotes of the whole unit.
+    blanked = str if ANSI_MARKS.get() else ansi_escapes_blanked
     if match is not None:
         # A heredoc opener the unit's own reading takes: read as before.
         return Joined(i, text, match, open_contexts(text))
@@ -4308,7 +4389,7 @@ def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) ->
     piece = text
     while stack and i + 1 < len(lines):
         if joined >= JOINED_LINES:
-            return Joined(i, ansi_escapes_blanked(text), None, stack, long=True)
+            return Joined(i, blanked(text), None, stack, long=True)
         if cut is not None:
             text = text[:len(text) - len(piece) + cut]
         i += 1
@@ -4324,9 +4405,9 @@ def quote_joined(lines: list[str], i: int, text: str, match: re.Match | None) ->
         stack, cut = context_scan(piece, stack)
         if found is not None:
             at = len(text) - len(piece) + found.start()
-            text = ansi_escapes_blanked(text)
+            text = blanked(text)
             return Joined(i, text, HEREDOC.search(text, at), stack)
-    return Joined(i, ansi_escapes_blanked(text) if joined else text, None, stack)
+    return Joined(i, blanked(text) if joined else text, None, stack)
 
 
 def logical_lines(lines: list[str]) -> list[Logical]:
@@ -4351,7 +4432,10 @@ def logical_lines(lines: list[str]) -> list[Logical]:
             if (lines[i].lstrip("\t") if tabs else lines[i]) == delimiter:
                 heredoc = None
             else:
-                out.append(Logical(i, lines[i], lang, dest, origin, expands, piped, fd_logged, summary))
+                text = lines[i]
+                if ANSI_MARKS.get() and lang == "sh-heredoc":
+                    text = ansi_quotes_marked(text, (HEREDOC_CONTEXT,))  # in its `$(...)` and backticks (#569)
+                out.append(Logical(i, text, lang, dest, origin, expands, piped, fd_logged, summary))
             i += 1
             continue
         start, text = i, lines[i]
@@ -4371,6 +4455,9 @@ def logical_lines(lines: list[str]) -> list[Logical]:
             read = quote_joined(lines, i, text, match)
             # A `long` statement is refused: the lines after it start afresh.
             i, text, match, carry = read.end, read.text, read.match, () if read.long else read.stack
+            if ANSI_MARKS.get():
+                # As long as before, so `match` stands where it stood.
+                text = ansi_quotes_marked(text)
             out.append(Logical(start, text, "sh", long=read.long))
         else:
             out.append(Logical(start, text, "sh"))
@@ -7076,7 +7163,7 @@ class Checker:
                 if end is None or end >= k:
                     continue
             if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
-                                           and not is_comment(u.text) and u.text.strip() == entry.line] != [k]:
+                                           and not is_comment(u.text) and as_written(u.text).strip() == entry.line] != [k]:
                 continue
             if entry.assigned is not None and not self.assigned_only(entry, name, k):
                 continue
@@ -7096,8 +7183,9 @@ class Checker:
         as well, as before #558, so that no line gains an entry by it.
         """
         if text not in self._after_ends:
-            anchors = [j for j, u in enumerate(self.units) if text in u.text and not is_comment(u.text, True)]
-            check = next((j for j in anchors if text in check_text(self.units[j])), None)
+            anchors = [j for j, u in enumerate(self.units)
+                       if text in as_written(u.text) and not is_comment(u.text, True)]
+            check = next((j for j in anchors if text in as_written(check_text(self.units[j]))), None)
             self._after_ends[text] = None if check is None else max(block_end(self.units, anchors[0]),
                                                                     block_end(self.units, check))
         return self._after_ends[text]
@@ -7123,14 +7211,15 @@ class Checker:
                               [bindings([u]).assigned.keys() if u.lang == "sh" else set() for u in self.units])
         unknown, per_unit = self._bindings
         lines = [j for j, names in enumerate(per_unit) if bound in names]
-        if unknown or len(lines) != 1 or lines[0] >= k or self.units[lines[0]].text.strip() != entry.assigned.strip():
+        if unknown or len(lines) != 1 or lines[0] >= k \
+                or as_written(self.units[lines[0]].text).strip() != entry.assigned.strip():
             return False
         # The names the pinned assignment reads (#520): each bound only by
         # one of the entry's `reads` lines, or not at all, and not by `env:`.
         rhs = entry.assigned.strip()[target.end(1):] if target is not None else entry.assigned
         allowed = {line.strip() for line in entry.reads}
         for read in set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", rhs)) - {bound}:
-            if read in self.body.env or any(read in names and self.units[j].text.strip() not in allowed
+            if read in self.body.env or any(read in names and as_written(self.units[j].text).strip() not in allowed
                                             for j, names in enumerate(per_unit)):
                 return False
         return True
@@ -7983,6 +8072,7 @@ def _backtick_end(text: str, i: int) -> int:
 def _ansi_c(content: str) -> str:
     """A `$'...'` string as bash expands it; an escape the guard doesn't name reads as a line end, failing closed."""
     simple = {"\\": "\\", "'": "'", '"': '"', "?": "?", "t": "\t", "v": "\v", "f": "\f", "n": "\n", "r": "\n"}
+    content = as_written(content)
     out, i = [], 0
     while i < len(content):
         if content[i] == "\\" and i + 1 < len(content):
@@ -8392,7 +8482,7 @@ def word_value(word: str) -> str:
             while c == "$" and end > 0 and (end - start - len(word[start:end].rstrip("\\"))) % 2:
                 end = word.find("'", end + 1)  # `$'a\'b'`: an escaped quote
             end = len(word) if end < 0 else end
-            out.append(word[start:end])
+            out.append(as_written(word[start:end]))
             i = end + 1
         elif c == '"':
             i += 1
@@ -8824,6 +8914,13 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     mask there covers nothing (`x="$V"`, `msg="`, `x=$(shown "$x")`, `"`,
     `echo "x $x"`, a gap since #513).
 
+    Where a shell line holds an escaped quote in a `$'...'` string
+    (`marks_quotes`: `x=$'\\''; echo "$VALUE"`), the body is read once more
+    as under `quote_joined`, with those quotes marked (ANSI_MARKS), so no
+    rule takes one for the string's end, and what that reading refuses is
+    refused too (#569). An entry's check, line or assignment is compared
+    with the text as written (`as_written`).
+
     Where a reading takes a `<<` that is text to bash for a heredoc opener
     (`stray_heredoc_opener`: `echo "use <<EOF"`, `echo ok # <<EOF`), each of
     those readings is taken once more with such a `<<` opening no heredoc
@@ -8962,6 +9059,8 @@ def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allo
         readings.append((BASH_JOINS,))
     if reads_on(body.lines):
         readings.append((BASH_JOINS, QUOTE_JOINS))
+    if marks_quotes(body.lines):
+        readings.append((BASH_JOINS, QUOTE_JOINS, ANSI_MARKS))
     for flags in readings:
         tokens = [flag.set(True) for flag in flags]
         try:
@@ -9007,9 +9106,15 @@ def source_check(body: Body, text: str) -> bool:
             body.checks = (list(body.lines), {})
         stands = body.checks[1]
     if text not in stands:
-        stands[text] = any(text in line and not is_comment(line, True) for line in body.lines) and all(
-            any(text in u.text and not is_comment(u.text, True) and text in check_text(u) for u in units)
-            for units in body_readings(body.lines))
+        # Whatever reading asks: the marks of the reading that set them are read back.
+        token = ANSI_MARKS.set(True)
+        try:
+            stands[text] = any(text in line and not is_comment(line, True) for line in body.lines) and all(
+                any(text in as_written(u.text) and not is_comment(u.text, True) and text in as_written(check_text(u))
+                    for u in units)
+                for units in body_readings(body.lines))
+        finally:
+            ANSI_MARKS.reset(token)
     return stands[text]
 
 
@@ -9036,6 +9141,8 @@ def _body_readings(lines: list[str]) -> list[list[Logical]]:
                 readings.append((BASH_JOINS,))
             if reads_on(lines):
                 readings.append((BASH_JOINS, QUOTE_JOINS))
+            if marks_quotes(lines):
+                readings.append((BASH_JOINS, QUOTE_JOINS, ANSI_MARKS))
             for joins in readings:
                 joined = [flag.set(True) for flag in joins]
                 try:
@@ -9069,6 +9176,22 @@ def reads_on(lines: list[str]) -> bool:
     finally:
         BASH_JOINS.reset(token)
     return any(unit.lang == "sh" and not is_comment(unit.text) and open_contexts(unit.text) for unit in units)
+
+
+def marks_quotes(lines: list[str]) -> bool:
+    """A shell unit, or a line of a heredoc the shell expands, holds an escaped quote in a `$'...'` string, which ANSI_MARKS marks (#569)."""
+    text = "\n".join(lines)
+    if "$'" not in text or "\\'" not in text:
+        return False
+    tokens = [(flag, flag.set(True)) for flag in (BASH_JOINS, QUOTE_JOINS, ANSI_MARKS)]
+    # The stray openers are noted by the readings themselves.
+    taken = STRAY_TAKEN.set(None)
+    try:
+        return any(unit.lang in ("sh", "sh-heredoc") and ANSI_QUOTE in unit.text for unit in logical_lines(lines))
+    finally:
+        STRAY_TAKEN.reset(taken)
+        for flag, token in reversed(tokens):
+            flag.reset(token)
 
 
 def _audit_trusted(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
