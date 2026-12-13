@@ -600,9 +600,24 @@ read as code. An `after` check is read with `//` starting a comment in
 every language, as before #543, failing closed: such a line anchors no
 check; and a `source` check is matched on a sibling step's raw lines, whose
 language isn't read there: a line that starts with `//` is no check either.
-The reading is line by line, by a line's first characters: a line the
-language reads as code although it starts with its comment marker is read
-as a comment (see "Not covered").
+The reading is line by line, by a line's first characters; a line the
+language reads code on although it starts with its comment marker is refused
+as `<comment marker>` (#556, `hidden_code`): one on which a block comment, a
+string continued at a backslash, a template literal or a triple-quoted
+string that a line before left open ends and code follows (`/*`, then `//
+*/ console.log(v)`; `'a\\`, then `// b'; console.log(v)`; `'''`, then `#
+'''; print(v)`), one inside a template literal's `${...}` or an f-string's
+or t-string's field (`` ` ``, then `// ${console.log(v)}`; `f'''`, then `#
+{print(v)}`), one past a line terminator Node reads inside the line
+(U+2028, U+2029), and a Node line starting with `#` other than a `#!` as
+the heredoc's first characters (a private field: `#x = console.log(v)`).
+The heredoc's text is read for it with the language's strings, comments
+and fields -- every reading of a Node `/` (a regex or a division) and of a
+`<!--` or `-->` (a comment in a script, not in a module) kept --, and such
+a line inside a block comment or a string that goes on over it (`/*`, `//
+note`, `*/`; `'''`, `# heading`, `'''`) is read as the comment or text it
+is. The lines are read as before otherwise, so no ALLOWED entry applies
+where it didn't.
 
 The check line of an `after` or a `source` is a line that runs its text
 (#558, `check_text`), so naming the check where nothing runs it constrains
@@ -700,14 +715,12 @@ Not covered (each would need a parser this script doesn't have):
     are data to the guard, code to the shell, which runs them, `echo "$V"`
     too -- telling which command is a shell is the interpreter reading,
     left as it is;
-  * a line that starts with a comment marker the language reads as code
-    there (#543): the guard reads comments line by line, by a line's first
-    characters, not by what a line before left open -- a Node line that
-    ends a block comment and goes on (`/* x`, then `// */ console.log(v)`),
-    one inside a template literal (`` `${0} ``, then `//${console.log(v)}`)
-    or a backslash-continued string, a Python line inside a triple-quoted
-    f-string (`f'''`, then `# {print(v)}`): read as a comment, its print
-    not seen;
+  * a comment-marker line of a Node heredoc whose text isn't JavaScript the
+    lexer reads (#556): JSX, where the interpreter takes it, holds
+    text in which a quote or backtick opens nothing (`<p>`</p>`), but the
+    lexer reads one there as opening a string, which a later line's real
+    opener then closes to it (`` const s = ` ``, then `// ${console.log(v)}`:
+    read as a comment);
   * an ALLOWED entry's check named where nothing runs it, other than in a
     heredoc's text, a trailing comment or the statement of a `:`, `true` or
     `false` as the guard reads them (#558) -- the line counts as the check,
@@ -1604,6 +1617,31 @@ finding, #554):
     heredoc whose delimiter is quoted (`cat <<'EOF' > f`, then `text\\r`),
     which is data to bash -- keep it inside the line, or write the file
     with `printf`.
+
+Refused although harmless (the reading of a line that starts with a comment
+marker errs towards a finding, #556):
+
+  * a Node line starting with `#` that is code that prints nothing: a
+    private field or method of a class body (`#count = 0;`, `#bump() {`),
+    and a `#` line that is no code -- `# note`, a `#!` anywhere but as the
+    heredoc's first characters --, a syntax error: Node runs nothing. Start the line with the class body's empty
+    element (`;#count = 0;`) or put the member after another on its line;
+  * a comment-marker line on which a construct a line before left open
+    ends and code that prints nothing follows (`var s = 'a\\`, then `//
+    b';`; `/* a`, then `// b */ var z = 1;`; `s = f"{'''`, then `# '''}"`),
+    and one inside a template literal's `${...}` or an f-string's or a
+    t-string's field that holds no print (`` ` ``, then `// text
+    ${name}`; `f'''`, then `# {value}`). Close the construct on its own
+    line, or start the line with something other than the marker;
+  * every comment-marker line of a heredoc below a line the lexer reads as
+    no program -- a string or regex the line end ends --, on which a
+    reading nests more than LEX_DEPTH deep, or past which a Node heredoc's
+    readings are more than LEX_STATES: Python or Node refuses such a
+    program whole, or the guard can't tell which reading it is;
+  * in a heredoc whose delimiter is unquoted (`<<JS`), every comment-marker
+    line from the first line on that holds an escape bash rewrites before
+    the interpreter reads it (`\\\\`, or a backslash at the line end, which
+    joins the next line). Quote the delimiter (`<<'JS'`).
 
 Reads only. Exits non-zero on any finding, and on any file it can't read or
 parse.
@@ -4574,6 +4612,289 @@ def check_text(unit: Logical) -> str:
         out.append(" " * len(statement) if words and re.split("[<>]", words[0], maxsplit=1)[0] in NO_OP else statement)
         out.append(separator)
     return "".join(out)
+
+
+COMMENT_CODE_NAME = "<comment marker>"
+
+# The readings of a Node heredoc's text up to a line's start that the lexer
+# keeps apart; past this, its later comment lines are refused (#556).
+LEX_STATES = 32
+# A reading nested deeper than this -- templates in templates, f-strings in
+# f-strings -- may be the program's, but the lexer doesn't follow it: the
+# later comment lines are refused, whatever the other readings say (#556).
+LEX_DEPTH = 64
+# What bash rewrites in a heredoc whose delimiter is unquoted before the
+# interpreter reads it: an escaped backslash, `$` or backtick, and a
+# backslash at the line end, which joins the next line (#556).
+HEREDOC_ESCAPE = re.compile(r"\\[\\$`]|\\$")
+
+JS_CODE_STOP = re.compile(r"""[/'"`{}<#-]""")
+JS_QUOTE_STOP = {"'": re.compile(r"[\\']"), '"': re.compile(r'[\\"]')}
+JS_TEMPLATE_STOP = re.compile(r"[\\`$]")
+JS_REGEX_STOP = re.compile(r"[\\/\[]")
+JS_CLASS_STOP = re.compile(r"[\\\]]")
+# Node ends a `//` comment at these as at a line end, the guard's lines don't.
+JS_LINE_END = re.compile(r"[\u2028\u2029]")
+PY_CODE_STOP = re.compile(r"""[#'"]""")
+PY_FIELD_STOP = re.compile(r"""[#'"{}()\[\]:]""")
+PY_SPEC_STOP = re.compile(r"[{}]")
+PY_PREFIX = re.compile(r"(?:^|\W)([A-Za-z]{0,2})$")
+
+
+@lru_cache(maxsize=None)
+def _py_string_stop(quote: str, interpolated: bool) -> re.Pattern:
+    return re.compile("[\\\\" + re.escape(quote) + ("{}" if interpolated else "") + "]")
+
+
+def _js_line(text: str, s: int, e: int, stack: tuple[str, ...]) -> tuple[list[tuple[str, ...]] | None, bool]:
+    """The readings of a Node heredoc's text after its line text[s:e], from one reading at its start (#556).
+
+    And whether that line holds code in any of them: a character other
+    than a blank outside a comment, string, template literal's text or
+    regex. A frame of `stack` is `c` (code), `s<n>` (a template literal's
+    `${...}`, n braces deep), a quote or backtick (its literal), `*` (a
+    block comment), `/` (a regex) or `[` (a regex's class). Where a `/` can
+    start a regex or divide, a `<!--` or a `-->` start a comment or not (a
+    script's or a module's), both readings are taken. A reading that ends
+    a string or regex at the line end is no program's: it is dropped. One
+    nested more than LEX_DEPTH deep may be the program's: no readings
+    (None) then, whatever the others read.
+    """
+    ends: list[tuple[str, ...]] = []
+    code = False
+    # The readings a fork left to take, each (place, stack) once: two that
+    # meet there read the rest of the line alike.
+    work, seen = [(s, stack)], {(s, stack)}
+    # Where a comment may stand on the line: a `#!` only as the heredoc's
+    # first characters; and where a line terminator of Node's ends one.
+    line = text[s:e]
+    hashbang = s + len(line) - len(line.lstrip()) if s == 0 else -1
+    terminators = [m.start() for m in JS_LINE_END.finditer(line)]
+
+    def fork(at: int, st: tuple[str, ...]) -> None:
+        if (at, st) not in seen:
+            seen.add((at, st))
+            work.append((at, st))
+
+    while work:
+        i, st = work.pop()
+        while True:
+            if len(st) > LEX_DEPTH:
+                return None, True
+            top = st[-1]
+            if top == "c" or top[0] == "s":
+                m = JS_CODE_STOP.search(text, i, e)
+                j = m.start() if m else e
+                code = code or bool(text[i:j].strip())
+                if m is None:
+                    ends.append(st)
+                    break
+                c = text[j]
+                if c == "/" and text.startswith("/*", j):
+                    st, i = st + ("*",), j + 2
+                    continue
+                comment = (c == "/" and text.startswith("//", j)) or (j == hashbang and text.startswith("#!", j))
+                if c == "<" and text.startswith("<!--", j) or c == "-" and text.startswith("-->", j):
+                    fork(j + 1, st)  # a module's: an operator
+                    code = True
+                    comment = True
+                if comment:
+                    # A comment to the line end -- or to a line terminator
+                    # Node reads in the line, where code goes on.
+                    at = bisect_left(terminators, j - s)
+                    if at == len(terminators):
+                        ends.append(st)
+                        break
+                    i = s + terminators[at] + 1
+                    continue
+                code = True
+                if c == "/":
+                    fork(j + 1, st)  # a division
+                    fork(j + 1, st + ("/",))  # a regex
+                    break
+                if c in "'\"`":
+                    st = st + (c,)
+                elif c == "{" and top != "c":
+                    st = st[:-1] + (f"s{int(top[1:]) + 1}",)
+                elif c == "}" and top != "c":
+                    st = st[:-1] if top == "s0" else st[:-1] + (f"s{int(top[1:]) - 1}",)
+                i = j + 1
+            elif top in "'\"":
+                m = JS_QUOTE_STOP[top].search(text, i, e)
+                if m is None:
+                    break  # a string the line end ends: no program's
+                j = m.start()
+                if text[j] == "\\":
+                    if j + 1 >= e:
+                        ends.append(st)  # continued on the next line
+                        break
+                    i = j + 2
+                    continue
+                st, i = st[:-1], j + 1
+            elif top == "`":
+                m = JS_TEMPLATE_STOP.search(text, i, e)
+                if m is None:
+                    ends.append(st)
+                    break
+                j = m.start()
+                if text[j] == "\\":
+                    if j + 1 >= e:
+                        ends.append(st)
+                        break
+                    i = j + 2
+                elif text[j] == "`":
+                    st, i = st[:-1], j + 1
+                elif text.startswith("${", j):
+                    st, i, code = st + ("s0",), j + 2, True
+                else:
+                    i = j + 1
+            elif top == "*":
+                j = text.find("*/", i, e)
+                if j < 0:
+                    ends.append(st)
+                    break
+                st, i = st[:-1], j + 2
+            else:  # a regex, or its class
+                m = (JS_REGEX_STOP if top == "/" else JS_CLASS_STOP).search(text, i, e)
+                if m is None or text[m.start()] == "\\" and m.start() + 1 >= e:
+                    break  # a regex the line end ends: no program's
+                j = m.start()
+                if text[j] == "\\":
+                    i = j + 2
+                elif text[j] == "[":
+                    st, i = st + ("[",), j + 1
+                else:
+                    st, i = st[:-1], j + 1
+    return ends, code
+
+
+def _py_line(text: str, s: int, e: int, stack: tuple[tuple, ...]) -> tuple[list[tuple[tuple, ...]] | None, bool]:
+    """`_js_line` for a Python heredoc (#556).
+
+    A frame is `("c",)` (code), `("q", quote, interpolated)` (a string
+    literal, an f- or t-string's interpolated), `("f", n)` (a replacement
+    field, n brackets deep) or `("p",)` (its format spec, which may hold
+    fields). As Python 3.12 reads them (PEP 701): a field may hold a string
+    of its own quote, a comment and a line end, in a string of either kind.
+    A string that isn't triple-quoted, ended by a line end outside a field,
+    is no program's.
+    """
+    st, i, code = stack, s, False
+    while True:
+        if len(st) > LEX_DEPTH:
+            return None, True
+        top = st[-1]
+        if top[0] in "cf":
+            m = (PY_CODE_STOP if top[0] == "c" else PY_FIELD_STOP).search(text, i, e)
+            j = m.start() if m else e
+            code = code or bool(text[i:j].strip())
+            if m is None or text[j] == "#":
+                return [st], code
+            code, c = True, text[j]
+            if c in "'\"":
+                prefix = PY_PREFIX.search(text, max(0, j - 3), j)
+                letters = set(prefix.group(1).lower()) if prefix else set()
+                interpolated = bool(letters) and letters <= set("rbuft") and bool(letters & {"f", "t"})
+                quote = c * 3 if text.startswith(c * 3, j) else c
+                st, i = st + (("q", quote, interpolated),), j + len(quote)
+                continue
+            depth = top[1]
+            if c in "{([":
+                st = st[:-1] + (("f", depth + 1),)
+            elif c in ")]" or c == "}" and depth:
+                st = st[:-1] + (("f", max(depth - 1, 0)),)
+            elif c == "}":
+                st = st[:-1]
+            elif not depth:  # `:` -- the format spec
+                st = st + (("p",),)
+            i = j + 1
+        elif top[0] == "q":
+            _, quote, interpolated = top
+            m = _py_string_stop(quote[0], interpolated).search(text, i, e)
+            if m is None:
+                return ([st] if len(quote) == 3 else []), code
+            j, c = m.start(), text[m.start()]
+            if c == "\\":
+                if interpolated and text.startswith("{", j + 1):
+                    i = j + 1  # the `{` opens a field all the same
+                elif j + 1 >= e:
+                    return [st], code  # continued on the next line
+                else:
+                    i = j + 2
+            elif c == quote[0]:
+                if text.startswith(quote, j):
+                    st, i = st[:-1], j + len(quote)
+                else:
+                    i = j + 1
+            elif text.startswith(c * 2, j):
+                i = j + 2  # `{{`, `}}`: text
+            elif c == "{":
+                st, i, code = st + (("f", 0),), j + 1, True
+            else:
+                i = j + 1
+        else:  # a format spec
+            m = PY_SPEC_STOP.search(text, i, e)
+            if m is None:
+                return [st], code
+            j = m.start()
+            code = True
+            st, i = (st + (("f", 0),) if text[j] == "{" else st[:-2]), j + 1
+
+
+def hidden_code(units: list[Logical]) -> list[int]:
+    """The units of a Python or Node heredoc the guard skips as a comment, on which the language reads code (#556).
+
+    The guard reads a comment line by its first characters (`is_comment`):
+    `#`, and in a Node heredoc `//` and `#`. The language reads such a line
+    as code where a line before left a construct open that the line closes
+    or holds code in: a block comment (`/*`, then `// */ console.log(v)`),
+    a template literal (`` ` ``, then `// ${console.log(v)}`), a string
+    continued at a backslash (`'a\\`, then `// b'; console.log(v)`), a
+    triple-quoted f-string or a field of any f-string (`f'''`, then `#
+    {print(v)}`); and Node reads a `#` as code wherever it isn't a first
+    line's `#!` (a private field: `#x = console.log(v)`). So the heredoc's
+    text is read with the language's strings and comments (`_py_line`,
+    `_js_line`, every reading of a Node `/` kept), and such a line that
+    holds code in a reading is refused -- one inside a block comment or a
+    string that goes on over it (`/*`, `// note`, `*/`) is not. Where no
+    reading is left -- a string or regex the line end ends --, one nests
+    more than LEX_DEPTH deep, they are more than LEX_STATES, or bash
+    rewrites a backslash of the line first (HEREDOC_ESCAPE, in a heredoc
+    whose delimiter is unquoted), that line and every later such line of
+    the heredoc are refused, failing closed.
+    """
+    out: list[int] = []
+    k = 0
+    while k < len(units):
+        unit, end = units[k], k + 1
+        if unit.lang in ("py", "js"):
+            while end < len(units) and units[end].lang == unit.lang and units[end].origin == unit.origin:
+                end += 1
+            js = unit.lang == "js"
+            skipped = [is_comment(u.text, js) for u in units[k:end]]
+            if any(skipped):
+                text = "\n".join(u.text for u in units[k:end])
+                scan = _js_line if js else _py_line
+                states: set[tuple] = {("c",) if js else (("c",),)}
+                s, lost = 0, False
+                for n in range(end - k):
+                    e = s + len(units[k + n].text)
+                    lost = lost or unit.expands and bool(HEREDOC_ESCAPE.search(units[k + n].text))
+                    if not lost:
+                        after: set[tuple] = set()
+                        code = deep = False
+                        for state in states:
+                            ends, held = scan(text, s, e, state)
+                            deep = deep or ends is None
+                            after.update(ends or ())
+                            code = code or held
+                        lost = deep or not after or len(after) > LEX_STATES
+                        states = after
+                    if skipped[n] and (lost or code):
+                        out.append(k + n)
+                    s = e + 1
+        k = end
+    return out
 
 
 TO_STDERR = re.compile(r"(?<![0-9])>&\s*2|&>|/dev/std(?:err|out)")
@@ -8961,6 +9282,15 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 f"`{ENV_FILE_OPENED}`: this line of a Python or Node heredoc names an env file or the step "
                 "summary, so it can write there itself, which the guard doesn't read. Print to stdout and redirect "
                 "the heredoc there instead, or add it to ALLOWED with the reason it is constrained."))
+    for k in hidden_code(checker.units):
+        findings.append(finding(
+            body.path, body.first_line + checker.units[k].index, body.step,
+            f"`{COMMENT_CODE_NAME}`: this line of a Python or Node heredoc starts with a comment marker ('#', in "
+            "Node '//' too), but the language reads code on it -- after a block comment, string or template "
+            "literal a line before left open ends on it, in a template literal's ${...} or an f-string's {...}, "
+            "or as a Node private field ('#x') -- while the guard would skip it as a comment and not read its "
+            "prints. Close the construct on the line it opens on, or start the line with something other than "
+            "the marker."))
     for k, continued in checker.continued.items():
         if not continued.closed and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
             findings.append(finding(
