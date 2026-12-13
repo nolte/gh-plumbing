@@ -8612,3 +8612,118 @@ def test_issue_573_the_end_of_a_check_is_read_in_linear_time(lines):
     start = time.process_time()
     guard.checks_of(body).end_line("ANCHOR", 0)
     assert time.process_time() - start < 10
+
+
+# --- #576: an entry is used where it suppresses a finding in every reading ----
+
+AFTER_576 = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+ENV_576 = guard.Allowed(W_558, "VALUE", "r", env="${{ inputs.value }}")
+LINE_576 = guard.Allowed(W_558, "VALUE", "r", line=PRINT_558)
+STEP_576 = guard.Allowed(W_558, "VALUE", "r", step="Step")
+ASSIGNED_576 = guard.Allowed(W_558, "x", "r", assigned='x="$1"')
+EVAL_576 = guard.Allowed(W_558, guard.EVAL_NAME, "r")
+# A check and its print in an `if`: read line by line, the block of an `if`
+# in a quote before them ends at this `fi`, below the print.
+NESTED_576 = ["if true; then", "  " + CHECK_558, "  " + PRINT_558, "fi"]
+# The entry applies in one reading, another reports the finding all the same:
+# the lines, the entry, the lines refused.
+SUPPRESSES_NOTHING_576 = {
+    "after, an awk script's if": (["awk '", "if (/ANCHOR/) print", "' f", *NESTED_576], AFTER_576, [6]),
+    "after, an if in a single quote": ([": '", "if ANCHOR", "'", *NESTED_576], AFTER_576, [6]),
+    "after, an if in a double quote": (['x="', "if ANCHOR", '"', *NESTED_576], AFTER_576, [6]),
+    "after, an if in an ANSI-C quote": ([": $'\\'", "if ANCHOR", "'", *NESTED_576], AFTER_576, [6]),
+    "after, an if in a substitution": ([": $(", "if ANCHOR", "true )", *NESTED_576], AFTER_576, [6]),
+    "after, a check in a quote": ([": '", CHECK_558, "'", *NESTED_576], AFTER_576, [6]),
+    "env": (['x="', "VALUE=x$1", '"', PRINT_558], ENV_576, [4]),
+    "line": ([": '", PRINT_558, "'", PRINT_558], LINE_576, [2, 4]),
+    "step": (["awk '{", 'x="p$VALUE"', "}' f", "x=1", 'echo "x=$x"'], STEP_576, [5]),
+}
+# Nor does one for one of two names a refused print is built from.
+PART_576 = {
+    "part of a value": ([CHECK_558, 'x="$VALUE$OTHER"', 'echo "v=$x"'], AFTER_576, [3]),
+}
+# What stays isn't the finding the entry is for: it is used.
+SUPPRESSES_576 = {
+    "a leading value": ([CHECK_558, 'echo "$VALUE"'], AFTER_576, [2]),
+    "another name": ([CHECK_558, 'echo "v=$VALUE o=$OTHER"'], AFTER_576, [2]),
+    "another name in an eval": ([CHECK_558, 'eval "x=$VALUE$OTHER"'], AFTER_576, [2]),
+    "the summary's rule": ([CHECK_558, 'echo "v=$VALUE" >> "$GITHUB_STEP_SUMMARY"; echo "v=$VALUE"'], AFTER_576, [2]),
+    "a print before the check": ([PRINT_558, CHECK_558, PRINT_558], AFTER_576, [1]),
+    "another print kept by one reading": (
+        [CHECK_558, PRINT_558, 'x="', "VALUE=x$1", "if ANCHOR", '"', *NESTED_576], AFTER_576, []),
+    "a name the print is built from": ([CHECK_558, 'x="$VALUE"', 'echo "v=$x"'], AFTER_576, []),
+    "an assignment": (['x="$1"', 'echo "v=$x"'], ASSIGNED_576, []),
+}
+
+
+def _run_576(lines: list[str], *entries) -> tuple[list[dict], set]:
+    """The findings, and the entries counted as used."""
+    used: set = set()
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}", "OTHER": "${{ inputs.other }}"}, lines, 1)
+    return guard.audit_body(body, None, entries, used), used
+
+
+def _lines_576(findings: list[dict]) -> list[int]:
+    return sorted({f["line"] for f in findings})
+
+
+def test_issue_576_the_entry_of_the_issue_is_stale():
+    # Closed by #572 already (its check stands in a quote); pinned here.
+    findings, used = _run_576([": '", CHECK_558, "'", PRINT_558], AFTER_576)
+    assert (_lines_576(findings), used) == ([4], set())
+
+
+@pytest.mark.parametrize("form", sorted(SUPPRESSES_NOTHING_576 | PART_576))
+def test_issue_576_an_entry_that_suppresses_nothing_is_not_used(form):
+    lines, entry, refused = (SUPPRESSES_NOTHING_576 | PART_576)[form]
+    findings, used = _run_576(lines, entry)
+    assert (_lines_576(findings), used) == (refused, set())
+    assert findings == _run_576(lines)[0], "without the entry the findings are the same"
+
+
+@pytest.mark.parametrize("form", sorted(SUPPRESSES_576))
+def test_issue_576_an_entry_that_suppresses_a_finding_is_used(form):
+    lines, entry, refused = SUPPRESSES_576[form]
+    findings, used = _run_576(lines, entry)
+    assert (_lines_576(findings), used) == (refused, {entry})
+    assert findings != _run_576(lines)[0], "without the entry a finding comes back"
+
+
+def test_issue_576_two_entries_for_one_finding_are_both_used():
+    for entries in ((AFTER_576, ENV_576), (AFTER_576, STEP_576)):
+        assert _run_576([CHECK_558, PRINT_558], *entries) == ([], set(entries))
+
+
+def test_issue_576_two_entries_that_hold_in_one_reading_each_are_both_used():
+    # `after` fails where the quote's lines are read as statements, `env` where
+    # the quote is read whole and the assignment after it with it.
+    lines = ["y='", "if ANCHOR", "' VALUE=$1", *NESTED_576]
+    assert [_lines_576(_run_576(lines, entry)[0]) for entry in (AFTER_576, ENV_576)] == [[6], [6]]
+    assert _run_576(lines, AFTER_576, ENV_576) == ([], {AFTER_576, ENV_576})
+
+
+def test_issue_576_an_entry_for_an_eval_line_covers_every_name_on_it():
+    lines = [CHECK_558, 'eval "x=$VALUE$OTHER"']
+    assert _run_576(lines, EVAL_576) == ([], {EVAL_576})
+    assert _run_576(lines, AFTER_576, EVAL_576) == ([], {AFTER_576, EVAL_576})
+    # A masked name is one eval reads all the same: the line names it still.
+    masked = [CHECK_558, 'eval "x=$VALUE $(shown "$VALUE")"']
+    findings, used = _run_576(masked, AFTER_576)
+    assert (_lines_576(findings), used) == ([2], set())
+
+
+def test_issue_576_an_entry_for_a_name_an_eval_finding_keeps_is_not_used():
+    # One reading names only OTHER, another both: VALUE stays reported.
+    lines = ['x="', "VALUE=x$1", '"', 'eval "y=$VALUE$OTHER"']
+    findings, used = _run_576(lines, ENV_576)
+    assert (_lines_576(findings), used) == ([4], set())
+    kept = [f for f in findings if f not in _run_576(lines)[0]]
+    assert len(kept) == 1 and "(OTHER)" in kept[0]["message"], "all the entry adds is the shorter message"
+
+
+def test_issue_576_the_audit_names_the_entry_as_stale(tmp_path):
+    lines, entry, _ = SUPPRESSES_NOTHING_576["after, an awk script's if"]
+    write(tmp_path, W_558, "jobs:\n  a:\n    steps:\n      - name: Step\n        env:\n"
+          "          VALUE: ${{ inputs.value }}\n        run: |\n" + "".join(f"          {line}\n" for line in lines))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]

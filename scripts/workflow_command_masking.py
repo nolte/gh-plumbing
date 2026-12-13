@@ -696,6 +696,12 @@ in every reading `audit_body` takes of the sibling step (`body_readings`: the
 sibling read as a body of its own, once for all the steps that name it), and
 on one of its raw lines.
 
+An entry, of whatever kind, counts as used where a finding it applies to is
+reported by no reading `audit_body` takes of the body (#576, `Uses`). One
+that applies in one reading while another reports the finding all the same,
+or that frees one of two names a refused print is built from, suppresses
+nothing and is stale. Two entries for one finding both count.
+
 Selector: every `run:` step of every `.github/workflows/reusable-*.y*ml` and
 of every composite action under `actions/` (its `action.y*ml` and the `*.sh`
 scripts beside it; files under a directory named exactly `test` are fixtures
@@ -7601,6 +7607,24 @@ def subshell_statement(statement: str, bare: str) -> str:
     return " " * start + statement[start:end] + " " * (len(statement) - end)
 
 
+@dataclass
+class Uses:
+    """What the ALLOWED entries did in the readings of a body, and which of them suppress a finding (#576).
+
+    By the finding in question: its raw line, the rule that asks and the name
+    it would report. Those are the same in every reading, a unit's number
+    isn't. The rule belongs to it: an entry for the log is used on a line the
+    summary rule refuses for the same name.
+    """
+
+    freed: list[tuple[tuple[int, str, str], frozenset[Allowed]]] = field(default_factory=list)
+    refused: set[tuple[int, str, str]] = field(default_factory=set)
+
+    def suppressing(self) -> set[Allowed]:
+        """The entries that applied to a finding no reading reports."""
+        return {entry for question, entries in self.freed if question not in self.refused for entry in entries}
+
+
 class Checker:
     """Decides, for one run body, whether a name on a sink line is clean."""
 
@@ -7608,7 +7632,10 @@ class Checker:
         self.body = body
         self.siblings = siblings
         self.entries = entries
+        # The entries that applied since the last answer (`answered`), and
+        # what they did in this reading.
         self.used = used
+        self.uses = Uses()
         self.units = logical_lines(body.lines)
         inherit_group_dest(self.units)
         # Prints whose statement goes on over an open quote's line end, and
@@ -7845,6 +7872,28 @@ class Checker:
             found.append(entry)
         self.used.update(found)
         return bool(found)
+
+    def answered(self, rule: str, name: str, k: int, clean: bool) -> bool:
+        """`clean`, the answer on `name` on unit k, noted with the entries that applied on the way to it (#576).
+
+        On the way: an entry for `VALUE` frees the print of `x` after
+        `x="$VALUE"`. One that applied to a name refused all the same
+        (`x="$VALUE$OTHER"`) frees nothing.
+        """
+        question = self.units[k].index, rule, name
+        if not clean:
+            self.uses.refused.add(question)
+        elif self.used:
+            self.uses.freed.append((question, frozenset(self.used)))
+        self.used.clear()
+        return clean
+
+    def covers(self, name: str, k: int, shell: bool, rule: str = "") -> bool:
+        """An entry for a finding's own name (`<leading value>`) applies on unit k: `allowed`, noted (`answered`).
+
+        `rule` tells the rules apart that report the same name.
+        """
+        return self.answered(rule, name, k, self.allowed(name, k, shell))
 
     def after_end(self, text: str) -> int | None:
         """The unit an `after` check's block ends at: the entry holds below it; None where no line runs the check.
@@ -8140,7 +8189,7 @@ class Checker:
         if is_comment_unit(unit) or self.helper_line(k) or not runs_eval(unit):
             return []
         names = [name for name, masked, numeric in shell_refs(unit.text, heredoc=True)
-                 if masked or not (numeric or self.constant_shell(name, k))]
+                 if masked or not (numeric or self.answered("eval", name, k, self.constant_shell(name, k)))]
         return names + (["${!...}"] if "${!" in unit.text else [])
 
     def numeric_names(self, k: int) -> list[str]:
@@ -8149,7 +8198,8 @@ class Checker:
         if is_comment_unit(unit) or self.helper_line(k):
             return []
         return [name for arg in numeric_printf_args(unit) for name, masked, numeric in shell_refs(arg)
-                if not ((masked and self.shell_shown) or numeric or self.clean_shell(name, k))]
+                if not ((masked and self.shell_shown) or numeric
+                        or self.answered("numeric", name, k, self.clean_shell(name, k)))]
 
     def clean_summary(self, name: str, k: int, depth: int = 0) -> bool:
         """A shell name is safe in the step summary's Markdown where it stands.
@@ -8425,7 +8475,8 @@ class Checker:
                 if re.search(r"\$\((?!\()", visible) or re.search(r"(?<!\\)`", visible):
                     names.append(OUTPUT_NAME)
                 for name, masked, numeric in shell_refs(body, SHELL_MD_CODE):
-                    if not ((masked and self.shell_md) or numeric or self.clean_summary(name, k)):
+                    if not ((masked and self.shell_md) or numeric
+                            or self.answered("summary", name, k, self.clean_summary(name, k))):
                         names.append(name)
                 continue
             if not head or head in SILENT or head == "for":
@@ -8480,7 +8531,7 @@ class Checker:
         stderr = opener is not None and STDERR_TO_ENV_FILE.search(HEREDOC.sub(" ", opener.text)) is not None
         names = self.strict_prints(k, ("shown",), self.shown.get(self.heredoc_id(k), False), self.joined(k),
                                    stderr=stderr)
-        return [name for name in names if not self.allowed(name, k, shell=False)]
+        return [name for name in names if not self.answered("log", name, k, self.allowed(name, k, shell=False))]
 
     def log_template(self, k: int) -> list[str]:
         """Unclean values in the log prints of a Python or Node line (#511).
@@ -8493,7 +8544,7 @@ class Checker:
         unit = self.units[k]
         names = self.strict_prints(k, ("shown",), self.shown.get(self.heredoc_id(k), False), self.joined(k),
                                    stdout=unit.stdout_logged(), stderr=True)
-        return [name for name in names if not self.allowed(name, k, shell=False)]
+        return [name for name in names if not self.answered("log", name, k, self.allowed(name, k, shell=False))]
 
     def joined(self, k: int) -> str:
         """`joined_text` of unit k."""
@@ -8612,7 +8663,8 @@ class Checker:
                 texts.append((printed, False))
             for text, heredoc in texts:
                 for name, masked, numeric in shell_refs(text, heredoc=heredoc):
-                    if not ((masked and self.shell_shown) or numeric or self.clean_shell(name, k)):
+                    if not ((masked and self.shell_shown) or numeric
+                            or self.answered("log", name, k, self.clean_shell(name, k))):
                         names.append(name)
             return names
         if self.helper_line(k):
@@ -9633,29 +9685,35 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     body: they read a line's text and the body's trusted file targets,
     none of the readings' flags, so a line every reading holds is read once
     (#523).
+
+    `used` gains the entries that suppress a finding: those that applied to
+    one no reading reports (`Uses`, #576).
     """
-    if PRINTS_MEMO.get() is not None:
-        return _audit_body_readings(body, siblings, entries, used)
-    memo = PRINTS_MEMO.set({})
+    uses = Uses()
+    memo = PRINTS_MEMO.set({}) if PRINTS_MEMO.get() is None else None
     try:
-        return _audit_body_readings(body, siblings, entries, used)
+        findings = _audit_body_readings(body, siblings, entries, uses)
     finally:
-        PRINTS_MEMO.reset(memo)
+        if memo is not None:
+            PRINTS_MEMO.reset(memo)
+    if used is not None:
+        used |= uses.suppressing()
+    return findings
 
 
 def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
-                         used: set[Allowed] | None) -> list[dict]:
+                         uses: Uses) -> list[dict]:
     """`audit_body`'s readings, each once, what any refuses refused."""
     taken: list[int] = []
     token = STRAY_TAKEN.set(taken)
     try:
-        findings = _audit_readings(body, siblings, entries, used, [])
+        findings = _audit_readings(body, siblings, entries, uses, [])
     finally:
         STRAY_TAKEN.reset(token)
     if taken:
         token = STRAY_SKIPPED.set(True)
         try:
-            findings = _audit_readings(body, siblings, entries, used, findings)
+            findings = _audit_readings(body, siblings, entries, uses, findings)
         finally:
             STRAY_SKIPPED.reset(token)
     if extended_strays(body.lines):
@@ -9663,7 +9721,7 @@ def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple
         # more with it opening nothing too, the readings above unchanged.
         tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True)
         try:
-            findings = _audit_readings(body, siblings, entries, used, findings)
+            findings = _audit_readings(body, siblings, entries, uses, findings)
         finally:
             STRAY_EXTENDED.reset(tokens[1])
             STRAY_SKIPPED.reset(tokens[0])
@@ -9673,7 +9731,7 @@ def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple
         # opening nothing too, the readings above unchanged.
         tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
         try:
-            findings = _audit_readings(body, siblings, entries, used, findings)
+            findings = _audit_readings(body, siblings, entries, uses, findings)
         finally:
             STRAY_NESTED.reset(tokens[2])
             STRAY_EXTENDED.reset(tokens[1])
@@ -9686,7 +9744,7 @@ def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple
         tokens = STRAY_SKIPPED.set(True), STRAY_EXTENDED.set(True), STRAY_NESTED.set(True)
         tight_token = STRAY_TIGHT.set(tight)
         try:
-            findings = _audit_readings(body, siblings, entries, used, findings)
+            findings = _audit_readings(body, siblings, entries, uses, findings)
         finally:
             STRAY_TIGHT.reset(tight_token)
             STRAY_NESTED.reset(tokens[2])
@@ -9762,7 +9820,7 @@ def extended_strays(lines: list[str]) -> bool:
 
 
 def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
-                    used: set[Allowed] | None, findings: list[dict]) -> list[dict]:
+                    uses: Uses, findings: list[dict]) -> list[dict]:
     """`findings` and those of the plain reading and of each other reading `audit_body` takes, each once."""
     readings: list[tuple[ContextVar[bool], ...]] = [()]
     if read_apart(body.lines):
@@ -9774,7 +9832,7 @@ def _audit_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allo
     for flags in readings:
         tokens = [flag.set(True) for flag in flags]
         try:
-            other = _audit_trusted(body, siblings, entries, used)
+            other = _audit_trusted(body, siblings, entries, uses)
         finally:
             for flag, token in reversed(list(zip(flags, tokens))):
                 flag.reset(token)
@@ -9927,20 +9985,19 @@ def marks_quotes(lines: list[str]) -> bool:
 
 
 def _audit_trusted(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
-                   used: set[Allowed] | None) -> list[dict]:
+                   uses: Uses) -> list[dict]:
     names, dirs = file_target_names(body)
     tokens = FILE_TARGETS.set(names), TRUSTED_DIRS.set(dirs)
     try:
-        return _audit_body(body, siblings, entries, used)
+        return _audit_body(body, siblings, entries, uses)
     finally:
         TRUSTED_DIRS.reset(tokens[1])
         FILE_TARGETS.reset(tokens[0])
 
 
 def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
-                used: set[Allowed] | None) -> list[dict]:
-    checker = Checker(body, siblings if siblings is not None else [body], entries,
-                      used if used is not None else set())
+                uses: Uses) -> list[dict]:
+    checker = Checker(body, siblings if siblings is not None else [body], entries, set())
     findings = []
     redirected, envfile, _, _ = checker.groups
     for k in sorted(sink_units(checker.units)):
@@ -9963,19 +10020,19 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
             # (#520): read joined, every line it prints from its start.
             continued = checker.continued[k]
             leads = any(_shell_leads(continued.text, m) for m in continued.prints(checker.units[k].text))
-        if k not in redirected and leads and not checker.allowed(LEADING, k, shell=lang in ("sh", "sh-heredoc")):
+        if k not in redirected and leads and not checker.covers(LEADING, k, shell=lang in ("sh", "sh-heredoc")):
             findings.append(finding(
                 body.path, line, body.step,
                 f"`{LEADING}`: this log line begins with an interpolated value. No mask touches a "
                 "leading '::', so put a literal in front of it."))
         if lang in ("sh", "sh-heredoc") and escape_expansion(checker.units[k]) \
-                and not checker.allowed(ESCAPE_NAME, k, shell=True):
+                and not checker.covers(ESCAPE_NAME, k, shell=True):
             findings.append(finding(
                 body.path, line, body.step,
                 f"`{ESCAPE_NAME}`: printf or echo -e reads backslash escapes in an interpolated value here -- in "
                 "printf's format, a %b argument or an echo -e argument -- so a '\\n' in the value becomes a line "
                 "end after the mask. Pass the value as a printf argument to %s under a literal format."))
-        if env_line_leads(checker, k, envfile) and not checker.allowed(ENV_LEADING, k, shell=lang == "sh"):
+        if env_line_leads(checker, k, envfile) and not checker.covers(ENV_LEADING, k, shell=lang == "sh"):
             findings.append(finding(
                 body.path, line, body.step,
                 f"`{ENV_LEADING}`: this env-file line begins with an interpolated value, masked or not, so the "
@@ -9991,7 +10048,11 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "the log wherever printf's output goes. Mask it, refuse a control character and '##[' before it, "
                 "or add it to ALLOWED with the reason it is constrained."))
         evaluated = checker.eval_names(k)
-        if evaluated and not checker.allowed(EVAL_NAME, k, shell=True):
+        named = {(unit.index, "eval", name) for name in evaluated}
+        if evaluated and checker.covers(EVAL_NAME, k, shell=True):
+            checker.uses.refused -= named  # an entry for the line: no name on it is reported
+        elif evaluated:
+            checker.uses.refused |= named  # a masked one too, which no entry was asked for
             findings.append(finding(
                 body.path, line, body.step,
                 f"`{EVAL_NAME}`: this line runs eval with an interpolated value "
@@ -10009,7 +10070,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
             "printf 'a\\rb\\n'."))
     for k, unit in enumerate(checker.units):
         if unit.lang == "sh" and not is_comment(unit.text) and opens_after_heredoc(unit.text) \
-                and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+                and not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="heredoc line"):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line opens a heredoc and then leaves a quote, '${{', '$(', a "
@@ -10077,7 +10138,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
     # STRAY_TIGHT on the lines as bash joins them (`tight_units`).
     carried = tight_units(checker.units)
     for k in heredoc_in_carried_arithmetic(carried) if not QUOTE_JOINS.get() else ():
-        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+        if not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="arithmetic"):
             findings.append(finding(
                 body.path, body.first_line + checker.units[k].index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside an arithmetic '((' or '$[' a line before "
@@ -10089,7 +10150,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
         # Once per line: one the arithmetic's or the heredoc opener's own
         # `<open quote>` refuses already isn't named twice.
         if k not in arithmetic and not opens_after_heredoc(checker.units[k].text) \
-                and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+                and not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="backtick text"):
             findings.append(finding(
                 body.path, body.first_line + checker.units[k].index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside a quote or '${{' that a line before left open "
@@ -10097,7 +10158,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "guard would read it as a heredoc opener and those lines as the heredoc's. Use $(...) instead of "
                 "the backtick, or close the quote on the line it opens on."))
     for k in split_heredoc_openers(checker.units):
-        if not checker.allowed(HEREDOC_OPENER_NAME, k, shell=True):
+        if not checker.covers(HEREDOC_OPENER_NAME, k, shell=True):
             findings.append(finding(
                 body.path, body.first_line + checker.units[k].index, body.step,
                 f"`{HEREDOC_OPENER_NAME}`: a line continuation inside a word splits this line's '<<', its "
@@ -10105,7 +10166,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "all -- and the guard can't tell where its lines go. Write the '<<', the delimiter and each "
                 "redirect on one line."))
     for k in heredoc_in_carried_subscript(carried) if not QUOTE_JOINS.get() else ():
-        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+        if not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="subscript"):
             findings.append(finding(
                 body.path, body.first_line + checker.units[k].index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line holds a '<<' inside an array subscript a line before left "
@@ -10113,7 +10174,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 "guard would read it as a heredoc opener and those lines as the heredoc's. Close the subscript "
                 "on the line it opens on."))
     for k in heredoc_ended_by_backtick(carried) if not QUOTE_JOINS.get() else ():
-        if not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+        if not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="backtick end"):
             findings.append(finding(
                 body.path, body.first_line + checker.units[k].index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this line opens a heredoc inside a backtick it leaves open, and a line "
@@ -10124,14 +10185,14 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
         if unit.lang not in ("py", "js") or is_comment(unit.text, unit.lang == "js"):
             continue
         line = body.first_line + unit.index
-        if checker.unknown_writer(k) and not checker.allowed(UNKNOWN_WRITER, k, shell=False):
+        if checker.unknown_writer(k) and not checker.covers(UNKNOWN_WRITER, k, shell=False):
             findings.append(finding(
                 body.path, line, body.step,
                 f"`{UNKNOWN_WRITER}`: this line of a Python or Node heredoc names a print, console or stdout "
                 "outside a print call the guard reads (print, sys.stdout.write, sys.stderr.write, "
                 "console.<method>, process.stdout.write, process.stderr.write), so it can't read what reaches "
                 "the log, an env file or the summary. Print through one of those calls."))
-        if ENV_FILE_NAMED.search(unit.text) and not checker.allowed(ENV_FILE_OPENED, k, shell=False):
+        if ENV_FILE_NAMED.search(unit.text) and not checker.covers(ENV_FILE_OPENED, k, shell=False):
             findings.append(finding(
                 body.path, line, body.step,
                 f"`{ENV_FILE_OPENED}`: this line of a Python or Node heredoc names an env file or the step "
@@ -10147,14 +10208,14 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
             "prints. Close the construct on the line it opens on, or start the line with something other than "
             "the marker."))
     for k, continued in checker.continued.items():
-        if not continued.closed and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+        if not continued.closed and not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="print"):
             findings.append(finding(
                 body.path, body.first_line + checker.units[k].index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this print's statement leaves a quote, '${{', '$(', a backtick or a $'...' open, "
                 "and the guard finds no line that closes it before the body ends or a line it reads as a "
                 "heredoc's, so it can't tell where the print's output goes. Close the quote on the print's line."))
     for k, unit in enumerate(checker.units):
-        if unit.long and not checker.allowed(OPEN_QUOTE_NAME, k, shell=True):
+        if unit.long and not checker.covers(OPEN_QUOTE_NAME, k, shell=True, rule="long"):
             findings.append(finding(
                 body.path, body.first_line + unit.index, body.step,
                 f"`{OPEN_QUOTE_NAME}`: this statement leaves a quote, '${{', '$(', a backtick or a $'...' open over "
@@ -10179,6 +10240,8 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                            "canonical md_code/md_pre helper (mdCode/mdPre in Node, md_code/md_pre in Python), or "
                            "add it to ALLOWED with sink='summary' and the reason it is constrained.")
             findings.append(finding(body.path, line, body.step, message))
+    uses.freed += checker.uses.freed
+    uses.refused |= checker.uses.refused
     return findings
 
 
@@ -10186,7 +10249,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
 
 
 def audit(root: Path, entries: tuple[Allowed, ...] = ALLOWED) -> tuple[list[dict], list[Allowed]]:
-    """Findings, and the ALLOWED entries no line used (stale)."""
+    """Findings, and the ALLOWED entries that suppress none (stale)."""
     findings: list[dict] = []
     used: set[Allowed] = set()
     audited = set()
@@ -10208,7 +10271,7 @@ def audit(root: Path, entries: tuple[Allowed, ...] = ALLOWED) -> tuple[list[dict
                 findings += audit_body(body, bodies, entries, used)
         finally:
             SOURCE_MEMO.reset(sources)
-    # Stale: an entry for an audited file that no line needed.
+    # Stale: an entry for an audited file that suppresses no finding (`Uses`).
     stale = [e for e in entries if e.path in audited and e not in used]
     return findings, stale
 
@@ -10247,7 +10310,7 @@ def main(argv: list[str] | None = None) -> int:
     for f in findings:
         print(annotation(f["path"], f["line"], f"step '{capped(f['step'])}': {f['message']}"))
     for e in stale:
-        print(annotation(e.path, 0, f"ALLOWED entry for `{e.name}` matches no line; remove it or fix its scope."))
+        print(annotation(e.path, 0, f"ALLOWED entry for `{e.name}` suppresses no finding; remove it or fix its scope."))
     if not findings and not stale:
         print(f"Every log line, env-file and step-summary write in {shown(str(args.root))} prints only masked "
               "or constrained values.")
