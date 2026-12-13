@@ -1465,6 +1465,35 @@ PROTECTION_FAULTS = {
 }
 DEEP = b"[" * 200000
 
+
+def declares(status_checks: str) -> str:
+    """A settings file whose develop entry holds `status_checks` (YAML flow) and nothing else."""
+    return ("branches:\n  - name: develop\n    protection:\n"
+            f"      required_status_checks: {status_checks}\n")
+
+
+# #563: `contexts` or `checks` neither absent, null nor a list, and an empty
+# context name. With nothing enforced they ended `ok`, or `drift` for an empty
+# name under `contexts`.
+DECLARATION_FAULTS_563 = {
+    **{f"{field}-{name}": declares(f"{{strict: true, {field}: {value}}}")
+       for field in ("contexts", "checks")
+       for name, value in {"zero": "0", "an-empty-mapping": "{}", "an-empty-string": '""',
+                           "false": "false"}.items()},
+    "contexts-an-empty-name": declares('{contexts: [""]}'),
+    "contexts-an-empty-name-beside-another": declares('{contexts: ["static / Static CI Tests", ""]}'),
+    "checks-an-empty-name": declares('{checks: [{context: ""}]}'),
+    "checks-an-empty-name-beside-another": declares(
+        '{checks: [{context: "static / Static CI Tests"}, {context: ""}]}'),
+}
+FULL_PAGE_WITH_RULES = ruleset_payload(*READ_ALL) + [{"type": MARKER_538, "parameters": {}}] * 99
+
+
+def full_until_then(last, beyond):
+    """A list answer: full pages holding READ_ALL's rule up to page `last`, then `beyond`."""
+    return lambda req: FULL_PAGE_WITH_RULES if int(req.full_url.rsplit("=", 1)[1]) <= last else beyond(req)
+
+
 # id: (routes, expected) -- expected is a fixed message the run ends with, the
 # status the repository is reported with (nothing declared, nothing enforced,
 # and the floor fails the run), or a row: (declared, enforced, status, exit
@@ -1574,6 +1603,30 @@ READ_FAULTS = {
     "rules-exactly-full-at-the-cap": ({RULES_ROUTE: full_until(3, endless_rules)}, (3, 3, "ok", 0, 0)),
     "listing-exactly-full-at-the-cap": ({LISTING_ROUTE: full_until(3, one_audited_repository)},
                                         (3, 3, "ok", 0, 0)),
+    # #563: a falsy value in place of a list, and an empty context name
+    **{f"settings-{name}": ({SETTINGS_PATH: b64(text), PROTECTION_ROUTE: http_error(404)}, "unparsable")
+       for name, text in DECLARATION_FAULTS_563.items()},
+    **{f"commons-{name}": ({SETTINGS_PATH: b64(EXTENDS_ONLY), COMMONS_ROUTE: b64(text)}, COMMONS_SHAPE)
+       for name, text in DECLARATION_FAULTS_563.items()},
+    **{f"protection-{field}-{name}": ({PROTECTION_ROUTE: {"required_status_checks": {field: value}}},
+                                      PROTECTION_UNREADABLE)
+       for field in ("contexts", "checks")
+       for name, value in {"zero": 0, "an-empty-mapping": {}, "an-empty-string": "", "false": False}.items()},
+    # a repository answer whose `full_name` names no repository, and one under another name (a rename)
+    **{f"settings-404-repository-full-name-{name}": ({SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+                                                      REPOSITORY_ROUTE: {"full_name": value, "x": MARKER_538}},
+                                                     REPOSITORY_UNREADABLE)
+       for name, value in {"empty": "", "no-owner": "/a", "no-name": "nolte/", "no-slash": "a",
+                           "three-parts": "nolte/a/b", "a-line-break": "nolte/a\n"}.items()},
+    **{f"settings-404-repository-{name}": ({SETTINGS_PATH: http_error(404, MARKER_538.encode()),
+                                            REPOSITORY_ROUTE: {"full_name": value}}, (0, 0, "no-settings", 0, 0))
+       for name, value in {"renamed": "other/b.c-d_e", "in-another-case": "Nolte/A"}.items()},
+    # the page after the cap (3 here) not found or refused: what was read stands
+    "rules-404-after-the-cap": ({RULES_ROUTE: full_until_then(3, http_error(404, MARKER_538.encode())),
+                                 PROTECTION_ROUTE: http_error(404)}, (3, 3, "ok", 0, 0)),
+    "rules-refused-after-the-cap": ({
+        RULES_ROUTE: full_until_then(3, http_error(403, MARKER_538.encode(), x_ratelimit_remaining="4999")),
+        PROTECTION_ROUTE: http_error(404)}, (3, 3, "ok", 0, 0)),
 }
 
 
@@ -2066,3 +2119,56 @@ def test_an_empty_context_name_enforces_nothing(stub):
 
     assert result["ruleset"] == [] and result["classic"] == [] and result["live"] == []
     assert result["status"] == "drift"
+
+
+# --- checks, duplicate contexts and the repository answer read alike (#563) -----
+
+@pytest.mark.parametrize("checks", [
+    {}, {"contexts": None}, {"checks": None}, {"contexts": []}, {"checks": []},
+    {"contexts": [], "checks": []}, {"contexts": None, "checks": None},
+], ids=str)
+def test_a_key_without_a_value_or_an_empty_list_declares_nothing(checks):
+    """Absent, null and `[]` are no fault: only another value in place of a list is."""
+    settings = {"branches": [{"name": BRANCH, "protection": {"required_status_checks": checks}}]}
+
+    assert audit.is_settings_mapping(settings, BRANCH)
+    assert audit.declared_contexts(settings, {}, BRANCH) == []
+    assert audit.is_protection_mapping({"required_status_checks": checks})
+
+
+def test_an_empty_name_on_another_branch_is_not_a_fault_of_this_one():
+    settings = {"branches": [{"name": "main", "protection": {"required_status_checks": {"contexts": [""]}}}]}
+
+    assert audit.is_settings_mapping(settings, BRANCH)
+
+
+def test_a_duplicate_context_is_counted_once(monkeypatch, capsys):
+    """Declared and enforced, within one field and across both."""
+    status, out, _ = run_wired(monkeypatch, capsys, {
+        SETTINGS_PATH: b64(declares("{contexts: [a, a, b], checks: [{context: b}, {context: a, app_id: 1}]}")),
+        PROTECTION_ROUTE: {"required_status_checks": {
+            "contexts": ["a", "b", "b"], "checks": [{"context": "a", "app_id": 1}, {"context": "b", "app_id": None}]}},
+    })
+
+    assert status == 0
+    assert "| `nolte/a` | `develop` | 2 | 2 | ok |" in out
+
+
+@pytest.mark.parametrize("checks", [{"contexts": [""]}, {"checks": [{"context": ""}]}], ids=["contexts", "checks"])
+def test_an_empty_live_context_is_left_out_of_either_field(stub, checks):
+    """As in a ruleset rule: it counted as enforced under `contexts` only."""
+    stub([], {"required_status_checks": checks})
+
+    result = audit.audit_repo(REPO, BRANCH, {}, "t")
+
+    assert result["classic"] == [] and result["live"] == []
+    assert result["status"] == "drift"
+
+
+@pytest.mark.parametrize("checks", [{"contexts": [""]}, {"checks": [{"context": ""}]}], ids=["contexts", "checks"])
+def test_an_empty_declared_name_stays_visible_to_the_trigger_guard(checks):
+    """required_check_triggers.py reads declared_contexts() without
+    is_settings_mapping(): left out here, it would go unreported there."""
+    settings = {"branches": [{"name": BRANCH, "protection": {"required_status_checks": checks}}]}
+
+    assert audit.declared_contexts(settings, {}, BRANCH) == [""]

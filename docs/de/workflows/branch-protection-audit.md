@@ -62,11 +62,11 @@ jobs:
 | `ok` | Alles Deklarierte wird durchgesetzt, von einem der beiden Mechanismen. |
 | `drift` | Ein deklarierter Kontext wird von keinem durchgesetzt. Genau dafür gibt es das Audit. |
 | `unprotected` | Kontexte sind deklariert, und nichts setzt irgendetwas durch. |
-| `unparsable` | Die `.github/settings.yml` des Repositorys lässt sich nicht dekodieren, ist kein gültiges YAML oder ergibt etwas anderes als ein Settings-Mapping, etwa eine Liste oder einen Branch-Eintrag, der kein Mapping ist. Dasselbe gilt für eine Datei, die leer ist oder nur Kommentare enthält, und für eine, zu der die API keinen Inhalt liefert, was sie bei einer Datei über 1 MB tut. Was das Repository deklariert, bleibt unbekannt, oder es ist nichts, was der Audit vergleichen kann. Der Bericht zitiert nichts aus der Datei. |
+| `unparsable` | Die `.github/settings.yml` des Repositorys lässt sich nicht dekodieren, ist kein gültiges YAML oder ergibt etwas anderes als ein Settings-Mapping, etwa eine Liste, einen Branch-Eintrag, der kein Mapping ist, einen Wert unter `contexts` oder `checks`, der keine Liste ist, oder einen leeren Kontextnamen. Dasselbe gilt für eine Datei, die leer ist oder nur Kommentare enthält, und für eine, zu der die API keinen Inhalt liefert, was sie bei einer Datei über 1 MB tut. Was das Repository deklariert, bleibt unbekannt, oder es ist nichts, was der Audit vergleichen kann. Der Bericht zitiert nichts aus der Datei. |
 | `unreadable` | Mindestens ein Endpunkt hat den Lesezugriff verweigert, ein Teil der Antwort bleibt also unbekannt. Auch ein Repository, das mit „nicht gefunden“ (404) antwortet, ist `unreadable`: So antwortet GitHub für ein privates Repository, das der Token nicht erreicht. Der Lauf meldet das mit einer Warnung und scheitert nicht daran. |
 | `no-settings` | Das Repository hat keine `.github/settings.yml`. Der Audit liest das Repository selbst, um zu bestätigen, dass es für den Token existiert. |
 
-Eine Deklaration nennt ihre Kontexte unter `required_status_checks`, als `contexts` oder als `checks`. Der Audit liest beide.
+Eine Deklaration nennt ihre Kontexte unter `required_status_checks`, als `contexts` oder als `checks`. Der Audit liest beide und zählt einen mehrfach genannten Kontext einmal, auf der deklarierten wie auf der durchgesetzten Seite.
 
 `unreadable` ist nicht `unprotected`. Ein verweigerter Lesezugriff sagt nichts über den Branch aus, und ihn als ungeschützt zu melden schickt jemanden los, um ein korrekt konfiguriertes Repository zu „reparieren".
 
