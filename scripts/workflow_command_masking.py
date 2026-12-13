@@ -1498,7 +1498,8 @@ finding, #554):
 
   * a carriage return in a line that prints no value: at the end of a
     statement or a comment (`true\\r`, `# note\\r`, `echo ok\\r`: bash runs
-    `true\\r`, a command it doesn't find, and prints `ok\\r`), inside a quote
+    `true\\r`, a command it doesn't find, and prints `ok\\r`), alone on a
+    line, inside a quote
     (`echo "a\\rb"`), in a line of an unquoted heredoc (`cat <<EOF`, then
     `a\\rb`) or of a Python or Node heredoc (`print("a")\\r`), also where
     every line of the body ends in one, and a heredoc so ends on its
@@ -1506,8 +1507,9 @@ finding, #554):
     `D\\r`; `cat <<E\\`, a carriage return, then `E\\r`: the opener's line
     is a `<heredoc delimiter>` as well, whose word runs on, #552, or holds
     a backslash-quoted character, #542), and so every line of a shell
-    file beside an action that has CRLF line endings -- write line feeds
-    only; for a carriage return in the output, `printf 'a\\rb\\n'`;
+    file beside an action that has CRLF line endings, and a step another
+    shell runs (`shell: pwsh`), whose body the guard reads as bash's --
+    write line feeds only; for a carriage return in the output, `printf 'a\\rb\\n'`;
   * a carriage return at the start or the end, blanks aside, of a line of a
     heredoc whose delimiter is quoted (`cat <<'EOF' > f`, then `text\\r`),
     which is data to bash -- keep it inside the line, or write the file
@@ -8577,7 +8579,7 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
             "word it stands in -- a heredoc opened by <<'EOF' and a carriage return ends only on a line with "
             "both, a backslash before one continues no line -- and Python and Node as a line end, while the "
             "guard would read it as a blank, so it can't tell where a heredoc ends or what the line runs. Write "
-            "the body with line feeds only (a block scalar, `run: |`); for a carriage return in the output, "
+            "the body with line feeds only (in a workflow a block scalar, `run: |`); for a carriage return in the output, "
             "printf 'a\\rb\\n'."))
     for k, unit in enumerate(checker.units):
         if unit.lang == "sh" and not is_comment(unit.text) and opens_after_heredoc(unit.text) \

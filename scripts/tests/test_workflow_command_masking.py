@@ -7147,6 +7147,26 @@ def test_issue_554_a_shell_file_with_crlf_line_ends_is_refused_on_every_line(tmp
     assert names(tmp_path) == []
 
 
+def test_issue_554_a_shell_file_is_not_split_at_a_lone_carriage_return(tmp_path):
+    # bash reads one line here: `x\rD\recho ...` is data of the heredoc, which
+    # ends on `D`. Split at each carriage return, the print was a statement.
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"cat > /dev/null <<'D'\nx\rD\recho \"x $VALUE\"\nD\n")
+    assert names(tmp_path) == []
+    # As the file's line ends, they leave bash one line, a heredoc opened on it.
+    (tmp_path / "actions/a/run.sh").write_bytes(b"cat <<'D'\rD\recho \"x $VALUE\"\r")
+    assert [line for line, name in names(tmp_path) if name == CR_554] == [1]
+
+
+def test_issue_554_a_shell_file_that_is_not_utf_8_is_one_finding_without_a_traceback(tmp_path, capsys):
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"\xff\xfe broken\r\n")
+    assert guard.main(["--root", str(tmp_path)]) == 1
+    [line] = output_lines(capsys)
+    assert line.startswith("::error file=actions/a/run.sh") and "could not be read or parsed" in line
+    assert "Traceback" not in line
+
+
 @pytest.mark.parametrize(("lines", "refused"), [
     # The opener's delimiter is `D\r`: no line ends the heredoc, bash reads
     # the rest as its data (and expands it, the delimiter unquoted).
@@ -7183,6 +7203,7 @@ def test_issue_554_a_carriage_return_in_a_line_that_prints_is_refused(lines):
 @pytest.mark.parametrize(("lines", "refused"), [
     (["true\r"], [1]),
     (["# note\r", "true"], [1]),
+    (["true", "\r", "true"], [2]),
     (["echo ok\r"], [1]),
     (['echo "a\rb"'], [1]),
     (['echo "x $VALUE" > /dev/null\r'], [1]),
