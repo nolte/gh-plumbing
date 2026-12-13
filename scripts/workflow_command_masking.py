@@ -939,7 +939,7 @@ Not covered (each would need a parser this script doesn't have):
     of many case arms (`case x in x) a[1<<b]=x;; x) ...`, then `esac`)
     still grows somewhat faster than linearly as a whole, no longer with
     its shifts: `assignments` copies the rest of the line once per
-    assignment on it (seconds at 4000 arms, 40 s to a minute at 32000,
+    assignment on it, #567 (seconds at 4000 arms, 40 s to a minute at 32000,
     about two minutes before). A `$((` holding many parenthesised shifts
     (`: $(( (1) + (1)<<b + (1)<<b ... 1 ))`) is read in linear time
     (seconds at 8000, under a minute at 64000). Neither is read once per
