@@ -335,7 +335,18 @@ On a line of an unquoted shell heredoc, which the shell expands wherever the
 heredoc goes (`cat > f <<EOF`), a substitution that prints to stderr or
 writes an env file makes the line a log or env-file line, read whole --
 such a print to stderr by the line-start rule too --, and one that writes
-the summary a summary line.
+the summary a summary line; a `$(` or backtick such a line leaves open
+goes on over the heredoc's lines to its close, each of them read so
+(`$(`, then `echo "$V" >&2`, then `)`, #582). In a backtick substitution
+a `\\$` is a `$`, as bash reads it there (`` x=`echo "\\$V" >&2` ``,
+#582). A `${...}` and a `<(...)` or `>(...)` end at the closer outside
+their quotes (`${x:-'}'}`, `<(echo "a ) $V")`, #582). A backslash at
+the end of a comment is the comment's (`echo a > f # b \\`): the next
+line is a statement of its own (#582). In a heredoc the shell expands,
+a line ending in a line continuation joins the next one, so that one is
+no delimiter (`a \\`, then `E`, #582); in a body with a heredoc opener a
+line continuation splits (`cat <\\`, then `<E`), no ALLOWED entry's check
+counts (#582).
 
 Two rules hold on every shell line, whatever its output does (#515):
 
@@ -1026,7 +1037,14 @@ Not covered (each would need a parser this script doesn't have):
     part of it (`: $(: ")"); unset RUNNER_TEMP`, `: "`: "`"; unset
     RUNNER_TEMP`, `: $(: ")"); echo "$V"`), so neither a binding nor a
     print there is read: the line readings find a substitution's end
-    without reading its quotes as bash does;
+    without reading its quotes as bash does -- a `<(...)` or `>(...)`'s
+    end and a `${...}`'s are read with them since #582;
+  * a backtick substitution inside another one (`` x=`y=\\`echo \\\\\\$V
+    >&2\\`` ``, #582): bash unescapes its text once per level, so the inner
+    one runs as a substitution of its own; the line readings take its
+    escaped backticks for text and read no print there -- only the escapes
+    of one level are read (`` x=`echo "\\$V" >&2` ``), and reading the
+    inner levels would need the substitution readers to unescape each body;
   * the callback code of `mapfile` or `readarray` (`-C "f=/dev/stderr; :"`,
     #520): run per line read, like an `eval`'s, but not read as code --
     neither its bindings nor its prints; the callback is a string bash runs
@@ -4398,6 +4416,9 @@ def continues_line(text: str, line: str | None = None) -> bool:
     blank: bash ends the command at the line end there. A line that leaves
     a quote, a backtick or a substitution open (`echo 'a\\`) goes on over
     the line end whatever its backslashes: it is joined, as before #520.
+    A backslash in a comment is the comment's text (`echo a > f # b \\`):
+    the line goes on only where what the comment follows is left open
+    (`context_scan`, #582).
     `line`: the last physical line of `text` as it stands, where `text` is
     lines joined already (whose last line `logical_lines` strips): its own
     end tells the backslashes and blanks, `text` what is left open.
@@ -4405,6 +4426,11 @@ def continues_line(text: str, line: str | None = None) -> bool:
     line = text if line is None else line
     if not line.rstrip().endswith("\\"):
         return False
+    # A comment ends at its line's end: only one on this line holds the backslash.
+    if "#" in line:
+        stack, cut = context_scan(text)
+        if cut is not None:
+            return bool(stack)
     if (len(line) - len(line.rstrip("\\"))) % 2 == 1:
         return True
     return open_at_end(text)
@@ -4423,8 +4449,11 @@ def joins_next(text: str, line: str) -> bool:
 
 def read_apart(lines: list[str]) -> bool:
     """bash ends a command at a line end the reading before #520 joined across (`echo "$V" \\\\`, then `> f`)."""
-    if not any(line.rstrip().endswith("\\") and (len(line) - len(line.rstrip("\\"))) % 2 == 0 for line in lines):
-        return False  # every trailing backslash ends an odd run at the line's very end: joined both ways
+    if not any(line.rstrip().endswith("\\") and ((len(line) - len(line.rstrip("\\"))) % 2 == 0
+                                                or context_scan(line)[1] is not None) for line in lines):
+        # every trailing backslash ends an odd run at the line's very end, in
+        # no comment (#582): joined both ways
+        return False
     joined = [(u.index, u.text) for u in logical_lines(lines)]
     token = BASH_JOINS.set(True)
     try:
@@ -4577,15 +4606,28 @@ def logical_lines(lines: list[str]) -> list[Logical]:
     # Under QUOTE_JOINS, what a statement left open where a heredoc stopped
     # its joining: the next shell line after the heredoc reads on in it.
     carry: tuple[str, ...] = ()
+    # In a heredoc the shell expands, the text a line continuation joins on
+    # to the next line (None: the line before ends none).
+    continued: str | None = None
     while i < len(lines):
         if heredoc is not None:
             delimiter, lang, dest, origin, expands, tabs, piped, fd_logged, summary = heredoc
             # bash ends a heredoc only on a line that IS the delimiter -- no
             # leading or trailing space -- after stripping leading tabs for
             # `<<-` (and only tabs). `  PY` or `PY ` is a line of the heredoc.
-            if (lines[i].lstrip("\t") if tabs else lines[i]) == delimiter:
+            # Where the delimiter is unquoted, a line ending in an odd run of
+            # backslashes joins the next line on, and bash compares the two
+            # joined, its leading tabs stripped after the join: `a \\`, then
+            # `E`, is no end of the heredoc `E`; `E\\`, then an empty line, is,
+            # and so is `\\`, then a tab and `E`, for `<<-E` (#582).
+            whole = lines[i] if continued is None else continued + lines[i]
+            whole = whole.lstrip("\t") if tabs else whole
+            continued = None
+            if whole == delimiter:
                 heredoc = None
             else:
+                if expands and (len(whole) - len(whole.rstrip("\\"))) % 2 == 1:
+                    continued = whole[:-1]
                 text = lines[i]
                 if ANSI_MARKS.get() and lang == "sh-heredoc":
                     text = ansi_quotes_marked(text, (HEREDOC_CONTEXT,))  # in its `$(...)` and backticks (#569)
@@ -5484,37 +5526,11 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
     """(`<` or `>`, start, end) of the body of every `<(...)` / `>(...)` at the top of a shell line (#515).
 
     Not one in quotes, a backtick substitution or a `$(...)`, whose output
-    is captured. An unclosed one runs to the end of the line.
+    is captured. An unclosed one runs to the end of the line. Each ends where
+    `substitutions` ends it, at the `)` that closes it outside its quotes:
+    `cat <(echo "a ) $V")` (#582).
     """
-    out = []
-    i, quote, depth, body = 0, None, 0, None
-    while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote in ("'", "`"):
-            quote = None if c == quote else quote
-        elif quote == '"' and not depth:
-            quote = None if c == '"' else quote
-            if text.startswith("$(", i):
-                depth, body = 1, None
-                i += 2
-                continue
-        elif depth:
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth and body is not None:
-                out.append((body[0], body[1], i))
-        elif text.startswith(("$(", "<(", ">("), i):
-            depth, body = 1, None if c == "$" else (c, i + 2)
-            i += 2
-            continue
-        elif c in "'\"`":
-            quote = c
-        i += 1
-    if depth and body is not None:
-        out.append((body[0], body[1], len(text)))
-    return out
+    return [(kind, start, end) for kind, start, end in substitutions(text) if kind in "<>"]
 
 
 # The prints `logged_prints` and `substituted_log_prints` read, per text,
@@ -5627,6 +5643,26 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
         elif c in "'\"" and not heredoc:
             quote = c
         i += 1
+    return out
+
+
+BACKTICK_ESCAPE = re.compile(r"\\([$`\\])")
+
+
+def backtick_unescaped(text: str) -> str:
+    """Text of a backtick substitution as bash reads its command: `\\$`, `\\`` and `\\\\` stand for the character (#582)."""
+    return BACKTICK_ESCAPE.sub(r"\1", text)
+
+
+def backtick_bodies(text: str, offset: int = 0) -> list[tuple[int, int]]:
+    """(start, end) of the body of every backtick substitution of a shell line, nested ones included (#582)."""
+    out = []
+    if "`" not in text:
+        return out
+    for kind, start, stop in substitutions(text):
+        if kind == "`":
+            out.append((offset + start, offset + stop))
+        out += backtick_bodies(text[start:stop], offset + start)
     return out
 
 
@@ -6385,9 +6421,13 @@ class Checks:
 
     `writes` are a `source` entry's alone: an `echo` or `printf` that
     writes an env file, named by its own text from the command word on.
+
+    A body whose heredoc opener a line continuation splits (`opaque`,
+    `split_heredoc_openers`) holds no check: bash reads lines after it as
+    the heredoc's that the guard reads as code (#582).
     """
 
-    def __init__(self, units: list[Logical], script: bool = False) -> None:
+    def __init__(self, units: list[Logical], script: bool = False, opaque: bool = False) -> None:
         blocks = blocks_of(units)
         self.units = units
         self.blocks = blocks
@@ -6397,7 +6437,7 @@ class Checks:
         self._found: dict[str, dict[tuple[int, ...], int]] = {}
         self._ifs: dict[int, int] | None = None  # the `if` block each unit starts with (`starting_ifs`)
         code = [u.text for u in units if u.lang == "sh" and not is_comment(u.text)]
-        if not blocks.ok or any(CHECK_REBIND.search(text) or CHECK_REBIND.search(dequoted(text)) for text in code):
+        if opaque or not blocks.ok or any(CHECK_REBIND.search(text) or CHECK_REBIND.search(dequoted(text)) for text in code):
             return
         self.errexit = not script and not any(ERREXIT_OFF.search(dequoted(text)) for text in code)
         self.statements: list[Statement] = []
@@ -6884,9 +6924,56 @@ def _ansi_close(text: str) -> int:
     return -1
 
 
+def left_open(text: str) -> bool:
+    """A line of a heredoc the shell expands leaves a `$(` or backtick substitution open at its end (#582)."""
+    return any(end == len(text) for _, _, end in substitutions(text, heredoc=True))
+
+
+def heredoc_substitution_runs(units: list[Logical]) -> list[tuple[list[int], str]]:
+    """(units, text) of each run of lines of a heredoc the shell expands that a `$(` or backtick goes on over (#582).
+
+    bash reads such a substitution to its close over the line ends, each a
+    statement's end in it (`$(`, then `echo "$V" >&2`, then `)`); the
+    guard reads a heredoc's lines one by one. The run's lines are joined at
+    `;`, up to the line that closes it, the heredoc's last, or JOINED_LINES
+    lines.
+    """
+    out: list[tuple[list[int], str]] = []
+    run: list[int] = []
+    text = ""
+    for k, unit in enumerate(units):
+        heredoc = unit.lang == "sh-heredoc" and unit.expands
+        if run and (not heredoc or unit.origin != units[run[0]].origin):
+            out.append((run, text))
+            run = []
+        if not heredoc:
+            continue
+        if run:
+            run.append(k)
+            text += ";" + unit.text
+        elif left_open(unit.text):
+            run, text = [k], unit.text
+            continue
+        else:
+            continue
+        if not left_open(text) or len(run) > JOINED_LINES:
+            out.append((run, text))
+            run = []
+    if run:
+        out.append((run, text))
+    return out
+
+
 def sink_units(units: list[Logical]) -> set[int]:
     """Indices of units that emit a command, write an env file or print to the log."""
     redirected, sinks, _, _ = redirected_groups(units)
+    for run, text in heredoc_substitution_runs(units):
+        # A substitution over lines of a heredoc the shell expands (#582):
+        # where it prints to stderr or writes an env file, each of its lines
+        # is a sink, read whole, as one line of it is below.
+        if substituted_log_prints(text, heredoc=True) or any(
+                ENV_FILE.search(body) for body in substitution_bodies(text, heredoc=True)):
+            sinks.update(run)
     groups = ClosedGroups(units)
     for k, unit in enumerate(units):
         if unit.lang == "data" or is_comment_unit(unit):
@@ -6957,17 +7044,28 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
     expands there (#515). A single-quoted string inside a `$(...)` or a
     backtick substitution on such a line is literal again; that isn't told
     apart, so its names are read as expanded (errs towards a finding).
+    A `${...}` ends at the `}` that closes it outside its quotes, as bash
+    reads it (`${x:-'}'}`, `_brace_end`), and its modifier is read for
+    names to there (#582). Inside a backtick substitution bash takes `\\$`
+    for a `$` (`` `echo "\\$V"` ``): read as an expansion there (#582).
     """
     text = SUMMARY_FILE.sub("", ENV_FILE.sub("", text))
     refs = []
     quote = None
+    backtick = False
+    ends: dict[int, int | None] = {}  # where each `${` ends (`_brace_end`)
     i = 0
     last_close = text.rfind("}")
     while i < len(text):
         c = text[i]
+        if c == "\\" and backtick and text.startswith("$", i + 1):
+            i += 1
+            continue
         if c == "\\" and quote != "'":
             i += 2
             continue
+        if c == "`":
+            backtick = not backtick
         if c == "'" and quote is None and not heredoc:
             end = text.find("'", i + 1)
             i = len(text) if end < 0 else end + 1
@@ -6983,13 +7081,18 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
             # A `${` nothing closes is no expansion, and isn't read to the end for it.
             m = SHELL_REF.match(text, i) if i < last_close or not text.startswith("${", i) else None
             if m:
+                end = m.end()
                 if m.group(2):
                     refs.append((m.group(2), False, bool(m.group(1))))
-                    # `${x:-$y}`, `${x//pat/$y}`: the modifier expands too.
-                    refs += shell_refs(m.group(3), mask, heredoc)
+                    # `${x:-$y}`, `${x//pat/$y}`: the modifier expands too,
+                    # read to the `}` that closes it outside its quotes --
+                    # where none does, to the first `}`, as before #582.
+                    close = ends[i] if i in ends else _brace_end(text, i, ends)
+                    end = max(end, close or end)
+                    refs += shell_refs(text[m.start(3):end - 1], mask, heredoc)
                 else:
                     refs.append((m.group(4), False, False))
-                i = m.end()
+                i = end
                 continue
         i += 1
     return refs
@@ -8843,7 +8946,12 @@ class Checker:
                     at = sub.start() if sub else found.end()
                 else:
                     spans[at, stop] = None
-        return " ; ".join(dict.fromkeys(text[a:b] for a, b in without_repeated_ends(text, [*spans])))
+        # A part inside a backtick substitution is read as bash reads it
+        # there, its `\\$`, `\\``` and `\\\\` unescaped (`` `echo "\\$V" >&2` ``, #582).
+        inside = backtick_bodies(text)
+        return " ; ".join(dict.fromkeys(
+            backtick_unescaped(text[a:b]) if any(s <= a < e for s, e in inside) else text[a:b]
+            for a, b in without_repeated_ends(text, [*spans])))
 
     def sunk_whole(self, k: int) -> bool:
         """A shell line `sink_units` makes a sink by more than its prints, so it counts whole where none is read (#566).
@@ -9028,6 +9136,57 @@ def _skip_balanced(text: str, i: int, opener: str, closer: str) -> int:
                 return i + 1
         i += 1
     return len(text)
+
+
+def _brace_end(text: str, i: int, ends: dict[int, int | None] | None = None) -> int | None:
+    """Index just past the `}` closing the `${` at `i`, as bash reads it (#582); None if nothing closes it.
+
+    A quote, a `$(...)`, a backtick substitution and a nested `${...}` are
+    skipped; a plain `{` opens nothing (`${x:-{}` ends at its first `}`),
+    and a `'` inside double quotes is a character. `ends` takes the end of
+    every nested `${` read on the way, so a line is read once for all of
+    them.
+    """
+    stack: list[int | None] = [i]  # a `${`'s start, or None for a `"`
+    k, n = i + 2, len(text)
+    while k < n:
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if stack[-1] is None:
+            if c == '"':
+                stack.pop()
+                k += 1
+                continue
+        elif c == "}":
+            start = stack.pop()
+            k += 1
+            if ends is not None:
+                ends[start] = k
+            if not stack:
+                return k
+            continue
+        elif c == "'":
+            end = text.find("'", k + 1)
+            k = n if end < 0 else end + 1
+            continue
+        elif c == '"':
+            stack.append(None)
+            k += 1
+            continue
+        if text.startswith("${", k):
+            stack.append(k)
+            k += 2
+        elif text.startswith("$(", k):
+            k = _skip_balanced(text, k + 2, "(", ")")
+        elif c == "`":
+            k = _backtick_end(text, k)
+        else:
+            k += 1
+    if ends is not None:
+        ends.update((start, None) for start in stack if start is not None)
+    return None
 
 
 def _expansion_end(text: str, i: int) -> int | None:
@@ -10266,7 +10425,12 @@ def _read_checks(body: Body) -> Checks:
     for flag in (BASH_JOINS, QUOTE_JOINS, ANSI_MARKS, STRAY_SKIPPED, STRAY_EXTENDED, STRAY_NESTED):
         flag.set(True)
     STRAY_TIGHT.set(tight_lines(body.lines))
-    return Checks(tight_units(logical_lines(body.lines)), body.path.endswith(".sh"))
+    units = logical_lines(body.lines)
+    # A heredoc opener a line continuation splits (`cat <\\`, then `<E`):
+    # bash reads the lines after it as the heredoc's, the guard as code, so
+    # the guard can't tell where the heredoc ends and no line of the body is
+    # a check, failing closed (#582). The opener is refused as `<heredoc opener>`.
+    return Checks(tight_units(units), body.path.endswith(".sh"), bool(split_heredoc_openers(units)))
 
 
 # Whether a body's lines hold a `source` check, by body and check text, while

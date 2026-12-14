@@ -179,21 +179,12 @@ GAPS = (
     statement("program-message"),
     # Found by this corpus.
     Gap("#581-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
-    Gap("#582-comment-backslash", 'echo a > f # b \\\necho "$VALUE"', r"(#[^\n]*)\\$", r"\1"),
     Gap("#581-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
         rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),
     Gap("#581-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
         rf"({_CLOSER}{_TO_STDERR}.{{0,200}}?{_CLOSER})[ \t]+1?>[>|]?(?=[ \t]*[\"']?(?:\w|/dev/null))", r"\1 | cat >"),
-    Gap("#582-quoted-paren-in-process-substitution", 'cat <(echo "a ) $VALUE")',
-        rf"([<>]\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
-    Gap("#582-quoted-brace-in-expansion", "x=a; echo a ${x:-'}'} \"$VALUE\"", r"(\$\{\w+:?[-+=?])'\}'", r"\1'a'"),
     Gap("#581-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
         rf"(\|&?\s*){_COMPOUND}", r"\1cat > /dev/null"),
-    Gap("#582-heredoc-line-continuation", "cat <<E\na \\\nE\n$VALUE\nE",
-        r"(<<-?[ \t]*(\w+)\b.*?)\\\n(?=\t*\2$)", r"\1"),
-    Gap("#582-substitution-over-heredoc-lines", "cat <<EOF > f\n$(\necho \"$VALUE\" >&2\n)\nEOF",
-        r"(?:(?<=\$\()|(?<=[`|]))\n", " "),
-    Gap("#582-escaped-dollar-in-backtick", "cat <<EOF > f\n`echo \"\\$VALUE\" >&2`\nEOF", r"(`[^`]*?)\\\$", r"\1$"),
 )
 # A message swallows no other one, and no line after its own text. A command's
 # name may hold a line end and a colon.

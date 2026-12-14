@@ -9045,3 +9045,100 @@ def test_issue_574_the_names_of_a_line_of_prints_are_the_same(line, names):
 def test_issue_574_an_echo_option_and_a_blank_at_the_line_end_is_read(line):
     # An IndexError before (#593): the line was copied from the next word on.
     assert audit_lines([line]) == []
+
+
+# #582: a comment, quote, substitution or heredoc the guard ended elsewhere
+# than bash, so the print after it was not read. Each line prints the value
+# under `bash -eo pipefail`.
+@pytest.mark.parametrize("lines", [
+    # A backslash at the end of a comment joins no line on.
+    ['echo a > f # b \\', 'echo "$VALUE"'],
+    ['x=1 # it\'s \\', 'echo "$VALUE"'],
+    # A quoted `)` in a process substitution.
+    ['cat <(echo "a ) $VALUE")'],
+    # A quoted `}` in an expansion.
+    ["x=a; echo a ${x:-'}'} \"$VALUE\""],
+    # `a \` joins the next line, so that `E` ends no heredoc.
+    ["cat <<E", "a \\", "E", "$VALUE", "E"],
+    ["cat <<-E", "\ta \\", "\tE", "$VALUE", "\tE"],
+    # A substitution over lines of an unquoted heredoc.
+    ["cat <<EOF > f", "$(", 'echo "$VALUE" >&2', ")", "EOF"],
+    ["cat <<EOF > f", "`", 'echo "$VALUE" >&2', "`", "EOF"],
+    # bash unescapes `\$` inside a backtick.
+    ['x=`echo "\\$VALUE" >&2`'],
+    ["cat <<EOF > f", '`echo "\\$VALUE" >&2`', "EOF"],
+])
+def test_issue_582_a_print_after_a_construct_bash_ends_elsewhere_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    # Refused before #582 too; pinned, as the readings changed around them.
+    # A plain `{` opens nothing in an expansion: bash ends `${x:-{}` at its
+    # first `}`, so the `'` after it is inside the double quotes.
+    ['x=; echo "${x:-{}\' $VALUE \'"'],
+    # `E\`, then an empty line, ends the heredoc `E`.
+    ["cat <<E", "E\\", "", 'echo "$VALUE"', "E"],
+    # `<<-` strips the leading tabs of the joined line: `\`, then a tab and
+    # `E`, ends the heredoc.
+    ["cat <<-E >/dev/null", "\\", "\tE", 'echo "$VALUE"', "E"],
+])
+def test_issue_582_a_print_after_a_construct_bash_ends_as_read_before_stays_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    # The check is heredoc text to bash: `x \` joins its `E` on.
+    ["cat > f <<E", "x \\", "E", 'if [[ "$VALUE" != ok ]]; then exit 1; fi', "E", 'echo "v=$VALUE"'],
+    # The opener a line continuation splits: bash opens `<<E`.
+    ["cat > f <\\", "<E", 'if [[ "$VALUE" != ok ]]; then exit 1; fi', "E", 'echo "v=$VALUE"'],
+])
+def test_issue_582_an_allowed_check_bash_reads_as_heredoc_text_does_not_count(lines):
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    entry = guard.Allowed(W_558, "VALUE", "r", after='"$VALUE" != ok')
+    found = guard.audit_body(body, entries=(entry,))
+    assert [f["line"] for f in found if f["message"].startswith("`VALUE`")] == [len(lines)]
+
+
+@pytest.mark.parametrize("lines", [
+    # What bash reads the same way as before.
+    ["cat > f <<E", "x \\\\", "E", 'if [[ "$VALUE" != ok ]]; then exit 1; fi', 'echo "v=$VALUE"'],
+    ["cat > f <<'E'", "x \\", "E", 'if [[ "$VALUE" != ok ]]; then exit 1; fi', 'echo "v=$VALUE"'],
+])
+def test_issue_582_an_allowed_check_after_a_heredoc_bash_ends_counts(lines):
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    entry = guard.Allowed(W_558, "VALUE", "r", after='"$VALUE" != ok')
+    assert guard.audit_body(body, entries=(entry,)) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo a # b \\", "echo c"],
+    ['cat <(echo "a ) b")'],
+    ["x=a; echo a ${x:-'}'} b"],
+    ["cat <<E", "a \\", "E", "b", "E"],
+    ['x=`echo "\\$y"`'],
+    ["cat <<EOF > f", "$(", "echo a >&2", ")", "EOF"],
+])
+def test_issue_582_the_constructs_without_a_value_pass(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_582_process_substitutions_end_where_substitutions_do():
+    text = 'cat <(echo "a ) $VALUE")'
+    assert guard.process_substitutions(text) == [("<", 6, 23)]
+    assert [s for s in guard.substitutions(text) if s[0] in "<>"] == guard.process_substitutions(text)
+
+
+def test_issue_582_a_comment_backslash_continues_only_an_open_context():
+    assert not guard.continues_line("echo a # b \\")
+    assert guard.continues_line("x=$(echo a # b \\")
+    assert guard.continues_line('echo "a # b \\')
+    assert guard.read_apart(["echo a # b \\", "echo c"])
+
+
+def test_issue_582_an_expansion_left_open_is_read_in_linear_time():
+    # Each `'}'` is quoted: no `${` closes, read once for the line, not
+    # once per `${` (RecursionError at 1000 in a reading that did).
+    start = time.monotonic()
+    assert audit_lines(["echo " + "${x:-'}' " * 2000 + '"$VALUE"'])
+    assert time.monotonic() - start < 15
