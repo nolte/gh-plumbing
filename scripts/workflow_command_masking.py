@@ -339,8 +339,9 @@ the summary a summary line; a `$(` or backtick such a line leaves open
 goes on over the heredoc's lines to its close, each of them read so
 (`$(`, then `echo "$V" >&2`, then `)`, #582). In a backtick substitution
 a `\\$` is a `$`, as bash reads it there (`` x=`echo "\\$V" >&2` ``,
-#582). A `${...}` and a `<(...)` or `>(...)` end at the closer outside
-their quotes (`${x:-'}'}`, `<(echo "a ) $V")`, #582). A backslash at
+#582). A `${...}`, a `$(...)` and a `<(...)` or `>(...)` end at the
+closer outside their quotes (`${x:-'}'}`, `<(echo "a ) $V")`, `$(:
+")")`, #582). A backslash at
 the end of a comment is the comment's (`echo a > f # b \\`): the next
 line is a statement of its own (#582). In a heredoc the shell expands,
 a line ending in a line continuation joins the next one, so that one is
@@ -1031,14 +1032,13 @@ Not covered (each would need a parser this script doesn't have):
     before the print: which name it sets is the value of `$n` or `$e` when
     the line runs, and refusing it would mean refusing every such binder in
     a body that masks;
-  * a quoted `(`, `)` or `$(` inside a `$(...)`, or a `"` inside a
-    backtick inside `"..."` (#520): the line's own reading takes the quote
-    for the substitution's text, and the statement after it is read as
-    part of it (`: $(: ")"); unset RUNNER_TEMP`, `: "`: "`"; unset
-    RUNNER_TEMP`, `: $(: ")"); echo "$V"`), so neither a binding nor a
-    print there is read: the line readings find a substitution's end
-    without reading its quotes as bash does -- a `<(...)` or `>(...)`'s
-    end and a `${...}`'s are read with them since #582;
+  * a `"` inside a backtick inside `"..."` (#520): the line's own reading
+    takes the quote for the string's end, and the statement after it is
+    read as part of the string (`: "`: "`"; unset RUNNER_TEMP`, `: "`:
+    "`"; echo "$V"`), so neither a binding nor a print there is read. A
+    quoted `(` or `)` inside a `$(...)`, `<(...)` or `>(...)` (`: $(:
+    ")"); echo "$V"`) and a quoted `}` inside a `${...}` are read with
+    their quotes since #582;
   * a backtick substitution inside another one (`` x=`y=\\`echo \\\\\\$V
     >&2\\`` ``, #582): bash unescapes its text once per level, so the inner
     one runs as a substitution of its own; the line readings take its
@@ -1275,6 +1275,12 @@ heredoc reading err towards a finding, #507):
 
 Refused although harmless (the log rule's redirect reading and the reading
 of an unquoted shell heredoc err towards a finding, #515):
+
+  * a substitution over lines of an unquoted heredoc, or a backtick's `\\$`
+    on one, whose print bash sends where the opener's redirects send
+    stderr (`cat > f 2>&1 <<E`, then `$(`, `echo "$V" >&2`, `)`; then
+    `` `echo "\\$V" >&2` ``, #582): read as a log line, as such a
+    substitution on one line always was;
 
   * a print whose stdout bash sends to a file or nowhere through a redirect
     the guard reads as the log: `1> f`, `&> f`, `>& f` and `>&-` (`1>> f`,
@@ -2471,7 +2477,7 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
     i, quote, depth, inner, commented = 0, None, 0, None, 0
     while i < len(text):
         c = text[i]
-        if c == "\\" and quote != "'":
+        if c == "\\" and quote != "'" and not (depth and inner == "'"):
             out.append(fill * len(text[i:i + 2]))
             i += 2
             continue
@@ -2484,12 +2490,14 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
             quote = None if c == "'" else quote
             out.append(fill)
         elif depth:
-            # Quotes inside the substitution are tracked for the comment only;
-            # its `(` and `)` count as before.
+            # Quotes inside the substitution are tracked: a `(` or `)` in one
+            # is text, as bash reads it (`<(echo "a ) $V")`, `$(: ")")`,
+            # #582), and a `#` there starts no comment.
             if commented:
                 pass
             elif inner is not None:
                 inner = None if c == inner else inner
+                c = ""
             elif c in "'\"":
                 inner = c
             elif c == "#" and text[i - 1] in " \t;&|()":

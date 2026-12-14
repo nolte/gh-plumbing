@@ -65,4 +65,5 @@ diff on 5bf08d7:
 | HIGH: `<<-` tabs stripped before the join, not after (`\`, then tab+`E`): lost finding vs develop | fixed (strip after join), pinned |
 | MEDIUM (pre-existing): nested backticks unescape once per level | "Not covered" entry added (needs substitution readers to unescape bodies) |
 | LOW: `_skip_balanced` nests plain `{`; quadratic + RecursionError on `${x:-'}' `×1000 | replaced by `_brace_end` (bash P_FIRSTCLOSE reading, one pass per line), linear test added |
+| Corpus seed 5501 on 5a133fd: `cat <(echo "a ) b"); echo "$V"` still accepted -- `_unquoted` (the line reading) counted quoted parens inside `$(`/`<(` | fixed in `_unquoted` (inner quotes tracked); closes `doc-quoted-paren-in-substitution` too, entry and helpers removed |
 | Side (pre-existing, out of scope): `> f "$VALUE"` (command-not-found), `diff <(echo a) <(echo "$VALUE")` | reported to the group, not fixed here |

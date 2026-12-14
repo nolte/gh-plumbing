@@ -9054,8 +9054,10 @@ def test_issue_574_an_echo_option_and_a_blank_at_the_line_end_is_read(line):
     # A backslash at the end of a comment joins no line on.
     ['echo a > f # b \\', 'echo "$VALUE"'],
     ['x=1 # it\'s \\', 'echo "$VALUE"'],
-    # A quoted `)` in a process substitution.
+    # A quoted `)` in a process substitution or a command substitution.
     ['cat <(echo "a ) $VALUE")'],
+    ['cat <(echo "a ) b"); echo "$VALUE"'],
+    ['x=$(: ")"); echo "$VALUE"'],
     # A quoted `}` in an expansion.
     ["x=a; echo a ${x:-'}'} \"$VALUE\""],
     # `a \` joins the next line, so that `E` ends no heredoc.
@@ -9142,3 +9144,13 @@ def test_issue_582_an_expansion_left_open_is_read_in_linear_time():
     start = time.monotonic()
     assert audit_lines(["echo " + "${x:-'}' " * 2000 + '"$VALUE"'])
     assert time.monotonic() - start < 15
+
+
+@pytest.mark.parametrize("lines", [
+    # Refused although harmless: bash sends the substitution's stderr where
+    # the opener sends it, into `f` (#582).
+    ["cat > f 2>&1 <<E", "$(", 'echo "$VALUE" >&2', ")", "E"],
+    ["cat > f 2>&1 <<E", '`echo "\\$VALUE" >&2`', "E"],
+])
+def test_issue_582_a_print_bash_keeps_off_the_log_is_refused_although_harmless(lines):
+    assert "VALUE" in audit_lines(lines)

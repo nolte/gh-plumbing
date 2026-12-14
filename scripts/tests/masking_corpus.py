@@ -136,11 +136,6 @@ STATEMENTS = {
 
 # One redirect before a command, its target a word or a process substitution.
 _REDIRECT = r"(?:\d|&|\{\w+\})?[<>][<>&|]*[ \t]*(?:[<>]?\([^()\n]*\)|(?:\\\n)?[^\s()<>;&|]+)(?:[ \t]|\\\n)+"
-# The text of a substitution up to a parenthesis quoted or escaped in it, no
-# further substitution opened in between left open, and that parenthesis.
-_TO_QUOTED = (r"(?:\$\(\([^\n\"']*?\)\)|\$\([^()\n\"']*\)|\\\n|(?!\$\()[^\n])*?"
-              r"(?:[\"'][^\"'()\n]*(?=(?:\)|(?<!\$)\(|\((?=[\"']))[^\n]*[\"'])|(?=\\[()]))")
-_QUOTED_PAREN = r"\\?[()]"
 _COMPOUND = (r"(?:\{\s(?:(?!\{\s).)*?\}|if\s(?:(?!\bif\s).)*?\bfi\b|case\s(?:(?!\bcase\s).)*?\besac\b"
              r"|(?:for|while|until)\s(?:(?!\b(?:for|while|until)\s).)*?\bdone\b)")
 _CLOSER = r"(?:\}|\)|\b(?:fi|done|esac)\b)"
@@ -149,8 +144,6 @@ _TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
               r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
 
 GAPS = (
-    Gap("doc-quoted-paren-in-substitution", 'x=$(: ")"); echo "$VALUE"',
-        rf"(\$\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
     Gap("doc-quote-in-backtick", ': "`: "`"; echo "$VALUE"', r"`: \"`", "`:`"),
     Gap("doc-redirect-split", 'echo "$VALUE" > /dev/null >\\\n&2', r">\\\n&", ">&"),
     Gap("doc-case-in-substitution", 'echo "$(case a in a) echo "$VALUE" >&2;; esac)" > /dev/null',
