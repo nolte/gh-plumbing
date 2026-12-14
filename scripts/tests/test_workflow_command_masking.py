@@ -19,7 +19,9 @@ workflows and would see the regression.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -8894,3 +8896,152 @@ def test_issue_567_many_assignments_on_one_line_are_read_in_linear_time(form):
 ])
 def test_issue_567_the_assignments_of_a_line_are_the_same(line, found):
     assert guard.assignments(guard.Logical(0, line, "sh")) == found
+
+
+# --- #574: the prints of a line, and the lines an entry names, are read once --
+
+LEADS_574 = "<leading value>"
+PRINTS_574 = {
+    'echo "a" ': [],
+    "echo a ": [],
+    "echo 'a' ": [],
+    'echo -n "a" ': [],
+    'echo -e "a$VALUE" ': ["VALUE", guard.ESCAPE_NAME],
+    'echo "$VALUE" ': ["VALUE", LEADS_574],
+    'printf "a" ': [],
+    'printf "%s" "a" ': None,
+    '/bin/echo "a" ': [],
+    'command echo "a" ': [],
+    'env A=1 echo "a" ': [],
+    'cat <<< "$VALUE" ': ["VALUE", LEADS_574],
+    'echo "a" >&2 ': [],
+    'echo "a" | ': [],
+    'echo "v=$VALUE" | ': ["VALUE"],
+    'echo "$(echo "a")" ': None,
+}
+ENDS_574 = {
+    "joined lines": ['echo "a" \\'] * 2000 + ["true"],
+    "joined lines, piped": ['echo "a" | \\'] * 2000 + ["cat"],
+    "one pipe after all": ['echo "a" ' * 2000 + "| sed p"],
+    "one pipe into a file": ['echo "v=$VALUE" ' * 2000 + '| tee -a "$GITHUB_OUTPUT"'],
+    "a cut default": ['echo "a" ' * 2000 + "${x:-a;b}"],
+    "a format each": [" ".join(f'printf "a{i}%s" "v$VALUE"' for i in range(2000))],
+}
+
+
+def _seconds_574(lines):
+    start = time.process_time()
+    audit_lines(lines)
+    return time.process_time() - start
+
+
+@pytest.mark.parametrize("statement", sorted(PRINTS_574))
+def test_issue_574_many_prints_in_one_statement_are_read_in_linear_time(statement):
+    # Every print has all the words after it, and each read them again: 10 to
+    # 30 s on an idle machine before, under a second since.
+    assert _seconds_574([statement * 2000 + "true"]) < 4
+
+
+@pytest.mark.parametrize("form", sorted(ENDS_574))
+def test_issue_574_prints_with_a_common_end_are_read_in_linear_time(form):
+    assert _seconds_574(ENDS_574[form]) < 4
+
+
+@pytest.mark.parametrize("statement", sorted(s for s, names in PRINTS_574.items() if names is not None))
+def test_issue_574_many_prints_in_one_statement_are_found_as_one_is(statement):
+    assert audit_lines([statement * 3 + "true"]) == PRINTS_574[statement]
+
+
+def _checker_574(lines, *entries):
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return guard.Checker(body, [body], entries, set())
+
+
+def test_issue_574_many_prints_below_an_after_check_are_read_in_linear_time():
+    # The issue's own form, linear since #564: each print walked over all the
+    # lines above it before, over a minute.
+    n = 24000
+    checker = _checker_574([CHECK_558] + [PRINT_558] * n, AFTER_576)
+    start = time.process_time()
+    assert all(checker.clean_shell("VALUE", k) for k in range(1, n + 1))
+    assert time.process_time() - start < 8
+
+
+def test_issue_574_a_line_entry_is_looked_up_in_the_body_once():
+    n = 6000
+    lines = [f'echo "v{i}=$VALUE"' for i in range(n)]
+    checker = _checker_574(lines, guard.Allowed(W_558, "VALUE", "r", line=lines[7]))
+    start = time.process_time()
+    assert [k for k in range(n) if checker.allowed("VALUE", k, shell=True)] == [7]
+    assert time.process_time() - start < 2
+
+
+def test_issue_574_an_assigned_entry_is_looked_up_in_the_body_once():
+    n = 24000
+    origin = 'x="$(cat f)"'
+    checker = _checker_574([PRINT_558, origin] + ['echo "v=$x"'] * n, guard.Allowed(W_558, "x", "r", assigned=origin))
+    start = time.process_time()
+    assert [k for k in range(n + 2) if not checker.allowed("x", k, shell=True)] == [0, 1]
+    assert time.process_time() - start < 12
+
+
+@pytest.mark.parametrize("line", [
+    'echo "a" echo -n -e "x\\n$V" echo "$V" b',
+    "echo -e a\\ '\\c' echo \"$V\" echo -E -e '\\n' $V",
+    "printf '%s\\n' a printf '%s%s ' \"$V\" b printf 'a%b' $V c",
+    "printf '%d %s' 1 $V printf '%*d' 2 $V printf '%s\\c' a $V",
+    "printf '\\n' $V printf '%%' $V printf -- ' %s' $V printf -v x $V",
+    "echo > f a echo 2>&1 $V > g echo >&2",
+    "echo $V; echo a # echo $V",
+    "printf 'a%s' $V a printf 'b%s' $V a printf 'b\\n%s' a $V",
+])
+def test_issue_574_each_print_of_a_line_prints_what_it_would_alone(line):
+    for m in guard.shell_prints(line):
+        words = guard.shell_print_words(line, m.end())
+        if m.group(1) == "echo":
+            options = list(itertools.takewhile(lambda w: re.fullmatch("-[neE]+", w), words))
+            flags = [c for c in "".join(options) if c in "eE"]
+            printed = " ".join(words[len(options):])
+            escapes = flags[-1:] == ["e"]
+            expected = guard.print_escapes(printed) if escapes else printed, escapes and guard.VALUE in printed
+        elif words[0] == "-v":
+            expected = "", False
+        else:
+            words = words[1:] if words[0] == "--" else words
+            printed, escaped = guard._printf_output(words[0], words[1:])
+            expected = printed, escaped or guard.VALUE in words[0]
+        starts = any(part.lstrip(" \t\v\f").startswith(guard.VALUE)
+                     for part in expected[0].split(guard.PRINT_STOP)[0].split("\n"))
+        assert guard.print_args(line).printed(m) == (starts, expected[1]), line[m.start(1):]
+
+
+@pytest.mark.parametrize(("line", "kept"), [
+    ('echo "a" echo "$b" c', [(0, 20)]),
+    ("echo 'a' \\\" echo ${b:-\"c\"} $", [(0, 28)]),
+    # The second copy starts in the quote the first leaves open.
+    ("echo '$b' echo \"a", [(0, 17), (10, 17)]),
+    ("echo a echo 'b", [(0, 14), (7, 14)]),
+    ("echo } echo ${b:-a", [(0, 18), (7, 18)]),
+    ("echo a echo ${b:-a", [(0, 18)]),  # no `}` in either: no expansion
+])
+def test_issue_574_only_a_repeated_end_is_read_once(line, kept):
+    spans = [(m.start(1), len(line)) for m in guard.shell_prints(line)]
+    assert len(spans) == 2
+    assert guard.without_repeated_ends(line, spans) == kept
+
+
+@pytest.mark.parametrize(("line", "names"), [
+    ("echo '$VALUE' echo b", []),
+    # In the open quote, the text of the second print is read as expanded, as before.
+    ("echo a echo '$VALUE' \"b", ["VALUE", guard.OPEN_QUOTE_NAME]),
+    ("echo a echo \"$VALUE\" | tee \"$OTHER\" | sed \"$x\"", ["VALUE", LEADS_574, "x"]),
+    ("printf '%d' 1 printf '%s' \"$x\" printf 'a%d' \"$VALUE\"", ["x", "VALUE", LEADS_574]),
+])
+def test_issue_574_the_names_of_a_line_of_prints_are_the_same(line, names):
+    assert sorted(set(audit_lines([line]))) == sorted(set(names))
+
+
+@pytest.mark.parametrize("line", ["echo -n ", "echo -e ", "x=1; echo -n  "])
+def test_issue_574_an_echo_option_and_a_blank_at_the_line_end_is_read(line):
+    # An IndexError before (#593): the line was copied from the next word on.
+    assert audit_lines([line]) == []
