@@ -2497,12 +2497,13 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
             # Quotes inside the substitution are tracked: a `(` or `)` in one
             # is text, as bash reads it (`<(echo "a ) $V")`, `$(: ")")`,
             # #582), a `$(` in its double quotes opens one of its own
-            # (`$(: "$(: ")")")`), and a `#` there starts no comment.
+            # (`$(: "$(: ")")")`), a backslash escapes in a `$'...'` there,
+            # and a `#` there starts no comment.
             top = levels[-1]
             opens = False
             if commented:
                 pass
-            elif top[0] == "'":
+            elif top[0] in ("'", "$'"):
                 top[0] = None if c == "'" else top[0]
                 c = ""
             elif top[0] == '"':
@@ -2510,7 +2511,7 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
                 opens = text.startswith("$(", i)
                 c = ""
             elif c in "'\"":
-                top[0] = c
+                top[0] = "$'" if c == "'" and ansi_c_opens(text, i) else c
             elif c == "#" and text[i - 1] in " \t;&|()":
                 commented = len(levels)
             else:
@@ -9145,11 +9146,17 @@ REDIRECT_OPERATOR = re.compile(r"&?[<>]+[&|]?")
 DUPLICATED_FD = re.compile(r"\s*(?:[0-9]+-?|-)")
 
 
+def ansi_c_opens(text: str, i: int) -> bool:
+    """Whether the `'` at `i` opens a `$'...'` string, in which a backslash escapes (`$'a\\'b'`, #582)."""
+    return text[i - 1:i] == "$" and text[i - 2:i - 1] != "\\"
+
+
 def _skip_balanced(text: str, i: int, opener: str, closer: str) -> int:
     """Index just past the `closer` matching an `opener` before `i`, quotes inside skipped; the end if unclosed.
 
     A `$(` inside double quotes there opens a substitution of its own, read
-    to its `)` with its own quotes (`$(: "$(: ")")")`, #582).
+    to its `)` with its own quotes (`$(: "$(: ")")")`, #582), and a
+    backslash escapes in a `$'...'` (`$(: $'\\')')`).
     """
     # One entry per open level: the quote open in it, and its openers open.
     stack = [[None, 1]]
@@ -9164,9 +9171,9 @@ def _skip_balanced(text: str, i: int, opener: str, closer: str) -> int:
             continue
         start, end = (opener, closer) if len(stack) == 1 else ("(", ")")
         if top[0]:
-            top[0] = None if c == top[0] else top[0]
+            top[0] = None if c == top[0][-1] else top[0]
         elif c in "'\"`":
-            top[0] = c
+            top[0] = "$'" if c == "'" and ansi_c_opens(text, i) else c
         elif c == start:
             top[1] += 1
         elif c == end:

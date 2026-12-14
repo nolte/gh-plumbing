@@ -67,4 +67,5 @@ diff on 5bf08d7:
 | LOW: `_skip_balanced` nests plain `{`; quadratic + RecursionError on `${x:-'}' `×1000 | replaced by `_brace_end` (bash P_FIRSTCLOSE reading, one pass per line), linear test added |
 | Corpus seed 5501 on 5a133fd: `cat <(echo "a ) b"); echo "$V"` still accepted -- `_unquoted` (the line reading) counted quoted parens inside `$(`/`<(` | fixed in `_unquoted` (inner quotes tracked); closes `doc-quoted-paren-in-substitution` too, entry and helpers removed |
 | Corpus seed 5731 on 4b4d1eb: `x=$(echo "$(echo ")")" "$V" >&2)` still accepted -- `_skip_balanced` and `_unquoted` read a `$(` inside a substitution's double quotes as text | both keep one quote state per open substitution, a `$(` in double quotes opens its own; pinned |
+| Corpus differential on a4efbde: `$(x=$'a\'b' ...)` -- the new per-substitution quote state read `$'...'` as a plain `'...'`, so `\'` closed it | `_unquoted` and `_skip_balanced` read a `$'...'` with backslash escapes (`ansi_c_opens`); pinned |
 | Side (pre-existing, out of scope): `> f "$VALUE"` (command-not-found), `diff <(echo a) <(echo "$VALUE")` | reported to the group, not fixed here |

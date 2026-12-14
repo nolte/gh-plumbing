@@ -9061,6 +9061,8 @@ def test_issue_574_an_echo_option_and_a_blank_at_the_line_end_is_read(line):
     # ... and in a substitution inside one's double quotes.
     [': $(: "$(: ")")"); echo "$VALUE"'],
     ['x=$(echo "$(echo ")")" "$VALUE" >&2)'],
+    # ... and after a `$'...'` with an escaped quote in one.
+    [": $(echo $'a\\'b' ')'); echo \"$VALUE\""],
     # A quoted `}` in an expansion.
     ["x=a; echo a ${x:-'}'} \"$VALUE\""],
     # `a \` joins the next line, so that `E` ends no heredoc.
