@@ -273,7 +273,7 @@ Four rules hold per line, whatever its names:
     echo`), quoted or escaped (`"echo"`, `\\echo`) or inside a group,
     subshell or compound (`echo a; { echo "$x=1"; } | tee -a
     "$GITHUB_ENV"`) as well, failing closed (#513). A shell print is read
-    as bash passes its words (`printed_text`, #515): quotes removed, an
+    as bash passes its words (`PrintArgs`, #515): quotes removed, an
     expansion as a value, a redirect dropped with its target wherever it
     stands (`echo >&2 "$v"`), and as `echo` -- its words joined by a space
     -- or `printf` prints them: the format after `--`, quoted or not
@@ -1095,7 +1095,22 @@ Not covered (each would need a parser this script doesn't have):
     #553.
     Lines of one statement each are read in linear time too, prints of a
     value included (`echo "v=$VALUE"` 32000 times, #564: `refused_before`
-    walked over all the lines above each print before), except where one
+    walked over all the lines above each print before), under an entry with
+    `after`, `source`, `line` or `assigned` as well (under half a minute at
+    32000, #574: a `line` and an `assigned` were looked up in the whole body
+    once per print). So are many prints in one statement of a line (`echo
+    "a" ` 64000 times, also `printf "%s" "a" `, with options, after a prefix,
+    piped, in a substitution or over joined lines: 10 to 30 s; 3 to 8 s at
+    1000 before, four times that per doubling, #574), where every print has
+    all the words after it: each word is read once (`PrintArgs`), and so is
+    the text several prints end in (`without_repeated_ends`). Still read
+    once per print, in quadratic time as before, are the prints of one
+    statement that ends in an open quote (`echo "a" ` 2000 times, then `"b`:
+    10 s -- a copy of the text starts in the quote the one before left open),
+    those that each hold a redirect before a common pipe (`echo "a" >&2 `
+    2000 times, then `| sed p > f`: 5 s), printfs whose formats all differ in
+    their conversions (4 s at 2000) and a `${` or `$(` each print leaves open
+    (`echo ${V:-a;` 2000 times: 7 s). Not linear either is a body where one
     name is assigned on many lines and printed on many (`x=1`, then `echo
     "$x"`, 1000 times: some 20 s; `x="$(shown "$VALUE")"` in its place:
     seconds at 4000): `clean_shell` reads every assignment to the name once
@@ -5203,6 +5218,10 @@ TO_STDERR = re.compile(r"(?<![0-9])>&\s*2|&>|/dev/std(?:err|out)")
 STREAM_PATH = re.compile(r"/dev/std(?:out|err)\b|/dev/fd/[0-9]|/proc/self/fd/[0-9]|>\(")
 
 
+# What a text `to_std_stream` says yes to, or `destination` calls a file's, holds.
+SENT_ELSEWHERE = re.compile(r">|/dev/|/proc/")
+
+
 def to_std_stream(text: str) -> bool:
     """A shell statement sends its own stdout to stderr, another descriptor or a standard stream (#515).
 
@@ -5412,6 +5431,7 @@ class PrintWord:
 # `$(...)` are blanked with word characters, so `"echo"` and `e\cho` stay one word.
 SHELL_WORD = re.compile(r"[^\s;&|()<>]+")
 HERE_STRING = re.compile(r"<<<")
+ASSIGNING_OPTION = re.compile(r"\s+-v\b")
 
 
 def print_words(text: str, a: int = 0, b: int | None = None, assigning: bool = False) -> list[PrintWord]:
@@ -5436,7 +5456,7 @@ def print_words(text: str, a: int = 0, b: int | None = None, assigning: bool = F
         plain = re.sub(r"""\$(?=['"])""", "", text[w.start():w.end()])
         plain = re.sub(r"\\(.)", r"\1", plain).replace('"', "").replace("'", "")
         name = plain.rsplit("/", 1)[-1]
-        if name == "printf" and not assigning and re.match(r"\s+-v\b", text[w.end():b]):
+        if name == "printf" and not assigning and ASSIGNING_OPTION.match(text, w.end(), b):
             continue
         if name in ("echo", "printf"):
             out.append(PrintWord(name, w.start(), w.end()))
@@ -5700,6 +5720,24 @@ def cat_stages(text: str, bare: str, a: int, b: int) -> list[tuple[int, bool]]:
     return out
 
 
+class NextMatch:
+    """The first match of a pattern in `text[:stop]` from an index on, kept for the indexes it answers as well (#574).
+
+    Searched once per print, a line of N prints with none was walked to its
+    end N times.
+    """
+
+    def __init__(self, pattern: re.Pattern, text: str, stop: int):
+        self.pattern, self.text, self.stop = pattern, text, stop
+        self.read: int | None = None  # where the last search started
+        self.found: re.Match | None = None
+
+    def after(self, i: int) -> re.Match | None:
+        if self.read is None or i < self.read or (self.found is not None and self.found.start() < i):
+            self.read, self.found = i, self.pattern.search(self.text, i, self.stop)
+        return self.found
+
+
 def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tuple[re.Match | PrintWord, int]]:
     """`logged_prints` for one reading of a backtick substitution (see `unquoted`).
 
@@ -5724,6 +5762,15 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     top: list[int] = []
     stack: list[tuple[bool, list[int]]] = []  # (a subshell's `(`, the logged prints inside)
 
+    # Where the line sends output elsewhere at all: a print with none of it up
+    # to its end isn't read for it, so many prints in one statement aren't each
+    # read to the statement's end (#574).
+    sent = [m.start() for m in SENT_ELSEWHERE.finditer(text)]
+
+    def sends(start: int, stop: int) -> bool:
+        i = bisect_left(sent, start)
+        return i < len(sent) and sent[i] < stop
+
     def close(ids: list[int], closer: str) -> None:
         if reaches_log(closer, backticks, extended):
             (stack[-1][1] if stack else top).extend(ids)
@@ -5732,7 +5779,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # A print that sends its own stdout to stderr or a standard stream
             # stays a log print: the group's file redirect doesn't reach it
             # (`{ echo "$V" >&2; } > f`, #515).
-            if i in logged and to_std_stream(text[i:logged[i][1]]):
+            if i in logged and sends(i, logged[i][1]) and to_std_stream(text[i:logged[i][1]]):
                 (stack[-1][1] if stack else top).append(i)
             else:
                 logged.pop(i, None)
@@ -5760,6 +5807,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # one after a prefix, by its path or quoted too (`print_words`).
             own = prints[bisect_left(print_starts, a):bisect_left(print_starts, b)]
             found = {p.start(1): p for p in [*print_words(text, a, b), *own] if a <= p.start(1) < b}
+            pipes, statement_end = NextMatch(PIPE, bare, b), NextMatch(STATEMENT_END, bare, b)
             for at in sorted(found):
                 m = found[at]
                 if not logs:
@@ -5768,18 +5816,19 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # another descriptor or a standard stream prints to the
                     # log all the same (`echo "$V" >&2 | grep q > f`, `|&`
                     # too, #517), as one in a group does.
-                    pipe = PIPE.search(bare, m.end(), b)
-                    if pipe is None or not to_std_stream(text[at:pipe.start()]):
+                    pipe = pipes.after(m.end())
+                    if pipe is None or not (sends(at, pipe.start()) and to_std_stream(text[at:pipe.start()])):
                         continue
                 elif by_tail:
-                    pipe = PIPE.search(bare, m.end(), b)
-                    if destination(text[at:pipe.start() if pipe else b], backticks, extended) == "file":
+                    pipe = pipes.after(m.end())
+                    stop = pipe.start() if pipe else b
+                    if sends(at, stop) and destination(text[at:stop], backticks, extended) == "file":
                         continue
                 # A `then` or `do` ends the statement only as a reserved word
                 # (#566). What a print before it already runs on over keeps
                 # the first one: no text is taken twice for it. So does the
                 # reading before #515.
-                end = STATEMENT_END.search(bare, m.end(), b)
+                end = statement_end.after(m.end())
                 if end and extended and at >= reach:
                     if ends is None:
                         ends = statement_ends(text, bare, a, b)
@@ -5813,7 +5862,8 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # their own stdout to stderr or a standard stream.
             body = text[start:stop]
             for m, end in logged_prints(body):
-                if not read and not to_std_stream(body[m.start(1):end]):
+                if not read and not (sends(start + m.start(1), start + end)
+                                     and to_std_stream(body[m.start(1):end])):
                     continue
                 at = start + m.start(1)
                 if at not in logged:
@@ -6912,6 +6962,7 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
     refs = []
     quote = None
     i = 0
+    last_close = text.rfind("}")
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'":
@@ -6929,7 +6980,8 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
                 refs.append((masked.group(1), True, False))
                 i = masked.end()
                 continue
-            m = SHELL_REF.match(text, i)
+            # A `${` nothing closes is no expansion, and isn't read to the end for it.
+            m = SHELL_REF.match(text, i) if i < last_close or not text.startswith("${", i) else None
             if m:
                 if m.group(2):
                     refs.append((m.group(2), False, bool(m.group(1))))
@@ -6941,6 +6993,50 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
                 continue
         i += 1
     return refs
+
+
+# A `${name...}`, or a `$` that starts none left open.
+WHOLE_REF = r"\$(?:\{#?[A-Za-z0-9_][^}]*\}|(?!\{#?[A-Za-z0-9_]))"
+# What `shell_refs` reads of a line outside quotes in one go, up to where it is
+# outside quotes again -- not a quote or a `${name` left open.
+REF_PIECE = re.compile(rf"""[^\\'"$]+|\\.|'[^']*'|{WHOLE_REF}|"(?:[^\\"$]|\\.|{WHOLE_REF})*\"""", re.DOTALL)
+
+
+def without_repeated_ends(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The `spans` of a line `shell_refs` reads one after the other, but for those that only repeat the end of one before (#574).
+
+    Every print of `echo "a" echo "b" ...` runs to the end of the statement,
+    so the text of each ends the text of the one before: read once per print,
+    a line of N prints took time and memory quadratic in N. An end is
+    repeated where the longer span is read from outside quotes at the point
+    the shorter one starts. Where the line doesn't show that -- a span leaves
+    a quote or a `${` open, which the next one then goes on in, or writes the
+    step summary, a text `shell_refs` drops -- all are kept.
+    """
+    starts: dict[int, list[int]] = {}
+    for a, b in spans:
+        starts.setdefault(b, []).append(a)
+    if len(starts) == len(spans):
+        return spans
+    # Cut off from its `}` (`${x:-a;b}`) in a text without one, a `${` starts nothing.
+    closes = any(text.find("}", min(begins), b) >= 0 for b, begins in starts.items())
+    for b, begins in starts.items():
+        at = sorted(begins)
+        if SUMMARY_FILE.search(text, at[0], b) or ENV_FILE.search(text, at[0], b):
+            return spans
+        for i, stop in zip(at, [*at[1:], b]):
+            while i < stop:
+                piece = REF_PIECE.match(text, i, stop)
+                if piece is None and (closes or text[i] != "$"):
+                    return spans
+                i = piece.end() if piece is not None else i + 1
+    first: dict[int, int] = {}
+    out = []
+    for a, b in spans:
+        if a < first.get(b, len(text) + 1):
+            first[b] = a
+            out.append((a, b))
+    return out
 
 
 def template_exprs(text: str, lang: str) -> list[str]:
@@ -7723,6 +7819,10 @@ class Checker:
                 self._heredoc_ids[j] = self._heredoc_ids[j - 1]
         # `bindings` of the body, read once for an entry's `assigned` (#520).
         self._bindings: tuple[bool, list] | None = None
+        # The unit an entry's `assigned` stands on, by entry and name, and the
+        # shell units by their text, for an entry's `line` (#574).
+        self._assigned_at: dict[tuple[Allowed, str], int | None] = {}
+        self._lines: dict[str, list[int]] | None = None
         # Where an entry's `after` check ends, read once per check text (#558).
         self._after_ends: dict[str, int | None] = {}
         # The refusals' lines by the name they read, and the unit the first
@@ -7933,8 +8033,7 @@ class Checker:
                 end = self.after_end(entry.after)
                 if end is None or end >= k or not checks_of(body).holds_at(entry.after, self.units[k].index):
                     continue
-            if entry.line is not None and [j for j, u in enumerate(self.units) if u.lang == "sh"
-                                           and not is_comment(u.text) and as_written(u.text).strip() == entry.line] != [k]:
+            if entry.line is not None and self.units_of_line(entry.line) != [k]:
                 continue
             if entry.assigned is not None and not self.assigned_only(entry, name, k):
                 continue
@@ -7943,6 +8042,15 @@ class Checker:
             found.append(entry)
         self.used.update(found)
         return bool(found)
+
+    def units_of_line(self, line: str) -> list[int]:
+        """The shell units that are exactly an entry's `line`, the body read once for all of them (#574)."""
+        if self._lines is None:
+            self._lines = {}
+            for j, u in enumerate(self.units):
+                if u.lang == "sh" and not is_comment(u.text):
+                    self._lines.setdefault(as_written(u.text).strip(), []).append(j)
+        return self._lines.get(line, [])
 
     def answered(self, rule: str, name: str, k: int, clean: bool) -> bool:
         """`clean`, the answer on `name` on unit k, noted with the entries that applied on the way to it (#576).
@@ -8008,20 +8116,28 @@ class Checker:
 
         The name an entry's origin binds is the value's: the entry's own name,
         or -- for a rule's entry (`<env line start>`) -- the name the line
-        prints, which the pin's assignment names.
+        prints, which the pin's assignment names. Where that binding stands is
+        read once per entry and name, not per print (#574).
         """
+        if (entry, name) not in self._assigned_at:
+            self._assigned_at[entry, name] = self.assigned_at(entry, name)
+        at = self._assigned_at[entry, name]
+        return at is not None and at < k
+
+    def assigned_at(self, entry: Allowed, name: str) -> int | None:
+        """The unit of entry's `assigned`, where it is the body's one binding of the value's name; else None."""
         target = ASSIGNMENT.match(entry.assigned.strip())
         bound = target.group(1) if target is not None else name
         if bound in self.body.env:
-            return False
+            return None
         if self._bindings is None:
             self._bindings = (bindings(self.units).unknown,
                               [bindings([u]).assigned.keys() if u.lang == "sh" else set() for u in self.units])
         unknown, per_unit = self._bindings
         lines = [j for j, names in enumerate(per_unit) if bound in names]
-        if unknown or len(lines) != 1 or lines[0] >= k \
+        if unknown or len(lines) != 1 \
                 or as_written(self.units[lines[0]].text).strip() != entry.assigned.strip():
-            return False
+            return None
         # The names the pinned assignment reads (#520): each bound only by
         # one of the entry's `reads` lines, or not at all, and not by `env:`.
         rhs = entry.assigned.strip()[target.end(1):] if target is not None else entry.assigned
@@ -8029,8 +8145,8 @@ class Checker:
         for read in set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", rhs)) - {bound}:
             if read in self.body.env or any(read in names and as_written(self.units[j].text).strip() not in allowed
                                             for j, names in enumerate(per_unit)):
-                return False
-        return True
+                return None
+        return lines[0]
 
     def refused_before(self, name: str, k: int) -> bool:
         """A refusal of `name` ends above unit k, with no assignment to the name after it.
@@ -8703,18 +8819,31 @@ class Checker:
             # reading before #515 finds no print counts whole, as it did
             # then, whatever print the later reading finds on it.
             return text
-        segment = []
+        # Where each part to read starts and ends. What follows a tee is the
+        # same for every print before it, so it is cut once (#574).
+        spans: dict[tuple[int, int], None] = {}
         # A `tee` inside a backtick substitution is not the print's (#515):
         # cut by both readings, so either one's text is charged.
         for bare in (unquoted(text), unquoted(text, backticks=True)):
+            tees = [m.start() for m in TEE_SEGMENT.finditer(bare)]
+            cut: set[tuple[int, int]] = set()
             for m, stop in prints:
                 at = m.start(1)
-                for tee in TEE_SEGMENT.finditer(bare, at, stop):
-                    segment.append(text[at:tee.start()])
-                    sub = PROCESS_SUBSTITUTION.search(text, tee.start(), tee.end())
-                    at = sub.start() if sub else tee.end()
-                segment.append(text[at:stop])
-        return " ; ".join(dict.fromkeys(segment))
+                for i in range(bisect_left(tees, at), bisect_left(tees, stop)):
+                    tee = tees[i]
+                    if (tee, stop) in cut:
+                        spans[at, tee] = None
+                        break
+                    found = TEE_SEGMENT.match(bare, tee, stop)
+                    if found is None:
+                        continue  # its `tee` stands past the statement's end
+                    cut.add((tee, stop))
+                    spans[at, tee] = None
+                    sub = PROCESS_SUBSTITUTION.search(text, tee, found.end())
+                    at = sub.start() if sub else found.end()
+                else:
+                    spans[at, stop] = None
+        return " ; ".join(dict.fromkeys(text[a:b] for a, b in without_repeated_ends(text, [*spans])))
 
     def sunk_whole(self, k: int) -> bool:
         """A shell line `sink_units` makes a sink by more than its prints, so it counts whole where none is read (#566).
@@ -8740,10 +8869,14 @@ class Checker:
                 # A line a print's open quote goes on over (#520): read whole,
                 # in the quote it starts in.
                 texts.append((printed, False))
+            clean: dict[str, bool] = {}  # asked once per name of the line, not per expansion (#574)
             for text, heredoc in texts:
                 for name, masked, numeric in shell_refs(text, heredoc=heredoc):
-                    if not ((masked and self.shell_shown) or numeric
-                            or self.answered("log", name, k, self.clean_shell(name, k))):
+                    if (masked and self.shell_shown) or numeric:
+                        continue
+                    if name not in clean:
+                        clean[name] = self.answered("log", name, k, self.clean_shell(name, k))
+                    if not clean[name]:
                         names.append(name)
             return names
         if self.helper_line(k):
@@ -8764,13 +8897,18 @@ class Checker:
                    for call in print_calls(self.joined(k), unit.lang))
 
 
-def _literal_head(quoted: str) -> str | None:
-    """Text before the first expansion of a shell word, or None if it isn't quoted."""
-    if quoted.startswith("'"):
-        return quoted[1:quoted.find("'", 1)] if "'" in quoted[1:] else quoted[1:]
-    if quoted.startswith('"'):
-        head = re.split(r'(?<!\\)[$"]', quoted[1:], maxsplit=1)[0]
-        return head
+# Where the text before the first expansion of a double-quoted word ends.
+LITERAL_HEAD_END = re.compile(r'(?<!\\)[$"]')
+
+
+def _literal_head(text: str, at: int) -> str | None:
+    """Text before the first expansion of the shell word at `at`, or None if it isn't quoted."""
+    if text.startswith("'", at):
+        end = text.find("'", at + 1)
+        return text[at + 1:end if end >= 0 else len(text)]
+    if text.startswith('"', at):
+        end = LITERAL_HEAD_END.search(text, at + 1)
+        return text[at + 1:end.start() if end else len(text)]
     return None
 
 
@@ -8818,28 +8956,39 @@ def leading_value(unit: Logical) -> bool:
     return any(_leads(text, m) or _shell_leads(text, m) for m in prints)
 
 
+ECHO_OPTION = re.compile(r"-[neE]+\s+")
+BLANKS = re.compile(r"\s*")
+
+
 def _leads(text: str, m: re.Match | PrintWord) -> bool:
-    """The print SHELL_PRINT matched as `m` begins its printed text with a value."""
-    rest = text[m.end():].lstrip()
+    """The print SHELL_PRINT matched as `m` begins its printed text with a value.
+
+    Read in place: a copy of the line from each print on made a line of many
+    prints quadratic (#574).
+    """
+    at = BLANKS.match(text, m.end()).end()
     if m.group(1) == "echo":
-        while re.match(r"-[neE]+\s", rest):
-            rest = rest.split(None, 1)[1] if " " in rest else ""
-        if not rest or rest[0] in ";&|>":
+        args = print_args(text)
+        while option := ECHO_OPTION.match(text, at):
+            if args.last_blank < at:
+                return False  # only other whitespace than a space from here on
+            at = option.end()
+        if at == len(text) or text[at] in ";&|>":
             return False
-        head = _literal_head(rest)
-        return rest.startswith("$") or (head is not None and not head.strip() and "$" in rest.split(";")[0])
+        head = _literal_head(text, at)
+        return text[at] == "$" or (head is not None and not head.strip() and args.expands(at))
     # printf FORMAT ARGS: the format is quoted text; a value leads when
     # the format starts with a conversion.
-    head = _literal_head(rest)
+    head = _literal_head(text, at)
     if head is None:
-        return rest.startswith("$")
+        return text.startswith("$", at)
     lead = head.split("%", 1)[0]
     return "%" in head and not lead.strip()
 
 
 # --- what a shell print prints (#515) ---------------------------------------------
 #
-# `_leads` reads the first quoted word of a print; `printed_text` reads every
+# `_leads` reads the first quoted word of a print; `PrintArgs` reads every
 # word of it as bash passes it -- quotes removed, an expansion as VALUE --
 # and then as `echo` or `printf` prints it, so the line-start rule holds after
 # every line end the print writes (`printf 'x\n%s'`), whatever the format's
@@ -8938,39 +9087,26 @@ def _double_quoted(text: str, j: int, word: list[str]) -> int:
     return j + 1
 
 
-def shell_print_words(text: str, i: int, raw: list[str] | None = None) -> list[str]:
-    """The argument words of a shell command from `i`, as bash passes them (#515).
+def _print_word(text: str, i: int) -> tuple[str | None, int, int] | None:
+    """(word, start, end) of the first argument word of a shell command from `i` on, as bash passes it (#515).
 
     Quotes and backslashes are removed, every expansion -- `$name`, `${...}`,
     `$(...)`, `$((...))`, a backtick -- is VALUE, a `$'...'` string is
-    expanded, and a redirect is dropped with its target wherever it stands
-    (`echo >&2 "$V"`, `echo >> "$GITHUB_ENV" "$V"`), as bash does. Read up to
-    the end of the statement -- an unquoted `;`, `&`, `|`, `(` or `)` -- or a
-    comment, or the end of the text. `raw` gets each word's text as it
-    stands on the line.
+    expanded. The word is None for a redirect and its target, which bash
+    drops wherever they stand (`echo >&2 "$V"`, `echo >> "$GITHUB_ENV"
+    "$V"`). None at the end of the statement -- an unquoted `;`, `&`, `|`,
+    `(` or `)` -- or a comment, or the end of the text.
     """
-    words: list[str] = []
     word: list[str] | None = None
     target = False  # the next word is a redirect's target
     begin = i  # where the word being read starts
-
-    def finish() -> None:
-        nonlocal word, target
-        if word is not None:
-            if target:
-                target = False
-            else:
-                words.append("".join(word))
-                if raw is not None:
-                    raw.append(text[begin:i])
-        word = None
-
     n = len(text)
     while i < n:
         c = text[i]
         redirect = c in "<>" or text.startswith("&>", i)
         if c in " \t\n":
-            finish()
+            if word is not None:
+                break
             i += 1
         elif c in ";&|()" and not redirect:
             break
@@ -8985,7 +9121,8 @@ def shell_print_words(text: str, i: int, raw: list[str] | None = None) -> list[s
             # A file-descriptor number right before it is no word (`2>&1`).
             if word is not None and "".join(word).isdigit():
                 word = None
-            finish()
+            if word is not None:
+                break
             i = REDIRECT_OPERATOR.match(text, i).end()
             if text[i - 1] == "&" and DUPLICATED_FD.match(text, i):
                 i = DUPLICATED_FD.match(text, i).end()
@@ -9021,8 +9158,15 @@ def shell_print_words(text: str, i: int, raw: list[str] | None = None) -> list[s
             else:
                 word.append(c)
                 i += 1
-    finish()
-    return words
+    if word is None:
+        return None
+    return None if target else "".join(word), begin, i
+
+
+def shell_print_words(text: str, i: int) -> list[str]:
+    """The argument words of a shell command from `i` to the end of its statement, as bash passes them (`_print_word`)."""
+    args = print_args(text)
+    return [args.words[k] for k in args.all_from(args.at(i))]
 
 
 def print_escapes(text: str) -> str:
@@ -9063,103 +9207,273 @@ def print_escapes(text: str) -> str:
     return "".join(out)
 
 
-def _printf_output(fmt: str, args: list[str]) -> tuple[str, bool]:
-    """What `printf FMT ARGS` prints, as a skeleton, and whether a `%b` reads escapes in a value.
+def _printf_parts(fmt: str) -> tuple[list[tuple[str, int, str]], int]:
+    """(Kind, stars, text) of each part of a printf format, and how many arguments one reading of it takes.
 
-    The format is read again while arguments are left, as printf does; a
-    conversion takes the next argument (a `*` width or precision one more),
-    `%b` reads its argument's escapes, a numeric conversion prints digits
-    (a value there is read by the log rule's reading before #515 as before).
+    Kind `text` is what the format prints itself, its escapes read; `stop` a
+    `\\c`, after which nothing is read; the others are conversions, each with
+    its `*` width and precision counted: `b`, `c`, `number`, `value` (`%s`,
+    `%q`) and `unknown`, one the guard can't read.
+    """
+    parts: list[tuple[str, int, str]] = []
+    literal: list[str] = []
+    takes = 0
+
+    def flush() -> None:
+        if literal:
+            parts.append(("text", 0, "".join(literal)))
+            literal.clear()
+
+    i = 0
+    while i < len(fmt):
+        c = fmt[i]
+        if c == "\\":
+            numeric = NUMERIC_ESCAPE.match(fmt, i)
+            stop = numeric.end() if numeric else i + 2
+            piece = print_escapes(fmt[i:stop])
+            if piece == PRINT_STOP:
+                flush()
+                return [*parts, ("stop", 0, "")], takes
+            literal.append(piece)
+            i = stop
+        elif c != "%":
+            literal.append(c)
+            i += 1
+        elif fmt.startswith("%%", i):
+            literal.append("%")
+            i += 2
+        else:
+            flush()
+            m = PRINTF_CONVERSION.match(fmt, i)
+            stars, conv = m.groups()[:2].count("*"), m.group(3)
+            if conv and conv in "diouxXeEfFgGaA":
+                kind = "number"
+            else:
+                kind = {"b": "b", "c": "c", "s": "value", "q": "value"}.get(conv, "unknown")
+            parts.append((kind, stars, ""))
+            takes += stars + 1
+            i = max(m.end(), i + 1)
+    flush()
+    return parts, takes
+
+
+def _printf_pass(parts: list[tuple[str, int, str]], args: list[str]) -> tuple[str, bool, bool]:
+    """What printf prints in one reading of its format, as a skeleton, whether a `%b` reads escapes in a value, and whether a `\\c` ends it all.
+
+    A conversion takes the next argument (a `*` width or precision one
+    more), `%b` reads its argument's escapes, a numeric conversion prints
+    digits (a value there is read by the log rule's reading before #515 as
+    before).
     """
     escaped = False
     out: list[str] = []
-    rest = list(args)
-    for _ in range(len(args) + 1):
-        consumed = False
-        i = 0
-        while i < len(fmt):
-            c = fmt[i]
-            if c == "\\":
-                numeric = NUMERIC_ESCAPE.match(fmt, i)
-                stop = numeric.end() if numeric else i + 2
-                piece = print_escapes(fmt[i:stop])
-                out.append(piece)
-                if piece == PRINT_STOP:
-                    return "".join(out), escaped
-                i = stop
-            elif c != "%":
-                out.append(c)
-                i += 1
-            elif fmt.startswith("%%", i):
-                out.append("%")
-                i += 2
-            else:
-                m = PRINTF_CONVERSION.match(fmt, i)
-                for star in m.groups()[:2]:
-                    if star == "*":
-                        rest = rest[1:]
-                arg = rest[0] if rest else ""
-                rest = rest[1:]
-                consumed = True
-                conv = m.group(3)
-                if conv == "b":
-                    escaped = escaped or VALUE in arg
-                    piece = print_escapes(arg)
-                    out.append(piece)
-                    if PRINT_STOP in piece:
-                        return "".join(out), escaped
-                elif conv and conv in "diouxXeEfFgGaA":
-                    out.append("0")  # digits, whatever the argument: no `::`, no name
-                elif conv == "c":
-                    out.append(arg[:1])
-                else:
-                    # `%s`, `%q` -- and a conversion the guard can't read,
-                    # as a value, failing closed.
-                    out.append(arg if conv in ("s", "q") else VALUE)
-                i = max(m.end(), i + 1)
-        if not rest or not consumed:
-            break
-    return "".join(out), escaped
+    at = 0
+    for kind, stars, text in parts:
+        if kind == "text":
+            out.append(text)
+            continue
+        if kind == "stop":
+            out.append(PRINT_STOP)
+            return "".join(out), escaped, True
+        at += stars
+        arg = args[at] if at < len(args) else ""
+        at += 1
+        if kind == "b":
+            escaped = escaped or VALUE in arg
+            piece = print_escapes(arg)
+            out.append(piece)
+            if PRINT_STOP in piece:
+                return "".join(out), escaped, True
+        elif kind == "number":
+            out.append("0")  # digits, whatever the argument: no `::`, no name
+        elif kind == "c":
+            out.append(arg[:1])
+        else:
+            # `%s`, `%q` -- and a conversion the guard can't read, as a
+            # value, failing closed.
+            out.append(arg if kind == "value" else VALUE)
+    return "".join(out), escaped, False
 
 
-def printed_text(text: str, m: re.Match | PrintWord) -> tuple[str, bool] | None:
-    """(What the print at `m` prints, as a skeleton with VALUE, whether it reads backslash escapes in a value).
+def _printf_output(fmt: str, args: list[str]) -> tuple[str, bool]:
+    """What `printf FMT ARGS` prints, as a skeleton, and whether a `%b` reads escapes in a value.
 
-    `echo` joins its arguments by a space, after its `-n`/`-e`/`-E` options,
-    and with `-e` reads backslash escapes in them; a `cat <<<` here-string
-    prints its one word; `printf` prints its format -- after `--` -- with
-    the arguments formatted in. A value in printf's format, in a `%b`
-    argument or in an `echo -e` argument has its backslash escapes read
-    after the mask: `\\n` in it becomes a line end. None for `printf -v`.
+    The format is read again while arguments are left, as printf does.
+    `PrintArgs` reads the same passes for the prints of a line.
     """
-    words = shell_print_words(text, m.end())
-    if text[max(m.end() - 3, 0):m.end()] == "<<<":
-        return (words[0] if words else ""), False
-    if m.group(1) == "echo":
-        escapes = False
-        while words and re.fullmatch(r"-[neE]+", words[0]):
-            for flag in words[0][1:]:
-                if flag in "eE":
-                    escapes = flag == "e"
-            words = words[1:]
-        printed = " ".join(words)
-        if escapes:
-            return print_escapes(printed), VALUE in printed
-        return printed, False
-    if words and words[0] == "-v":
-        return None
-    if words and words[0] == "--":
-        words = words[1:]
-    if not words:
-        return "", False
-    output, escaped = _printf_output(words[0], words[1:])
-    return output, escaped or VALUE in words[0]
+    parts, takes = _printf_parts(fmt)
+    out, escaped, at = [], False, 0
+    while True:
+        piece, value, stopped = _printf_pass(parts, args[at:at + takes])
+        out.append(piece)
+        escaped = escaped or value
+        at += takes
+        if stopped or not takes or at >= len(args):
+            return "".join(out), escaped
 
 
-def starts_line_with_value(printed: str) -> bool:
-    """A printed skeleton begins a line with a value: at its start or after any line end in it."""
-    printed = printed.split(PRINT_STOP, 1)[0]
-    return any(line.lstrip(LINE_SPACE).startswith(VALUE) for line in printed.split("\n"))
+def value_starts_line(printed: str, after: tuple[bool, bool] = (False, False)) -> tuple[bool, bool]:
+    """A printed skeleton begins a line with a value: where it is printed at a line's start, and where within a line.
+
+    At its start or after any line end in it. `after` is the same answer
+    for what is printed right after it.
+    """
+    printed, stop, _ = printed.partition(PRINT_STOP)
+    first, *more = printed.split("\n")
+    if any(line.lstrip(LINE_SPACE).startswith(VALUE) for line in more):
+        return True, True
+    if stop:
+        after = False, False
+    blank = not (more[-1] if more else first).strip(LINE_SPACE)
+    return (first.lstrip(LINE_SPACE).startswith(VALUE) or after[0 if blank else 1],
+            after[0 if blank and more else 1])
+
+
+class PrintArgs:
+    """The argument words of the prints of one text, and what each print makes of them, each read once (#574).
+
+    Words are taken up to the end of the statement, so every print of `echo
+    "a" echo "a" ...` has all the words after it: read per print, a line of
+    N prints took time quadratic in N. A word starts the same way whichever
+    print reads it, so it is read once, with the word that follows it, and
+    what is printed from a word on is told from the answer for the words
+    after it.
+    """
+
+    def __init__(self, text: str):
+        self.text = text
+        self.last_blank = text.rfind(" ")
+        # Word k: as bash passes it, where it stands, the word after it, and
+        # whether it or one after it holds a value. Word 0 stands for the end.
+        self.words = [""]
+        self.spans = [(0, 0)]
+        self.following = [0]
+        self.valued = [False]
+        self._first: dict[int, int] = {}  # the first word from an index on
+        self._echoed: dict[tuple[bool, int], tuple[bool, bool]] = {}
+        self._formatted: dict[tuple[tuple, int], tuple[bool, bool, bool]] = {}
+        self._marks: list[int] | None = None
+
+    def at(self, i: int) -> int:
+        """The first argument word from index `i` on; 0 where the statement ends before one."""
+        read = []
+        while i not in self._first:
+            found = _print_word(self.text, i)
+            if found is None:
+                self._first[i] = 0
+                break
+            read.append((i, found))
+            i = found[2]
+        k = self._first[i]
+        for i, (word, start, end) in reversed(read):
+            if word is not None:
+                self.words.append(word)
+                self.spans.append((start, end))
+                self.following.append(k)
+                self.valued.append(VALUE in word or self.valued[k])
+                k = len(self.words) - 1
+            self._first[i] = k
+        return k
+
+    def all_from(self, k: int) -> list[int]:
+        """Word `k` and every one after it."""
+        out = []
+        while k:
+            out.append(k)
+            k = self.following[k]
+        return out
+
+    def expands(self, at: int) -> bool:
+        """A `$` stands in the text from `at` on, before the next `;`."""
+        if self._marks is None:
+            self._marks = [m.start() for m in re.finditer(r"[$;]", self.text)]
+        i = bisect_left(self._marks, at)
+        return i < len(self._marks) and self.text[self._marks[i]] == "$"
+
+    def printed(self, m: re.Match | PrintWord) -> tuple[bool, bool]:
+        """(The print at `m` begins a line of its output with a value, it reads backslash escapes in a value).
+
+        `echo` joins its arguments by a space, after its `-n`/`-e`/`-E`
+        options, and with `-e` reads backslash escapes in them; a `cat <<<`
+        here-string prints its one word; `printf` prints its format -- after
+        `--` -- with the arguments formatted in. A value in printf's format,
+        in a `%b` argument or in an `echo -e` argument has its backslash
+        escapes read after the mask: `\\n` in it becomes a line end. A
+        `printf -v` prints nothing.
+        """
+        k = self.at(m.end())
+        if self.text[max(m.end() - 3, 0):m.end()] == "<<<":
+            return value_starts_line(self.words[k])[0], False
+        if m.group(1) == "echo":
+            escapes = False
+            while re.fullmatch(r"-[neE]+", self.words[k]):
+                for flag in self.words[k][1:]:
+                    if flag in "eE":
+                        escapes = flag == "e"
+                k = self.following[k]
+            return self.echoed(k, escapes)[0], escapes and self.valued[k]
+        if self.words[k] == "-v":
+            return False, False
+        if self.words[k] == "--":
+            k = self.following[k]
+        leads, _, escaped = self.formatted(self.words[k], self.following[k])
+        return leads, escaped or VALUE in self.words[k]
+
+    def echoed(self, k: int, escapes: bool) -> tuple[bool, bool]:
+        """`value_starts_line` of word `k` and every one after it, joined by spaces, their escapes read where `escapes`.
+
+        Read word by word: the space after a word ends no escape of it, and
+        begins none.
+        """
+        words = []
+        while k and (escapes, k) not in self._echoed:
+            words.append(k)
+            k = self.following[k]
+        after = self._echoed[escapes, k] if k else (False, False)
+        for k in reversed(words):
+            word = print_escapes(self.words[k]) if escapes else self.words[k]
+            after = self._echoed[escapes, k] = value_starts_line(word, after)
+        return after
+
+    def formatted(self, fmt: str, k: int) -> tuple[bool, bool, bool]:
+        """`value_starts_line` of what printf prints by `fmt` with word `k` and every one after it, and whether a `%b` reads escapes in a value.
+
+        The format is read again while arguments are left, as printf does.
+        Told from the answer for the arguments the next reading starts at,
+        by what the format is to it: two texts alike to `value_starts_line`
+        (`printf "a1 %s"`, `printf "a2 %s"`) are one format.
+        """
+        parts, takes = _printf_parts(fmt)
+        form = tuple((kind, stars, value_starts_line(text, (True, False)), value_starts_line(text, (False, True)))
+                     for kind, stars, text in parts)
+        passes = []
+        after = False, False, False
+        while True:
+            if (form, k) in self._formatted:
+                after = self._formatted[form, k]
+                break
+            at, args = k, []
+            while k and len(args) < takes:
+                args.append(self.words[k])
+                k = self.following[k]
+            piece, escaped, stopped = _printf_pass(parts, args)
+            passes.append((at, piece, escaped))
+            if stopped or not takes or not k:
+                break
+        for at, piece, escaped in reversed(passes):
+            after = self._formatted[form, at] = (*value_starts_line(piece, after[:2]), escaped or after[2])
+        return after
+
+
+def print_args(text: str) -> PrintArgs:
+    """The `PrintArgs` of a text, one for every print of it and every rule that asks."""
+    return _print_args(text, ANSI_MARKS.get())
+
+
+@lru_cache(maxsize=256)
+def _print_args(text: str, marked: bool) -> PrintArgs:
+    """`print_args`; `marked`: ANSI_MARKS, which `_ansi_c` reads the text under."""
+    return PrintArgs(text)
 
 
 def shell_prints(text: str) -> list[re.Match | PrintWord]:
@@ -9172,9 +9486,8 @@ def shell_prints(text: str) -> list[re.Match | PrintWord]:
 
 
 def _shell_leads(text: str, m: re.Match | PrintWord) -> bool:
-    """The print at `m` begins a line of its output with a value (`printed_text`, #515)."""
-    read = printed_text(text, m)
-    return read is not None and starts_line_with_value(read[0])
+    """The print at `m` begins a line of its output with a value (`PrintArgs.printed`, #515)."""
+    return print_args(text).printed(m)[0]
 
 
 def escape_expansion(unit: Logical) -> bool:
@@ -9195,46 +9508,39 @@ def escape_expansion(unit: Logical) -> bool:
     # A print inside a substitution too (#515): what printf makes of a `\n`
     # there is captured into the line's text, or printed where its own
     # redirect sends it (`echo "x $(printf "$(shown "$V")")"`).
-    return any((read := printed_text(piece, m)) is not None and read[1]
-               for piece in pieces for m in shell_prints(piece))
+    return any(print_args(piece).printed(m)[1] for piece in pieces for m in shell_prints(piece))
 
 
 NUMERIC_NAME = "numeric printf"  # in the finding's text, not a name
 
 
-def numeric_positions(fmt: str, count: int) -> list[int]:
-    """The indexes of printf's `count` arguments that a numeric conversion of `fmt` reads (#515).
+def numeric_reads(fmt: str) -> tuple[bool, ...]:
+    """For each argument one reading of printf's format takes, whether a numeric conversion of `fmt` reads it (#515).
 
-    The format is read again while arguments are left, as printf does. A
-    `*` width or precision reads a number, and so does every conversion but
-    `%s`, `%q` and `%b` -- `%d`, `%x`, `%f`, `%c`, `%(...)T` and one the
+    A `*` width or precision reads a number, and so does every conversion
+    but `%s`, `%q` and `%b` -- `%d`, `%x`, `%f`, `%c`, `%(...)T` and one the
     guard can't read, failing closed.
     """
-    out: list[int] = []
-    at = 0
-    for _ in range(count + 1):
-        consumed = False
-        i = 0
-        while i < len(fmt):
-            if fmt.startswith("\\\\", i) or fmt.startswith("%%", i):
-                i += 2
-                continue
-            if fmt[i] != "%":
-                i += 1
-                continue
-            m = PRINTF_CONVERSION.match(fmt, i)
-            for star in m.groups()[:2]:
-                if star == "*":
-                    out.append(at)
-                    at += 1
-            if m.group(3) not in ("s", "q", "b"):
-                out.append(at)
-            at += 1
-            consumed = True
-            i = max(m.end(), i + 1)
-        if at >= count or not consumed:
-            break
-    return [n for n in out if n < count]
+    out: list[bool] = []
+    i = 0
+    while i < len(fmt):
+        if fmt.startswith("\\\\", i) or fmt.startswith("%%", i):
+            i += 2
+            continue
+        if fmt[i] != "%":
+            i += 1
+            continue
+        m = PRINTF_CONVERSION.match(fmt, i)
+        out += [True] * m.groups()[:2].count("*")
+        out.append(m.group(3) not in ("s", "q", "b"))
+        i = max(m.end(), i + 1)
+    return tuple(out)
+
+
+def numeric_positions(fmt: str, count: int) -> list[int]:
+    """The indexes of printf's `count` arguments that a numeric conversion of `fmt` reads: the format is read again while arguments are left (#515)."""
+    reads = numeric_reads(fmt)
+    return [n for n in range(count) if reads and reads[n % len(reads)]]
 
 
 def numeric_printf_args(unit: Logical) -> list[str]:
@@ -9246,7 +9552,9 @@ def numeric_printf_args(unit: Logical) -> list[str]:
     Every printf word of a shell line is read (`printf -v` too), and of every
     substitution on it or on a line of an unquoted shell heredoc, which the
     shell runs; where the format holds a value, every argument is read,
-    failing closed.
+    failing closed. A word several printfs of a text read is named once, and
+    arguments read before from the same word on by the same conversions
+    aren't walked again (#574).
     """
     if unit.lang == "sh":
         pieces = [unit.text, *substitution_bodies(unit.text)]
@@ -9256,22 +9564,27 @@ def numeric_printf_args(unit: Logical) -> list[str]:
         return []
     out: list[str] = []
     for piece in pieces:
+        args = print_args(piece)
+        named: set[int] = set()
+        walked: set[tuple[tuple[bool, ...], int]] = set()
         for m in print_words(piece, assigning=True):
             if m.group(1) != "printf":
                 continue
-            raw: list[str] = []
-            words = shell_print_words(piece, m.end(), raw)
-            if words[:1] == ["-v"]:
-                words, raw = words[2:], raw[2:]
-            if words[:1] == ["--"]:
-                words, raw = words[1:], raw[1:]
-            if not words:
-                continue
-            args = raw[1:len(words)]
-            if VALUE in words[0]:
-                out += args
-            else:
-                out += [args[n] for n in numeric_positions(words[0], len(args))]
+            k = args.at(m.end())
+            if args.words[k] == "-v":
+                k = args.following[args.following[k]]
+            if args.words[k] == "--":
+                k = args.following[k]
+            reads = (True,) if VALUE in args.words[k] else numeric_reads(args.words[k])
+            k = args.following[k]
+            while k and reads and (reads, k) not in walked:
+                walked.add((reads, k))
+                for numeric in reads:
+                    if numeric and k and k not in named:
+                        named.add(k)
+                        start, end = args.spans[k]
+                        out.append(piece[start:end])
+                    k = args.following[k]
     return out
 
 
@@ -9447,10 +9760,16 @@ REDIRECT_WORD = re.compile(r"(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:<<<|<<-?|<>
 COMMAND_PREFIXES = frozenset({"!", "time", "command", "builtin", "exec", "{", "}"})
 
 
-def without_redirects(words: list[str]) -> list[str]:
-    """A statement's words without its redirects and their targets (`2> /dev/null`, `<"$f"`, `<<< "$v"`, `{fd}<f`)."""
+def without_redirects(words: list[str], start: int = 0, most: int | None = None) -> list[str]:
+    """A statement's words without its redirects and their targets (`2> /dev/null`, `<"$f"`, `<<< "$v"`, `{fd}<f`).
+
+    Read from word `start` on, no further than to the first `most` words.
+    """
     out, skip = [], False
-    for word in words:
+    for i in range(start, len(words)):
+        if len(out) == most:
+            break
+        word = words[i]
         if skip:
             skip = False
         elif (op := REDIRECT_WORD.match(word)) is not None:
@@ -9497,7 +9816,9 @@ class Bindings:
         for i, word in enumerate(words):
             if word not in READ_WORDS:
                 continue
-            args = without_redirects(words[i + 1:])
+            # A printf's first two tell whether it binds a name: read to the
+            # statement's end for each, many on one line took quadratic time (#574).
+            args = without_redirects(words, i + 1, 2 if word == "printf" else None)
             if word in BINDERS:
                 flags = [w for w in args if re.fullmatch(r"[-+][A-Za-z]+", w)]
                 nameref = any(w.startswith("-") and "n" in w for w in flags)
