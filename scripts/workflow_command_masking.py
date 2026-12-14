@@ -341,7 +341,8 @@ goes on over the heredoc's lines to its close, each of them read so
 a `\\$` is a `$`, as bash reads it there (`` x=`echo "\\$V" >&2` ``,
 #582). A `${...}`, a `$(...)` and a `<(...)` or `>(...)` end at the
 closer outside their quotes (`${x:-'}'}`, `<(echo "a ) $V")`, `$(:
-")")`, #582). A backslash at
+")")`, #582), a `$(...)` in their double quotes read to its own closer
+(`$(: "$(: ")")")`). A backslash at
 the end of a comment is the comment's (`echo a > f # b \\`): the next
 line is a statement of its own (#582). In a heredoc the shell expands,
 a line ending in a line continuation joins the next one, so that one is
@@ -1037,8 +1038,9 @@ Not covered (each would need a parser this script doesn't have):
     read as part of the string (`: "`: "`"; unset RUNNER_TEMP`, `: "`:
     "`"; echo "$V"`), so neither a binding nor a print there is read. A
     quoted `(` or `)` inside a `$(...)`, `<(...)` or `>(...)` (`: $(:
-    ")"); echo "$V"`) and a quoted `}` inside a `${...}` are read with
-    their quotes since #582;
+    ")"); echo "$V"`), also in a `$(...)` inside its double quotes (`: $(:
+    "$(: ")")"); echo "$V"`), and a quoted `}` inside a `${...}` are read
+    with their quotes since #582;
   * a backtick substitution inside another one (`` x=`y=\\`echo \\\\\\$V
     >&2\\`` ``, #582): bash unescapes its text once per level, so the inner
     one runs as a substitution of its own; the line readings take its
@@ -2474,10 +2476,12 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
     holds is still read where that refuses (a summary write there).
     """
     out = []
-    i, quote, depth, inner, commented = 0, None, 0, None, 0
+    # One entry per open substitution: the quote open in it, and the `(`
+    # opened in it and not yet closed.
+    i, quote, levels, commented = 0, None, [], 0
     while i < len(text):
         c = text[i]
-        if c == "\\" and quote != "'" and not (depth and inner == "'"):
+        if c == "\\" and quote != "'" and not (levels and levels[-1][0] == "'"):
             out.append(fill * len(text[i:i + 2]))
             i += 2
             continue
@@ -2489,25 +2493,42 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
         elif quote == "'":
             quote = None if c == "'" else quote
             out.append(fill)
-        elif depth:
+        elif levels:
             # Quotes inside the substitution are tracked: a `(` or `)` in one
             # is text, as bash reads it (`<(echo "a ) $V")`, `$(: ")")`,
-            # #582), and a `#` there starts no comment.
+            # #582), a `$(` in its double quotes opens one of its own
+            # (`$(: "$(: ")")")`), and a `#` there starts no comment.
+            top = levels[-1]
+            opens = False
             if commented:
                 pass
-            elif inner is not None:
-                inner = None if c == inner else inner
+            elif top[0] == "'":
+                top[0] = None if c == "'" else top[0]
+                c = ""
+            elif top[0] == '"':
+                top[0] = None if c == '"' else top[0]
+                opens = text.startswith("$(", i)
                 c = ""
             elif c in "'\"":
-                inner = c
+                top[0] = c
             elif c == "#" and text[i - 1] in " \t;&|()":
-                commented = depth
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth:
-                inner = None
+                commented = len(levels)
+            else:
+                opens = text.startswith(("$(", "<(", ">("), i)
+            if opens:
+                levels.append([None, 0])
+                out.append(fill * 2)
+                i += 2
+                continue
+            if c == "(":
+                top[1] += 1
+            elif c == ")" and top[1]:
+                top[1] -= 1
+            elif c == ")":
+                levels.pop()
             out.append(fill)
         elif text.startswith(("$(", "<(", ">("), i):
-            depth = 1
+            levels.append([None, 0])
             out.append(fill * 2)
             i += 2
             continue
@@ -2520,7 +2541,7 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
         else:
             out.append(c)
         i += 1
-    return "".join(out), commented or depth
+    return "".join(out), commented or len(levels)
 
 
 # A stdout redirect whose target is the log after all: a standard stream by
@@ -9125,23 +9146,35 @@ DUPLICATED_FD = re.compile(r"\s*(?:[0-9]+-?|-)")
 
 
 def _skip_balanced(text: str, i: int, opener: str, closer: str) -> int:
-    """Index just past the `closer` matching an `opener` before `i`, quotes inside skipped; the end if unclosed."""
-    depth, quote = 1, None
+    """Index just past the `closer` matching an `opener` before `i`, quotes inside skipped; the end if unclosed.
+
+    A `$(` inside double quotes there opens a substitution of its own, read
+    to its `)` with its own quotes (`$(: "$(: ")")")`, #582).
+    """
+    # One entry per open level: the quote open in it, and its openers open.
+    stack = [[None, 1]]
     while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
+        c, top = text[i], stack[-1]
+        if c == "\\" and top[0] != "'":
             i += 2
             continue
-        if quote:
-            quote = None if c == quote else quote
+        if top[0] == '"' and text.startswith("$(", i):
+            stack.append([None, 1])
+            i += 2
+            continue
+        start, end = (opener, closer) if len(stack) == 1 else ("(", ")")
+        if top[0]:
+            top[0] = None if c == top[0] else top[0]
         elif c in "'\"`":
-            quote = c
-        elif c == opener:
-            depth += 1
-        elif c == closer:
-            depth -= 1
-            if not depth:
-                return i + 1
+            top[0] = c
+        elif c == start:
+            top[1] += 1
+        elif c == end:
+            top[1] -= 1
+            if not top[1]:
+                stack.pop()
+                if not stack:
+                    return i + 1
         i += 1
     return len(text)
 
