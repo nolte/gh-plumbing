@@ -140,6 +140,41 @@ def test_a_message_that_names_a_value_is_a_gap_still_open(guard, comparison, tmp
     assert corpus.Comparison(guard, tmp_path, messages=others).run([case]).unexplained == [case]
 
 
+READ_BACK = next(gap for gap in corpus.GAPS if gap.name == "doc-file-read-back")
+
+
+@pytest.mark.parametrize("text", [
+    'true | { echo "$VALUE"; } > h; cat h',
+    'true | { echo "$VALUE"; } > h; tee < h',
+    'true | { echo "$VALUE"; } > h; head h',
+    'true | { echo "$VALUE"; } > h; cp h /dev/stderr',
+    'true | { echo "$VALUE"; } > h; cat h >&2',
+    'true | while true; do echo "$VALUE"; break; done > h; cat h',
+    'true | { echo "$VALUE"; } > h; cat g h 2>/dev/null || cat h',
+])
+def test_a_file_read_back_is_excused_in_each_form_the_guard_names(comparison, text):
+    # The guard's "Not covered": a file written and then printed (#517, #581).
+    assert comparison.findings(text) == []
+    assert comparison.excuse(corpus.Case(text)) == READ_BACK.name
+
+
+@pytest.mark.parametrize("text", [
+    'echo x > f; [ "$(head f)" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; read -r l < f; [ "$l" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; cat f | grep -q x && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; while read -r l; do echo "$VALUE" | dd status=none of=/dev/stderr > g; done <f',
+    'echo x > f; [ "$(<f)" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    # A read that fails fails after the rewrite too (tenth review of #581).
+    'cat f 2>/dev/null || echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; chmod 000 f; cat f 2>/dev/null || echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'mkdir f; head f 2>/dev/null || echo "$VALUE" | dd status=none of=/dev/stderr > g',
+])
+def test_a_file_read_back_doesnt_excuse_a_print_a_test_on_the_file_guards(comparison, text):
+    # The rewrite keeps the file's other content: a condition on it holds,
+    # and a print that never went through it stays (#581).
+    assert comparison.excuse(corpus.Case(text)) is None
+
+
 def test_the_gaps_are_told_by_their_names():
     names = [entry.name for entry in (*corpus.GAPS, *corpus.MESSAGES)]
     assert len(set(names)) == len(names)

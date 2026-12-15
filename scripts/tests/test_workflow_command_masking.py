@@ -9225,3 +9225,357 @@ def test_issue_582_a_value_in_a_substitution_over_heredoc_lines_the_guard_cannot
     # writes it into `f` (#582).
     lines = ["cat > f <<EOF", "$(", 'case a in a) echo "$VALUE";; esac', ")", "EOF"]
     assert value_lines(lines) == [3]
+
+
+# #581: a group's or a descriptor's redirect the guard read as taking a print
+# off the log that bash still sends there. Each body prints the value under
+# `bash -eo pipefail`.
+ISSUE_581_REFUSED = [
+    # A redirect before the print word is the print's own.
+    ['{ >&2 echo "$VALUE"; } > f'],
+    ['( >&2 echo "$VALUE" ) > f'],
+    ['if true; then >&2 echo "$VALUE"; fi > f'],
+    ['{ > /dev/stderr echo "$VALUE"; } > f'],
+    ['{ > >(cat >&2) echo "v=$VALUE"; } > f'],
+    ['>&2 echo "$VALUE" | grep -v q > f'],
+    # An inner group, compound or subshell whose closer sends it to stderr.
+    ['{ { echo "$VALUE"; } >&2; } > f'],
+    ['{ { echo "$VALUE"; } | cat >&2; } > f'],
+    ['{ { echo "$VALUE"; } | tee /dev/stderr; } > f'],
+    ['{ while true; do echo "v=$VALUE"; break; done >&2; } > f'],
+    ['until while true; do echo "v=$VALUE"; break; done >&2; do :; done > f'],
+    ['if while true; do echo "v=$VALUE"; break; done >&2; then :; fi > f'],
+    ['(echo "v=$VALUE") >&2 | > f cat'],
+    ['(echo "v=$VALUE") >&2 | grep -v q > f'],
+    ['{ echo "$VALUE"; } >&2 | grep -v q > f'],
+    ['{ { echo "$VALUE"; } >&2 | grep -v q > f; } > g'],
+    ["{", "  {", '    echo "$VALUE"', "  } >&2", "} > f"],
+    ["{", "  {", '    echo "$VALUE"', "  } | cat >&2", "} > f"],
+    ["{", "  while true; do", '    echo "$VALUE"; break', "  done >&2", "} > f"],
+    ["{", "  (", '    echo "$VALUE"', "  ) >&2", "} > f"],
+    # A group opened after a pipe is closed by its own closer.
+    ['{ echo "$VALUE"; true | { cat; } > f; }'],
+    ['if true; then echo "$VALUE"; true | { cat; } > f; fi'],
+    ['for i in 1; do echo "$VALUE"; true | { cat; } > f; done'],
+    ['case a in a) echo "$VALUE"; true | { cat; } > f;; esac'],
+    ['{ echo "$VALUE"; true |& { cat; } > f; }'],
+    ["{", '  echo "$VALUE"', "  true | {", "    cat", "  } > f", "}"],
+    ["{", '  echo "$VALUE"', "  true | { cat", "  } > f", "}"],
+    # `{n}>` opens another descriptor: stdout stays on the log.
+    ['echo "$VALUE" {n}> f'],
+    ['echo "$VALUE" {fd}>> f'],
+    ['{ echo "$VALUE"; } {n}> f'],
+    # A redirect before the command a print pipes into.
+    ["cat >&2 <(printf '%s\\n' \"$VALUE\") | > f cat"],
+    ['echo "$VALUE" | > f tee /dev/stderr'],
+]
+
+
+@pytest.mark.parametrize("lines", ISSUE_581_REFUSED)
+def test_issue_581_a_print_a_redirect_sends_to_the_log_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+# `'v=%s'`: a `'%s'` first is a leading value of its own.
+@pytest.mark.parametrize("lines", [[line.replace("$VALUE", "a").replace("'%s", "'v=%s") for line in lines]
+                                   for lines in ISSUE_581_REFUSED])
+def test_issue_581_the_forms_without_a_value_pass(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    # A `{` after a pipe left open on its line is no alone `{`: its closer
+    # takes no line off the log, nor is an earlier group, closed already,
+    # read as its opener (review of #581: the value on line 4 was lost).
+    ["{", "echo a", "}", 'echo "$VALUE"', "true | {", "cat", "} > f"],
+    ["{", "echo a", "}", 'echo "$VALUE"', "true |& {", "cat", "} >> f"],
+    ["{", "echo a", "}", 'echo "$VALUE"', "true | { cat", "} > f; echo"],
+    ["{", ":", "}", 'echo "$VALUE"', "true | {", "cat; } > f2", "f() {", ":", "} > g"],
+    ["{", ":", "}", 'echo "$VALUE"', "case x in a|{) :;; esac", "f() {", ":", "} > g"],
+    ["x() {", ":", "}", "{", 'echo "$VALUE"', "true | {", "cat", "} > f", "}"],
+    # ... nor where its `}` stands inside a line, so a later closer pairs
+    # with the enclosing `{` (second review of #581).
+    ["{", "true | {", "cat; }", "}", 'echo "$VALUE"', "g() {", "true", "} > f"],
+    ["{", "true | {", "cat", "}; }", 'echo "$VALUE"', "g() {", "true", "} > f"],
+    ["{", "{", "true | {", "cat", "} }", "}", 'echo "$VALUE"', "g() {", "true", "} > f"],
+    ["{", "true | {", "cat; }", "}", 'echo "$VALUE"', "if true; then {", "true", "} > f", "fi"],
+])
+def test_issue_581_a_print_before_a_group_opened_after_a_pipe_over_lines_is_refused(lines):
+    assert value_lines(lines) == [lines.index('echo "$VALUE"') + 1]
+
+
+@pytest.mark.parametrize("line", [
+    # A print feeding a group opened after a pipe goes where that group's
+    # closer sends its output (third review of #581; refused before #581,
+    # its groups read in the wrong pairs).
+    '{ echo "$VALUE" | { cat; } >&2; } > f',
+    '{ echo "$VALUE" |& { cat; } > /dev/stderr; } > f',
+    '{ echo "$VALUE" | for i in 1; do cat; done >&2; } > f',
+    '{ echo "$VALUE" | case a in a) cat;; esac >&2; } > f',
+    '{ echo "$VALUE" | if true; then cat; fi >&2; } > f',
+    '{ echo "$VALUE" | { cat | { cat; }; } >&2; } > f',
+    '{ echo "$VALUE" | { cat; } | sed p >&2; } > f',
+    '{ echo "$VALUE" | { cat; } | tee /dev/stderr; } > f',
+    '{ echo "$VALUE" | { cat; } | { cat; } >&2; } > f',
+    '{ { echo "$VALUE"; } | { cat; } >&2; } > f',
+    '{ ( echo "$VALUE" ) | { cat; } >&2; } > f',
+    '{ cat <(echo "$VALUE") | { cat; } >&2; } > f',
+    '{ true | { echo "$VALUE"; } | { cat; } >&2; } > f',
+    '{ true | { echo "$VALUE" | { cat; } >&2; }; } > f',
+    'while true; do echo "$VALUE" | { cat; } >&2; break; done > f',
+    '{ echo "$VALUE" | ( cat ) >&2; } > f',
+])
+def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_to_stderr_is_refused(line):
+    assert "VALUE" in audit_lines([line])
+
+
+@pytest.mark.parametrize("line", [
+    # What the fed group does with its input isn't read (fourth review of
+    # #581): a print that feeds it stays on the log, failing closed.
+    '{ echo "$VALUE" | { true; cat >&2; }; } > f',
+    '{ echo "$VALUE" | { ( cat ) >&2; }; } > f',
+    '{ echo "$VALUE" | { true && cat >&2; }; } > f',
+    '{ echo "$VALUE" | if true; then true; cat >&2; fi; } > f',
+    '{ echo "$VALUE" | case a in a) true; cat >&2;; esac; } > f',
+    '{ { true; echo "$VALUE" | { true; cat >&2; }; }; } > f',
+    '{ true | { echo "$VALUE" | { true; cat >&2; }; }; } > f',
+])
+def test_issue_581_a_print_feeding_a_group_whose_statements_print_to_stderr_is_refused(line):
+    assert "VALUE" in audit_lines([line])
+
+
+@pytest.mark.parametrize("line", [
+    # Refused although harmless, as before #581: bash writes the value into
+    # `f` or `g`.
+    '{ echo "$VALUE" | { cat; } > g; } > f',
+    '{ echo "$VALUE" | { cat; }; } > f',
+])
+def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_is_refused_although_harmless(line):
+    assert "VALUE" in audit_lines([line])
+
+
+@pytest.mark.parametrize("lines", [
+    # The closer's statement ends at the compound's first `;` (fifth review
+    # of #581): `} | { : > h` read as a file write.
+    ['true | { echo "$VALUE"; } | { : > h; cat; }'],
+    ['true | for x in 1; do echo "$VALUE"; done | { : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | if : > h; then cat; fi'],
+    ['true | { echo "$VALUE"; } | { : > h && cat; }'],
+    ['true | { echo "$VALUE"; } | { : > h & cat; }'],
+    ['true | { echo "$VALUE"; } |& { : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | while : > h; do cat; break; done'],
+    ['true | { echo "$VALUE"; } | { { : > h; cat; }; }'],
+    ['true | { echo "$VALUE"; } | { : > h', 'cat; }'],
+    ['true | { echo "$VALUE"; } | { : > h', 'cat', '}'],
+    ['true | if true; then echo "$VALUE"; fi | { : > h; cat; }'],
+    ['true | while true; do echo "$VALUE"; break; done | { : > h; cat; }'],
+    ['{ echo "$VALUE"; } | { : > h; cat; }'],
+    ['( echo "$VALUE" ) | { : > h; cat; }'],
+    ['{ true | { echo "$VALUE"; } | { : > h; cat >&2; }; } > f'],
+    ['{ true | { echo "$VALUE"; } | { : > h; cat; } >&2; } > f'],
+    # Sixth review: the compound's first statement holds a pipe of its own.
+    ['true | { echo "$VALUE"; } | { true | : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | { true |& : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | while true | : > h; do cat; break; done'],
+    ['true | { echo "$VALUE"; } | if true | : > h; then cat; fi'],
+    ['true | { echo "$VALUE"; } | { true | : > h', 'cat; }'],
+    ['true | { echo "$VALUE"; } | { "true" | : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | { true | > h :; cat; }'],
+    ['true | { echo "$VALUE"; } | { true | : > h; cat; } | cat'],
+    ['true | { echo "$VALUE"; } | { true | : > h; cat >&2; }'],
+    ['true | ( echo "$VALUE" ) | { true | : > h; cat; }'],
+    # A `{`-alone group over lines whose closer pipes into a compound.
+    ['{', 'echo "$VALUE"', '} | { : > h; cat; }'],
+    ['{', 'echo "$VALUE"', '} | { true | : > h; cat; }'],
+])
+def test_issue_581_a_print_a_closer_pipes_into_a_compound_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_581_a_print_a_closer_pipes_into_a_compound_is_refused_although_harmless():
+    # bash writes the value into `h`; where the compound sends it isn't read.
+    assert "VALUE" in audit_lines(['{ echo "$VALUE"; } | { cat > h; }'])
+
+
+@pytest.mark.parametrize("closer, into", [
+    ("} | { : > h", True),
+    ("} |& if : > h", True),
+    ("} | ! { cat", True),
+    ("} | ", True),
+    ("} | cat > h", False),
+    ("} > h", False),
+    ('} | grep "{" > h', False),
+    ("} | { true | : > h", True),
+    ("} | cat; { x; }", False),
+])
+def test_issue_581_a_closer_piped_into_a_compound_is_told(closer, into):
+    assert guard.pipes_into_compound(closer) is into
+
+
+def test_issue_581_a_line_of_groups_opened_after_pipes_is_read_in_linear_time():
+    start = time.monotonic()
+    assert audit_lines(["true" + ' | { echo "$VALUE"' * 3000])
+    assert time.monotonic() - start < 20
+
+
+def test_issue_581_an_inner_group_after_a_pipe_that_sends_to_stderr_stays_refused():
+    # Refused before #581 too, as its `{` after the pipe went unread; read
+    # as a group now, its closer's `>&2` keeps it on the log (#581).
+    assert "VALUE" in audit_lines(["{", "  true | {", '    echo "$VALUE"', "  } >&2", "} > f"])
+
+
+@pytest.mark.parametrize("lines", [
+    # bash writes each into `f` and prints nothing (#581): a group opened
+    # after a pipe on one line holds its prints, as one opened first does.
+    ['true | { echo "$VALUE"; } > f'],
+    # A word joined to `{n}` is no descriptor's name: stdout's redirect.
+    ['echo "$VALUE" x{n}> f'],
+    ['echo "$VALUE" "x"{n}> f'],
+    ['echo "$VALUE" ${n}> f'],
+    ['echo "$VALUE" a\\ {n}> f'],
+])
+def test_issue_581_a_print_bash_sends_into_a_file_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    # Refused although harmless: bash writes the value into `f` (#581).
+    ['echo "$VALUE" | > f cat'],
+    ['echo "$VALUE" | > f tee g'],
+    ['{ 2>&1 >&2 echo "$VALUE"; } > f'],
+    ['{ { echo "$VALUE"; } > /dev/stdout; } > f'],
+    # A group over lines whose `{` alone and closer stand around a `{` left
+    # open after a pipe: the closer may be that `{`'s, failing closed.
+    ["{", "  true | {", '    echo "$VALUE"', "  }", "} > f"],
+    ["{", "  echo a", "  true | {", "    cat", "  }", '  echo "$VALUE"', "} > f"],
+])
+def test_issue_581_a_print_bash_sends_into_a_file_is_refused_although_harmless(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("text, dest", [
+    ('echo "$V" {n}> f', "log"),
+    ('echo "$V" {n}>> f > g', "file"),
+    ('echo "$V" x{n}> f', "file"),
+    ('echo "$V" "x"{n}> f', "file"),
+    ('echo "$V" ${n}> f', "file"),
+    ('echo "$V" a\\ {n}> f', "file"),
+])
+def test_issue_581_a_descriptor_a_variable_names_is_no_stdout_redirect(text, dest):
+    assert guard.destination(text) == dest
+
+
+@pytest.mark.parametrize("text, logs", [
+    ("echo a | > f cat", True),
+    ("echo a | 2>/dev/null >> f tee g", True),
+    ("echo a | > >(cat) tee g", True),
+    ("echo a | > f grep q", False),
+    ("echo a | grep q > f", False),
+])
+def test_issue_581_a_pipe_into_cat_or_tee_is_read_after_the_redirects_before_it(text, logs):
+    assert guard.pipes_to_log(text) is logs
+
+
+N2_PREFIXES = ['x=1 ', 'command ', 'env ', '\\', 'nohup ', 'exec ', 'env -i ', 'env x=1 ', 'command -p ',
+               'command -- ', 'x="a b" ', 'a[0]=1 ', 'x=$(true) ', 'exec -a n ', 'env -u x ', '> /dev/null x=1 ',
+               'x=1 > /dev/null ', 'x=1 command env ']
+
+
+@pytest.mark.parametrize("head", ['true | { echo "$VALUE"; } | ', 'echo "$VALUE" | ', '{ echo "$VALUE"; } | '])
+@pytest.mark.parametrize("prefix", N2_PREFIXES + ["'t'", '"t"'])
+def test_issue_581_a_pipe_into_tee_after_an_assignment_or_wrapper_is_refused(head, prefix):
+    # bash runs `tee` after what it skips before the command's word: the
+    # value reaches stderr (verification of #581, N2).
+    command = prefix + ("ee" if prefix in ("'t'", '"t"') else "tee")
+    assert "VALUE" in audit_lines([f"{head}{command} /dev/stderr > f"])
+
+
+@pytest.mark.parametrize("stage", [
+    # Eighth review of #581: a command that runs the `tee` it names.
+    "time tee", "time -p tee", "nice tee", "nice -n 1 tee", "stdbuf -o0 tee", "timeout 5 tee", "setsid tee",
+    'sh -c "tee /dev/stderr"', "busybox tee", "/usr/bin/env tee", "/bin/env -i tee", "env -- x=1 tee",
+])
+@pytest.mark.parametrize("head", ['true | { echo "$VALUE"; } | ', 'echo "$VALUE" | '])
+def test_issue_581_a_pipe_into_a_command_that_runs_tee_is_refused(head, stage):
+    assert "VALUE" in audit_lines([f"{head}{stage} /dev/stderr > f"])
+
+
+@pytest.mark.parametrize("line", [
+    'echo "$VALUE" | env -- -x > f', 'echo "$VALUE" | command -- -v tee > f', 'echo "$VALUE" | exec -- --x > f',
+])
+def test_issue_581_a_wrapper_option_after_its_double_dash_is_read_without_error(line):
+    # After `--` the next word is the command; it raised KeyError before.
+    audit_lines([line])
+
+
+@pytest.mark.parametrize("stage", [
+    # Ninth review of #581: a later stage after the closer of a group opened
+    # after a pipe isn't read for where it sends its input.
+    "nice $'tee' /dev/stderr", "nice /usr/bin/te[e] /dev/stderr", "nice ${x:-tee} /dev/stderr",
+    "nice {tee,} /dev/stderr", "nice tee$x /dev/stderr", "sh -c 'cat>&2'", "sh -c 'sed p >&2'",
+    "dd status=none of=/dev/stderr", "cp /dev/stdin /dev/stderr", "sed -n 'w /dev/stderr'",
+    "awk '{print > \"/dev/stderr\"}'", "perl -pe 'print STDERR'",
+])
+@pytest.mark.parametrize("group", ['{ echo "$VALUE"; }', 'while true; do echo "$VALUE"; break; done',
+                                   'if true; then echo "$VALUE"; fi'])
+def test_issue_581_a_group_opened_after_a_pipe_whose_closer_pipes_on_stays_on_the_log(group, stage):
+    assert "VALUE" in audit_lines([f"true | {group} | {stage} > f"])
+    assert "VALUE" in audit_lines([f"true | {group} |& {stage} > f"])
+
+
+@pytest.mark.parametrize("line", [
+    # Tenth review of #581: the prints keep the mark when they move into an
+    # enclosing group, a loop, an `if` or a subshell.
+    '{ true | { echo "$VALUE"; }; } | dd status=none of=/dev/stderr > f',
+    'for x in 1; do true | { echo "$VALUE"; }; done | dd status=none of=/dev/stderr > f',
+    'if true; then true | { echo "$VALUE"; }; fi | dd status=none of=/dev/stderr > f',
+    '{ true | for x in 1; do echo "$VALUE"; done; } | dd status=none of=/dev/stderr > f',
+    '{ { true | { echo "$VALUE"; }; }; } | dd status=none of=/dev/stderr > f',
+    '{ true | { echo "$VALUE"; }; echo a; } | dd status=none of=/dev/stderr > f',
+    '{ true | { echo "$VALUE"; }; } 2>&1 | dd status=none of=/dev/stderr > f',
+    '{ true | { echo "$VALUE"; } | cat; } | dd status=none of=/dev/stderr > f',
+    '( true | { echo "$VALUE"; } ) | dd status=none of=/dev/stderr > f',
+])
+def test_issue_581_a_print_of_a_group_opened_after_a_pipe_stays_marked_in_an_enclosing_group(line):
+    assert "VALUE" in audit_lines([line])
+
+
+def test_issue_581_a_print_of_a_group_opened_after_a_pipe_into_a_file_passes():
+    assert "VALUE" not in audit_lines(['{ true | { echo "$VALUE"; }; } > f'])
+    assert "VALUE" not in audit_lines(['{ true | { echo "$VALUE"; } > g; } | dd status=none of=/dev/stderr > f'])
+
+
+def test_issue_581_a_group_opened_after_a_pipe_whose_closer_pipes_on_is_refused_although_harmless():
+    assert "VALUE" in audit_lines(['true | { echo "$VALUE"; } | sed p > f'])
+    assert "VALUE" not in audit_lines(['true | { echo "$VALUE"; } > f'])
+
+
+def test_issue_581_a_pipe_into_a_command_naming_cat_is_refused_although_harmless():
+    assert "VALUE" in audit_lines(['echo "$VALUE" | grep -v cat > f'])
+
+
+def test_issue_581_a_pipe_into_builtin_tee_is_refused_although_harmless():
+    # `builtin tee` fails (no such builtin): read as `tee`, failing closed.
+    assert "VALUE" in audit_lines(['echo "$VALUE" | builtin tee /dev/stderr > f'])
+
+
+def test_issue_581_a_pipe_into_tee_after_an_assignment_and_a_redirect_is_refused():
+    assert "VALUE" in audit_lines(['echo "$VALUE" | > /dev/null x=1 tee /dev/stderr'])
+    assert "VALUE" in audit_lines(['t=tee; echo "$VALUE" | $t /dev/stderr > f'])
+
+
+@pytest.mark.parametrize("text, word", [
+    ("x=1 tee f", "tee"), ("command tee", "tee"), ("env -i a=1 tee", "tee"), ("\\tee", "tee"), ("'t'ee", "tee"),
+    ("nohup tee", "tee"), ("exec tee", "tee"), ("command -- tee", "tee"), ('x="a b" tee', "tee"),
+    ("a[0]=1 cat", "cat"), ("x=$y grep q", "grep"), ("> f x=1 cat", "cat"), ("grep -q x", "grep"),
+    ("x=$(a b) tee", None), ("$c x", None), ("exec -a n tee", None), ("env -u x tee", None), ("`c` x", None),
+    ("/usr/bin/env tee", "tee"), ("env -- x=1 tee", "tee"), ("env -- -x", "-x"), ("command -- -v", "-v"),
+])
+def test_issue_581_a_stage_command_word_is_read_after_what_bash_skips(text, word):
+    assert guard.command_word(text, guard.unquoted(text)) == word
+
+
+def test_issue_581_a_group_opened_after_a_pipe_is_read_at_its_stage():
+    bare = guard.unquoted("true | { cat | while read x")
+    assert guard.segment_role(bare) == (0, 0)
+    assert guard.piped_openers(bare, 0, len(bare)) == [(6, 1), (14, 1)]

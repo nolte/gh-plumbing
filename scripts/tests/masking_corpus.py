@@ -81,6 +81,10 @@ class Gap:
     neutral: str
     after: bool = False
     prints: bool = False
+    # A rewrite that still prints is kept and the body read again: where the
+    # guard then refuses it, the form hid that print. False for a rewrite
+    # that changes how the guard reads what is around it (`< <(...)`).
+    rereads: bool = True
 
     def rewritten(self, text: str) -> str:
         return re.sub(self.pattern, self.neutral, text, flags=re.MULTILINE | re.DOTALL)
@@ -134,15 +138,6 @@ STATEMENTS = {
     "program-message": 'cat "$VALUE" || true',
 }
 
-# One redirect before a command, its target a word or a process substitution.
-_REDIRECT = r"(?:\d|&|\{\w+\})?[<>][<>&|]*[ \t]*(?:[<>]?\([^()\n]*\)|(?:\\\n)?[^\s()<>;&|]+)(?:[ \t]|\\\n)+"
-_COMPOUND = (r"(?:\{\s(?:(?!\{\s).)*?\}|if\s(?:(?!\bif\s).)*?\bfi\b|case\s(?:(?!\bcase\s).)*?\besac\b"
-             r"|(?:for|while|until)\s(?:(?!\b(?:for|while|until)\s).)*?\bdone\b)")
-_CLOSER = r"(?:\}|\)|\b(?:fi|done|esac)\b)"
-# What follows a group's closer and sends the group's output to stderr.
-_TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
-              r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
-
 GAPS = (
     Gap("doc-quote-in-backtick", ': "`: "`"; echo "$VALUE"', r"`: \"`", "`:`"),
     Gap("doc-redirect-split", 'echo "$VALUE" > /dev/null >\\\n&2', r">\\\n&", ">&"),
@@ -152,7 +147,21 @@ GAPS = (
     statement("other-here-string"),
     statement("stream-by-command"),
     statement("command-in-variable"),
-    statement("file-read-back"),
+    # A file written and then printed, as the guard's "Not covered" names it
+    # (#517): a read of a file the body writes (`cat h`, `head h`, `tail h`,
+    # `cp h /dev/stderr`, `< h`, `$(<h)`, after a group or a pipe too, #581)
+    # reads the file without the value, taken out of it in place just
+    # before (on the same inode, through its links). Its other content, its
+    # existence and its mode stay, so a test,
+    # a loop or a failed read takes the branches it took (`[ "$(head h)" = x
+    # ]`, `done < h`, `cat h || ...`): only a print that went through the
+    # file goes away.
+    # Its writes (`> h`, `tee h`) stay.
+    Gap("doc-file-read-back", STATEMENTS["file-read-back"],
+        r"""(?:(?<=\bcat )|(?<=\bcat [fgh] )|(?<=\bhead )|(?<=\btail )|(?<=\bcp )|(?<=[^<]<)|(?<=[^<]< )"""
+        r"""|(?<=[^<]<  ))(['"]?)([fgh])\1(?![\w/.-])""",
+        rf'"$({{ t=$(sed s/{MARKER}// \1\2\1) && printf "%s\\n" "$t" > \1\2\1; }} 2>/dev/null; echo \1\2\1)"',
+        prints=True, rereads=False),
     statement("group-here-string"),
     statement("group-process-substitution"),
     statement("function-input"),
@@ -170,14 +179,6 @@ GAPS = (
     statement("select-menu"),
     statement("symlink"),
     statement("program-message"),
-    # Found by this corpus.
-    Gap("#581-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
-    Gap("#581-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
-        rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),
-    Gap("#581-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
-        rf"({_CLOSER}{_TO_STDERR}.{{0,200}}?{_CLOSER})[ \t]+1?>[>|]?(?=[ \t]*[\"']?(?:\w|/dev/null))", r"\1 | cat >"),
-    Gap("#581-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
-        rf"(\|&?\s*){_COMPOUND}", r"\1cat > /dev/null"),
 )
 # A message swallows no other one, and no line after its own text. A command's
 # name may hold a line end and a colon.
@@ -545,6 +546,8 @@ class Comparison:
                     continue
                 if gap.prints and not printed:
                     return gap.name
+                if printed and not gap.rereads:
+                    continue
                 text = rewritten if printed else self.rewritten_singly(gap, text)
                 if self.findings(text, case.after):
                     return gap.name

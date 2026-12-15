@@ -56,7 +56,17 @@ Predicate: EVERY line of a `run:` body that
     "$V"`; `{ echo "$V"; } > f` is a file's, #513, but not a print in it
     that sends its own stdout to stderr, another descriptor or a standard
     stream: `{ echo "$V" >&2; } > f`, `( echo "$V" > /dev/stderr ) > f`,
-    #515) --, the words of the
+    #515, before its word too, `{ >&2 echo "$V"; } > f`, nor one in an inner
+    group, compound or subshell whose closer sends it there, `{ { echo "$V";
+    } >&2; } > f`, `{ ( echo "$V" ) >&2 | grep q > f; } > g`, over lines
+    too, #581; a group opened after a pipe, `true | { cat; } > f`, holds the
+    prints after its opener; those of the stages that feed it stay on the
+    log, as what it does with its input isn't read, `{ echo "$V" | { cat;
+    } >&2; } > f`, and over
+    lines a `{` left open after a pipe keeps the closers after it from
+    taking the lines before it off the log, #581;
+    `{n}> f` opens another descriptor and leaves stdout where it is, #581)
+    --, the words of the
     commands it pipes into counting with it, but for a `tee`'s, which name
     files, up to a process substitution among them, whose commands print
     (`| tee >(echo "$V")`, #513) (`| cat - <(printf "%s" "$V")`; in a group
@@ -754,6 +764,14 @@ Not covered (each would need a parser this script doesn't have):
     (`$(echo $'\\')'`, then `echo "$V" >&2`, `)`) -- the run is read by a
     lighter reader than a line of code, where the same forms are refused
     (#582);
+  * a `{` alone on its line closed by a `}` inside a line (`{`, `cat; }`),
+    in a body with a later group over lines into a file: the lines of such
+    groups are paired by counting `}` at a line's start and `{` alone, so
+    the later closer pairs with an earlier `{` and the lines between are
+    read as the file's (`{`, `true |`, `{`, `cat; }`, `}`, `echo "$V"`, `g()
+    {`, `true`, `} > f`) -- a `{` left open after a pipe on its own line
+    refuses instead (#581); pairing them needs the statement reading of a
+    shared lexer;
   * a leading value the line-start rule can't see: an `echo` whose first word
     is built by a command substitution or a variable holding the whole
     message, and a call site of a helper such as fork-guard's or setup-vale's
@@ -1005,10 +1023,15 @@ Not covered (each would need a parser this script doesn't have):
   * a stream written by a command rather than a redirect (#517): `tee
     /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
     /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
-    printed (`echo "$V" > f; cat f`), and a function that prints to stderr
-    fed a heredoc, a here-string or a pipe at its call (`fn() { cat >&2;
-    }`, then `fn <<EOF > f`): what a command or a function called elsewhere
-    does with its input isn't read;
+    printed (`echo "$V" > f; cat f`, `tee < f`, `cp f /dev/stderr` -- from a
+    group or a pipe alike, `true | { echo "$V"; } > f; cat f`, #581), and a
+    function that prints to stderr fed a heredoc, a here-string or a pipe at
+    its call (`fn() { cat >&2; }`, then `fn <<EOF > f`): what a command or a
+    function called elsewhere does with its input isn't read;
+  * a redirect whose descriptor an array element names (`echo "$V"
+    {a[0]}> f`): bash opens another descriptor and leaves stdout on the log,
+    the guard reads `}>` as stdout's redirect into a file (#581; FD_VARIABLE
+    takes a plain name only);
   * the lines after a heredoc bash ends on its opener's own line, or never
     opens (#569): one in a `$((` that bash, finding no arithmetic there,
     reads as a substitution with a `((` command in it (`$(((1))<<\\E)`,
@@ -1300,6 +1323,40 @@ of an unquoted shell heredoc err towards a finding, #515):
     whose close the guard can't tell -- a `case` in it, or more than
     JOINED_LINES lines -- printed or not (`cat > f <<E`, then `$(`, `case a
     in a) echo "$V";; esac`, `)`, #582): read as a log line, failing closed;
+  * a print piped into a `cat` or `tee` with a redirect before its word
+    that writes elsewhere after all (`| > f cat`, `| > f tee g`, #581): read
+    as one with the redirect after the word (`| cat > f`, above); a print
+    piped into a command whose word bash expands (`| "$GREP" -q x > f`,
+    `| x=$(true) grep q > f`) or after a wrapper's option the guard doesn't
+    know (`| exec -a n grep q > f`, `| env -u x grep q > f`), or one with
+    a word `tee` or `cat` anywhere (`| grep -v cat > f`): read as a pipe
+    into `tee` or `cat`, failing closed (#581); and a print
+    in a group into a file whose command, before or after the print word,
+    sends stdout to stderr after sending stderr where stdout goes (`{ 2>&1
+    >&2 echo "$V"; } > f`, #581): read as a print to stderr;
+  * a print that feeds a group, compound or subshell opened after a pipe
+    inside a group into a file (`{ echo "$V" | { cat; }; } > f`): what the
+    fed group does with its input isn't read, so the print stays on the log
+    (#581), as it was read before; and a group, loop or subshell whose
+    closer pipes into a compound command (`{ echo "$V"; } | { cat > f; }`,
+    `done | if ...`): its statement ends at the compound's first `;` or
+    pipe, so where the compound sends the group's output isn't read and its
+    prints stay on the log, on one line or over lines (`{`, `echo "$V"`,
+    `} | { cat > f; }`) (#581, fifth and sixth review); and a group or
+    compound opened after a pipe whose closer pipes on (`true | { echo "$V";
+    } | sed p > f`): the later stages aren't read for where they send its
+    output (`| dd of=/dev/stderr`, `| sh -c 'cat >&2'`), so its prints stay on
+    the log, as before #581 read such a group -- and so does an enclosing
+    group's closer that pipes on (`{ true | { echo "$V"; }; } | sed p > f`,
+    ninth and tenth review);
+  * a group's closer that sends the group to `/dev/stdout` or `/dev/fd/1`
+    inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
+    read as a standard stream, so the enclosing group's file redirect takes
+    its prints off the log no more than a print's own `> /dev/stdout` (#581);
+  * a group over lines into a file with a `{` left open after a pipe on a
+    line inside it (`{`, `true | {`, `echo "$V"`, `}`, `} > f`): its closer
+    may be that `{`'s, as lines are counted by a `}` at their start, so it
+    takes no line off the log (#581);
 
   * a print whose stdout bash sends to a file or nowhere through a redirect
     the guard reads as the log: `1> f`, `&> f`, `>& f` and `>&-` (`1>> f`,
@@ -2577,6 +2634,30 @@ LOG_TARGET = re.compile(r"""\s*(?:["']?(?:/dev/std(?:out|err)|/dev/fd/0*[12]|/pr
 # `>` is no stdout redirect of its own (#515). (`1> f` and `&> f` stay read as
 # the log, as before.)
 STDOUT_REDIRECT = re.compile(r"(?<![0-9&<>])(?:&(?=>>)|0*1(?=>>))?(?P<op>>>?)(?!&)\s*")
+# A redirect whose descriptor a variable names (`{n}> f`, `{fd}>> f`): bash
+# opens a new descriptor onto the file and stores its number in the name, and
+# stdout stays where it was (#581). Only a word of its own is one -- `x{n}> f`
+# and `"x"{n}> f` are a word and a stdout redirect, `${n}> f` an expansion
+# and one. Read on `unquoted(text, "x")`, where a quote stays part of its word.
+FD_VARIABLE = re.compile(r"(?:^|(?<=[\s;&|()]))\{[A-Za-z_][A-Za-z0-9_]*\}(?=[<>])")
+
+
+def fd_variables_blanked(text: str, bare: str) -> str:
+    """`bare`, the line's unquoted text, with each FD_VARIABLE written as digits: another descriptor's redirect (#581).
+
+    A blank before the `{` that a backslash escapes joins it to the word
+    before (`a\\ {n}> f`): read as stdout's, failing closed.
+    """
+    words = unquoted(text, "x")
+    out = bare
+    for m in FD_VARIABLE.finditer(words):
+        i = m.start()
+        if i >= 2 and words[i - 1] in " \t" and words[i - 2] == "\\":
+            continue
+        if bare[i:m.end()] != m.group():
+            continue  # inside text the line's reading blanked: not its redirect
+        out = out[:i] + "9" * (m.end() - i) + out[m.end():]
+    return out
 # A duplication of stdout onto another descriptor (`>&2`, `1>&2`, `>&3`,
 # `>&"$fd"`) -- not `>&-`, which closes it, nor `>& file`, bash's `&> file`,
 # nor another descriptor's (`2>&1`). Read on unquoted text, where a quoted
@@ -2698,6 +2779,8 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
     # x) > f`, then `)`, #520: `_unquoted`) -- and, since #520, one that
     leaves a quote, a `${`, a backtick or a `$'...'` open (`echo "$V" > f
     "`, then `" >&2`: `open_contexts`).
+    A redirect whose descriptor a variable names (`{n}> f`) opens another
+    descriptor and leaves stdout where it is (#581, `fd_variables_blanked`).
     `backticks`: as in `unquoted`; `extended=False` is the reading before
     #517.
     """
@@ -2706,8 +2789,8 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
         return "envfile"
     if writes_summary(text, backticks, numbered=False):
         return "summary"
-    redirects = list(STDOUT_REDIRECT.finditer(bare))
     if not extended:
+        redirects = list(STDOUT_REDIRECT.finditer(bare))
         if PIPE.search(bare):
             return "pipe"
         if any(LOG_TARGET.match(text, m.end("op")) for m in redirects):
@@ -2719,6 +2802,8 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
                 return "envfile"
             return "file"
         return "log"
+    # A `{name}>` opens another descriptor, no stdout redirect (#581).
+    redirects = list(STDOUT_REDIRECT.finditer(fd_variables_blanked(text, bare)))
     if opens_substitution(text):
         return "log"  # a substitution over lines: what follows on the next line is the statement's too
     if open_contexts(text):
@@ -2778,11 +2863,102 @@ def writes_summary(text: str, backticks: bool = False, numbered: bool = True) ->
     return False
 
 
+# A redirect operator at the start of a command, its descriptor too (`> f
+# cat`, `2>&1 tee`, `{n}> f cat`): read on unquoted text, up to its target.
+LEADING_REDIRECT = re.compile(r"\s*(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:&>>|&>|>>|>\||>&|<&|<>|<<<|<<-?|>|<)")
+
+
+# A word of a command as bash splits it, quotes and backslashes kept.
+STAGE_WORD = re.compile(r"""\s*((?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)""")
+# An assignment before a command's word (`x=1 tee`, `a[0]=1`, `x+=1`).
+STAGE_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+# Commands that run the command their words name, with the options each
+# takes without an argument: a stage's command is read after them (#581).
+COMMAND_WRAPPERS = {"command": {"-p"}, "builtin": set(), "exec": {"-c", "-l", "-cl", "-lc"},
+                    "env": {"-i", "-", "--ignore-environment"}, "nohup": set()}
+
+
+def command_word(text: str, bare: str) -> str | None:
+    """The word of the command a pipeline stage runs, read as bash reads it (#581).
+
+    After the redirects that stand before it (`> f cat`: `cat`), the
+    assignments (`x=1 tee`) and the commands that run the next word as the
+    command (`command`, `builtin`, `exec`, `env`, `nohup`, `COMMAND_WRAPPERS`,
+    with their options that take no argument and `--`), its quotes and
+    backslashes removed (`\\tee`, `'t'ee`: `tee`). `bare` is `text`
+    unquoted, offsets kept. A redirect target is read as TARGET_WORD reads
+    it, a process substitution (`> >(cat) tee`) as the blank `unquoted`
+    leaves for it. None -- read as the log by `pipes_to_log` -- where the
+    word isn't read so: a target that isn't, a word bash expands (`$cmd`,
+    `x=$(...)`), a wrapper's option the guard doesn't know (`exec -a n`,
+    `env -u x`).
+    """
+    i = 0
+    wrapper: str | None = None
+    options = True  # a wrapper's options not yet ended by `--`
+    while True:
+        if m := LEADING_REDIRECT.match(bare, i):
+            target = TARGET_WORD.match(text, m.end())
+            if target is not None:
+                i = target.end()
+            elif re.match(r"\s*[<>]\(", text[m.end():]) and not bare[m.end():m.end() + 2].strip():
+                i = m.end()  # the substitution is blank in `bare`: the next word is the command's
+            else:
+                return None
+            continue
+        w = STAGE_WORD.match(text, i)
+        if w is None:
+            words = bare[i:].split()
+            return words[0] if words else ""
+        raw = w.group(1)
+        if "`" in raw or text[w.end():w.end() + 1] == "(":
+            return None
+        if STAGE_ASSIGNMENT.match(raw) and wrapper in (None, "env"):
+            i = w.end()
+            continue
+        if "$" in raw:
+            return None
+        word = re.sub(r"""\\(.)|["']""", r"\1", raw)
+        if wrapper is not None and options and word.startswith("-"):
+            if word == "--":
+                options = False
+            elif word not in COMMAND_WRAPPERS[wrapper]:
+                return None
+            i = w.end()
+            continue
+        if word.rsplit("/", 1)[-1] in COMMAND_WRAPPERS:
+            wrapper, options = word.rsplit("/", 1)[-1], True
+            i = w.end()
+            continue
+        return word
+
+
+def names_tee_or_cat(text: str) -> bool:
+    """A word of a pipeline stage, its quotes and backslashes removed, names `tee` or `cat` (#581).
+
+    A stage whose command runs another command it names (`time tee`, `nice
+    -n 1 tee`, `stdbuf -o0 tee`, `timeout 5 tee`, `sh -c "tee f"`, `busybox
+    tee`) -- read as one into `tee` or `cat` wherever the word stands,
+    failing closed (`| grep -v cat > f` too).
+    """
+    for w in STAGE_WORD.finditer(text):
+        for word in re.sub(r"""\\(.)|["']""", r"\1", w.group(1)).split():
+            if word.rsplit("/", 1)[-1] in ("tee", "cat"):
+                return True
+    return False
+
+
 def pipes_to_log(text: str, backticks: bool = False) -> bool:
     """A shell line pipes into `tee` or `cat`, which print what they read to the log (#513).
 
     Failing closed: wherever `tee` writes besides, and whatever follows `cat`
-    (`| cat > f` is read as the log too).
+    (`| cat > f` is read as the log too) -- or stands before it (`| > f cat`,
+    `| > f tee /dev/stderr`, #581): the command's word is read after the
+    redirects, assignments and wrappers before it (`| x=1 tee`, `| command
+    tee`, `| \\tee`, `command_word`), and a stage whose command word the
+    guard can't read that way is read as the log -- as is one that names
+    `tee` or `cat` anywhere (`| nice tee`, `| sh -c "tee f"`,
+    `names_tee_or_cat`).
     """
     segments = statements_of(text, backticks)
     for i, (_, _, separator) in enumerate(segments[:-1]):
@@ -2791,8 +2967,8 @@ def pipes_to_log(text: str, backticks: bool = False) -> bool:
         j = i + 1
         if j + 1 < len(segments) and not segments[j][1].strip() and segments[j][2] == "&":
             j += 1  # `|&`, which `statements_of` splits into `|` and `&`
-        words = segments[j][1].split()
-        if words and words[0].rsplit("/", 1)[-1] in ("tee", "cat"):
+        word = command_word(segments[j][0], segments[j][1])
+        if word is None or word.rsplit("/", 1)[-1] in ("tee", "cat") or names_tee_or_cat(segments[j][0]):
             return True
     return False
 
@@ -5425,6 +5601,34 @@ def segment_role(bare: str) -> tuple[int, int]:
     return opens, closes
 
 
+def piped_openers(bare: str, a: int, b: int) -> list[tuple[int, int]]:
+    """(start, groups opened) of each stage of the pipeline `bare[a:b]` after its first that opens one (#581).
+
+    `segment_role` reads a segment from its start, so `true | { cat` opens
+    nothing there: the `{` stands after the pipe. Here every later stage is
+    read by its own leading words (`true | { cat`, `true | while read x`).
+    """
+    out = []
+    for m in PIPE.finditer(bare, a, b):
+        start = m.end() + (bare[m.end():m.end() + 1] == "&")  # `|&`
+        stop = PIPE.search(bare, start, b)
+        opens, _ = segment_role(bare[start:stop.start() if stop else b])
+        if opens:
+            out.append((start, opens))
+    return out
+
+
+def command_start(pipes: list[int], a: int, at: int) -> int:
+    """Where the command of a print at `at` starts in its pipeline from `a`: after the last pipe before it (#581).
+
+    `pipes`: where each pipe of the pipeline ends, in order, read once per
+    pipeline. The redirects and words before the print's own word are its
+    command's too (`>&2 echo "$V"`, `> >(cat >&2) echo "$V"`).
+    """
+    i = bisect_right(pipes, at)
+    return pipes[i - 1] if i else a
+
+
 # Where a command ends on a line for `assignments`: at an operator, and at a
 # backtick, whose substitution's text stands on the line.
 COMMAND_SPLIT = re.compile(r"[;&|()`]")
@@ -5489,6 +5693,48 @@ def reaches_log(text: str, backticks: bool = False, tails: bool = True) -> bool:
     dest = destination(text, backticks, tails)
     return dest == "log" or (dest == "pipe" and (
         pipes_to_log(text, backticks) or (tails and destination(last_command(text, backticks), backticks) == "log")))
+
+
+def closer_streams(closer: str, backticks: bool = False, extended: bool = True) -> bool:
+    """A group's closer sends the group's output to stderr or a standard stream: no enclosing group's file redirect takes it off the log (#581).
+
+    `closer` is the closer's pipeline, from the closer on (`} >&2`, `) >&2 |
+    grep q > f`, `done | cat >&2`). Its first stage sends it there,
+    whatever the pipe after it does, where its last stdout redirect is no
+    file (`} >&2`, `} > f >&2`, not `} >&2 > f`); or its pipeline reaches the
+    log and names such a stream anywhere (`} | cat >&2`, `} | tee
+    /dev/stderr`), failing closed.
+    """
+    if not SENT_ELSEWHERE.search(closer):
+        return False
+    pipe = PIPE.search(unquoted(closer, backticks=backticks))
+    first = closer[:pipe.start()] if pipe else closer
+    if to_std_stream(first) and destination(first, backticks, extended) != "file":
+        return True
+    return to_std_stream(closer) and reaches_log(closer, backticks, extended)
+
+
+def pipes_into_compound(closer: str, backticks: bool = False) -> bool:
+    """A group's closer pipes into a compound command whose end its statement doesn't reach (#581).
+
+    `closer` is the text of the closer's statement only, up to the next `;`,
+    `&&`, `||`, `&` or parenthesis: in `} | { : > h; cat; }` it is `} | {
+    : > h`, whose last command reads as a file write although the group's
+    `cat` prints to the log. What the compound does with the group's output
+    isn't read: failing closed, the group's prints stay on the log -- as they
+    do for a pipe that ends the statement (`} |` then `( cat )`).
+    """
+    pipes = list(PIPE.finditer(unquoted(code_of(closer), backticks=backticks)))
+    # Any stage after the closer: the compound's own first statement may
+    # hold a pipe (`} | { true | : > h`).
+    for k, pipe in enumerate(pipes):
+        stop = pipes[k + 1].start() if k + 1 < len(pipes) else len(closer)
+        words = closer[pipe.end():stop].removeprefix("&").split()
+        while words and words[0] in ("!", "time"):
+            words = words[1:]
+        if not words or words[0] in OPENERS or words[0].startswith(("{", "(")):
+            return True
+    return False
 
 
 def last_command(text: str, backticks: bool = False) -> str:
@@ -5858,19 +6104,48 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         i = bisect_left(sent, start)
         return i < len(sent) and sent[i] < stop
 
+    # Where each logged print's command starts: its redirects before the
+    # print word are its own (`{ >&2 echo "$V"; } > f`, #581).
+    commands: dict[int, int] = {}
+    # Prints a group's closer sent to stderr or a standard stream: no
+    # enclosing group's file redirect takes them off the log again (`{ {
+    # echo "$V"; } >&2; } > f`, #581).
+    streamed: set[int] = set()
+
+    # The lists of the groups opened after a pipe (`true | { ...`, #581),
+    # by identity: a later stage after such a group's closer (`} | dd
+    # of=/dev/stderr`) isn't read for where it sends its input -- the group's
+    # prints stay on the log, as they did before #581 read such a group.
+    # The prints such a group held, wherever they move when it closes: an
+    # enclosing group's closer that pipes on keeps them on the log too (`{
+    # true | { echo "$V"; }; } | dd of=/dev/stderr`, tenth review).
+    piped_groups: set[int] = set()
+    piped_prints: set[int] = set()
+
     def close(ids: list[int], closer: str) -> None:
-        if reaches_log(closer, backticks, extended):
-            (stack[-1][1] if stack else top).extend(ids)
+        if id(ids) in piped_groups:
+            piped_prints.update(ids)
+        if closer_streams(closer, backticks, extended):
+            streamed.update(ids)
+        holder = stack[-1][1] if stack else top
+        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks):
+            holder.extend(ids)
             return
+        if piped_prints.intersection(ids) and PIPE.search(unquoted(code_of(closer), backticks=backticks)):
+            holder.extend(i for i in ids if i in piped_prints)
+            ids = [i for i in ids if i not in piped_prints]
         for i in ids:
             # A print that sends its own stdout to stderr or a standard stream
             # stays a log print: the group's file redirect doesn't reach it
-            # (`{ echo "$V" >&2; } > f`, #515).
-            if i in logged and sends(i, logged[i][1]) and to_std_stream(text[i:logged[i][1]]):
-                (stack[-1][1] if stack else top).append(i)
+            # (`{ echo "$V" >&2; } > f`, #515) -- nor one whose command sends
+            # it there before the print word (`{ >&2 echo "$V"; } > f`, #581).
+            if i in streamed or i in logged and sends(commands.get(i, i), logged[i][1]) \
+                    and to_std_stream(text[commands.get(i, i):logged[i][1]]):
+                holder.append(i)
             else:
                 logged.pop(i, None)
 
+    carried: list[int] = []
     fed: set[int] | None = None  # the inputs that feed a closer, read once (#517)
     fed_logs = False
     for n, (a, b, sep) in enumerate(pieces):
@@ -5878,12 +6153,38 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         readers: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
         ends: list[int] | None = None
         reach = a
+        # (where, print) of every print the pipeline holds or passes on: a
+        # subshell closed just before it (`( echo "$V" ) | { cat`) and a
+        # group it closes, with the prints that fed them.
+        here: list[tuple[int, int]] = [(a, i) for i in carried]
+        carried = []
         for c in range(closes):
             if not stack or stack[-1][0]:
                 break  # opened on an earlier line, or not a group the line opened
             # Only the last closer of `} }` carries the segment's redirect.
-            close(stack.pop()[1], text[a:b] if c == closes - 1 else "")
+            ids = stack.pop()[1]
+            close(ids, text[a:b] if c == closes - 1 else "")
+            here += [(a, i) for i in ids]
         stack += [(False, []) for _ in range(opens)]
+        # A group opened in a later stage of the pipeline (`true | { cat`,
+        # #581) holds the prints after its opener, not those before it,
+        # which feed it.
+        depth, piped = len(stack), piped_openers(bare, a, b)
+        if piped:
+            opened = [(False, []) for _, count in piped for _ in range(count)]
+            piped_groups.update(id(ids) for _, ids in opened)
+            stack += opened
+            starts = list(accumulate(count for _, count in piped))
+            stages = [start for start, _ in piped]  # built once per pipeline, not per print
+
+        def holder(at: int) -> list[int]:
+            """The list of the group that holds a print at `at` of this pipeline."""
+            n = depth
+            if piped:
+                i = bisect_right(stages, at)
+                n += starts[i - 1] if i else 0
+            return stack[n - 1][1] if n else top
+
         logs = reaches_log(text[a:b], backticks, extended)
         # Logged only by its last command (#515): a print that sends its own
         # stdout into a file before the next pipe doesn't feed it.
@@ -5895,8 +6196,10 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             own = prints[bisect_left(print_starts, a):bisect_left(print_starts, b)]
             found = {p.start(1): p for p in [*print_words(text, a, b), *own] if a <= p.start(1) < b}
             pipes, statement_end = NextMatch(PIPE, bare, b), NextMatch(STATEMENT_END, bare, b)
+            pipe_ends = [p.end() for p in PIPE.finditer(bare, a, b)]
             for at in sorted(found):
                 m = found[at]
+                commands[at] = command_start(pipe_ends, a, at)
                 if not logs:
                     # A pipeline whose last command writes a file: a print in
                     # a stage before it that sends its own stdout to stderr,
@@ -5904,7 +6207,8 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # log all the same (`echo "$V" >&2 | grep q > f`, `|&`
                     # too, #517), as one in a group does.
                     pipe = pipes.after(m.end())
-                    if pipe is None or not (sends(at, pipe.start()) and to_std_stream(text[at:pipe.start()])):
+                    if pipe is None or not (sends(commands[at], pipe.start())
+                                            and to_std_stream(text[commands[at]:pipe.start()])):
                         continue
                 elif by_tail:
                     pipe = pipes.after(m.end())
@@ -5925,7 +6229,8 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     stop = end.start() if end else b
                 reach = max(reach, stop)
                 logged[at] = (m, stop)
-                (stack[-1][1] if stack else top).append(at)
+                holder(at).append(at)
+                here.append((at, at))
         for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
             if kind == "<":
@@ -5955,12 +6260,28 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 at = start + m.start(1)
                 if at not in logged:
                     logged[at] = (PrintWord(m.group(1), at, start + m.end()), start + end)
-                    (stack[-1][1] if stack else top).append(at)
+                    holder(start).append(at)
+                    here.append((start, at))
+        # A group opened after a pipe is fed by every print of the stages
+        # before its own: where its closer sends its output to stderr or a
+        # standard stream, so does it theirs (#581).
+        if piped:
+            # A print that feeds a group opened after a pipe -- in a stage
+            # before the last that opens one, or in a group or subshell
+            # closed there -- is held by the group around them, but what the
+            # fed group does with it (its closer's redirect, a `cat >&2`
+            # among its statements) isn't read: it stays on the log, failing
+            # closed (`{ echo "$V" | { true; cat >&2; }; } > f`, #581).
+            streamed.update(i for at, i in here if at < piped[-1][0])
         if sep == "(":
             stack.append((True, []))
+            if PIPE.search(bare, a, b) and re.search(r"\|&?\s*$", bare[a:b]):
+                streamed.update(i for _, i in here)  # `echo "$V" | ( cat ) >&2`
         elif sep == ")" and stack and stack[-1][0]:
             after = pieces[n + 1] if n + 1 < len(pieces) else (b, b, "")
-            close(stack.pop()[1], text[after[0]:after[1]])
+            ids = stack.pop()[1]
+            carried = list(ids)
+            close(ids, text[after[0]:after[1]])
     return [logged[i] for i in sorted(logged)]
 
 
@@ -6032,6 +6353,35 @@ def segment_dest(segments: list[tuple[str, str, str]], i: int, rest: LineRest) -
     return "log"
 
 
+def closer_pipelines(text: str, segments: list[tuple[str, str, str]]):
+    """The pipeline of a shell line's code from the start of its segment i on, i given (`statements_of`'s segments, #581)."""
+    code = len(code_of(text))
+    bare = unquoted(text)
+    starts = [0, *accumulate(len(t) + len(separator) for t, _, separator in segments)]
+
+    def pipeline(i: int) -> str:
+        start = min(starts[i], code)
+        end = PIPELINE_SPLIT.search(bare, start, code)
+        return text[start:end.start() if end else code]
+
+    return pipeline
+
+
+def piped_braces(text: str) -> int:
+    """`{` groups a shell line opens after a pipe and leaves open (`true | {`, #581)."""
+    if "{" not in text or "|" not in text:
+        return 0
+    open_, piped = 0, False
+    for _, bare, separator in statements_of(code_of(text)):
+        words = bare.split()
+        if words[:1] == ["{"] and piped:
+            open_ += 1
+        elif words[:1] == ["}"] and open_:
+            open_ -= 1
+        piped = separator == "|" or (piped and separator == "&" and not bare.strip())
+    return open_
+
+
 def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int], set[int]]:
     """Lines whose output a redirect on a later line sends to a file.
 
@@ -6059,13 +6409,18 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     # finds it without walking back (#520): with net[j] the `}` lines less
     # the `{` lines in units[:j], it is the last `{` line j <= k with
     # net[j] == net[k + 1].
-    net, alone = [0], {}
+    # A `{` a pipe feeds, left open on its line (`true | {`), is no alone `{`
+    # and isn't counted, as before; but a closer whose `{`-alone opener lies
+    # before such a line, and itself after it, may be that `{`'s and not the
+    # alone one's: it takes no line off the log, failing closed (#581).
+    net, alone, fed = [0], {}, [0]
     inside, inside_sh, inside_env, inside_summary = ([0] * len(units) for _ in range(4))
     for j, unit in enumerate(units):
         stripped = unit.text.strip()
         if stripped == "{":
             alone.setdefault(net[-1], []).append(j)
         net.append(net[-1] + stripped.startswith("}") - (stripped == "{"))
+        fed.append(fed[-1] + bool(unit.lang == "sh" and not is_comment(unit.text) and piped_braces(unit.text)))
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
@@ -6079,10 +6434,12 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         # a shell line's print is unread; a Python or Node line's stdout is
         # read as reaching the log all the same.
         piped_closer = PIPE.search(unquoted(unit.text)) is not None
-        logged = pipes_to_log(unit.text) or reaches_log(unit.text)
+        # Into a compound (`} | { : > h; cat; }`): where it sends the
+        # group's output isn't read, failing closed (#581).
+        logged = pipes_to_log(unit.text) or reaches_log(unit.text) or pipes_into_compound(unit.text)
         openers = alone.get(net[k + 1], [])
         at = bisect_right(openers, k) - 1
-        if at >= 0 and openers[at] + 1 < k:
+        if at >= 0 and openers[at] + 1 < k and fed[k] == fed[openers[at] + 1]:
             # The lines between, marked on difference arrays: nested groups
             # cover each line once, not once per group (#520).
             j = openers[at]
@@ -6101,12 +6458,17 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         if d:
             summary.add(m)
     spans = into_redirect, into_env, into_summary, into_pipe = [LineSpans(units) for _ in range(4)]
+    # The lines of a group over lines whose closer sends it to stderr or a
+    # standard stream (`}`, `done`, `)` then `>&2`): an enclosing group's file
+    # redirect doesn't take them off the log (#581, `closer_streams`).
+    streamed = LineSpans(units)
     stack: list[tuple[int, bool]] = []
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
         rest = LineRest(units, k, segments)
+        pipelines = closer_pipelines(unit.text, segments)
         leading = True  # no statement before this one on the line, carried: read per segment it was quadratic (#553)
         for i, (_, bare, _) in enumerate(segments):
             opens, closes = segment_role(bare)
@@ -6118,6 +6480,8 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 if not stack:
                     break  # unattributed; a summary closer is reported by audit_body
                 opened, first = stack.pop()
+                if c == closes - 1 and opened < k and closer_streams(pipelines(i)):
+                    streamed.add(opened, k)
                 pipes = c == closes - 1 and segments[i][2] == "|"
                 if not pipes and dest not in ("envfile", "summary"):
                     continue  # not read: a closer into a file or the log stays linear (#520)
@@ -6140,6 +6504,7 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
+        pipelines = closer_pipelines(unit.text, segments)
         for i, (_, _, separator) in enumerate(segments):
             if separator == "(":
                 parens.append(k)
@@ -6147,6 +6512,8 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 opened = parens.pop()
                 if opened == k:
                     continue
+                if i + 1 < len(segments) and closer_streams(pipelines(i + 1)):
+                    streamed.add(opened, k)
                 after = segments[i + 1][0] if i + 1 < len(segments) else ""
                 if SUMMARY_FILE.search(after) or SUMMARY_TEE.search(after):
                     into_summary.add(opened, k)
@@ -6157,6 +6524,7 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     # A line inside such a group that sends its own stdout to stderr prints to
     # the log after all: the log rule keeps reading it -- also one with such
     # a print inside a command substitution (`x=$(echo "$V" >&2)`, #515).
+    redirected -= streamed.shell_lines()
     redirected = {i for i in redirected
                   if not (TO_STDERR.search(unquoted(units[i].text)) or to_std_stream(units[i].text)
                           or substituted_log_prints(units[i].text))}
