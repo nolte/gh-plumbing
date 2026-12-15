@@ -56,32 +56,41 @@ Not applicable: the guard runs only in this repository's CI.
 
 ## Results
 
-Final state: commits fccbec3, 09c09cf, e05cfa0, 4621699, a4f1010, 645a911, d1e8d5d on
-16eb088. All checks below on **d1e8d5d** (bash oracle in one fixed directory per worker;
-the earlier per-case temp dirs exhausted /tmp's inodes and were left in place).
+Final state: commits fccbec3, 09c09cf, e05cfa0, 4621699, a4f1010, 645a911, d1e8d5d,
+0082291, 1187c77, 3c5145a, d112933, 3fa0297 on 16eb088. All checks below on **3fa0297**
+(bash oracle in one fixed directory per worker; the earlier per-case temp dirs
+exhausted /tmp's inodes and were left in place).
 
-- Red runs of the final tests (`-k issue_581`, 162 cases): develop aa9ea55
-  `62 failed, 100 passed`; base 16eb088 `62 failed, 100 passed`; head `162 passed`.
-  All 32 issue-form bodies and all review-found bodies are red on both.
-- Full suite: on a4f1010 `6051 passed in 496.83s`. On d1e8d5d under load average ~20
-  (corpus + differential + review fuzz running): `8 failed, 6081 passed in 1375.37s`;
-  the 8 are `test_issue_560_many_shifts_whose_words_run_on_are_read_in_linear_time`
-  timing bounds (30 s); alone under the same load base 16eb088 fails 5 and head 3 of
-  those 9, i.e. load, not the change. Quiet rerun on d1e8d5d (load ~1.6):
-  `6089 passed in 537.13s`, exit 0.
+- Red runs of the final tests (`-k issue_581`, 321 cases): develop aa9ea55
+  `142 failed, 179 passed`; base 16eb088 `142 failed, 179 passed`; head `321 passed`.
+  The passes on develop/base are pins of harmless or file-bound forms both already read
+  that way.
+- Full suite: `6263 passed in 836.88s`, exit 0 (load average 6.6 -> 10.7).
 - Corpus (`masking_corpus.main`, 20000 each): seeds 548, 5501, 5502, 5731, 5901 all
   exit 0, no FALSE ACCEPT, no timeout.
-- Differential d1e8d5d vs 16eb088 (20000 each): interpreter diffs 0/0/0/0/0; head-only
-  accepts 4/3/6/8/6, of which bash prints 1/0/0/0/0 -- the one excused `doc-listing`
+- Differential 3fa0297 vs 16eb088 (20000 each): interpreter diffs 0/0/0/0/0; head-only
+  accepts 4/3/6/6/6, of which bash prints 1/0/0/0/0 -- the one excused `doc-listing`
   (`declare -p VALUE |& case …`, base refused it for `$x`, which bash writes into `f`);
-  head-only refusals 180/171/149/169/175 (bash prints in 66/70/68/66/75); 0 timeouts.
-- Guard over `.github/workflows/`: base 16eb088 and head d1e8d5d both exit 0, "Every log
-  line, env-file and step-summary write in … prints only masked or constrained values."
-- Replay of every review probe (reviews 1-6, own probes; 9685 bodies) with the bash
-  oracle: 0 BLOCKING, 0 exceptions, 0 slow, 14 accepted by base and head alike
-  (pre-existing, below). Review-7 files: only the file read-back bodies (below).
+  head-only refusals 226/216/192/214/237 (bash prints in 67/71/71/68/78); 0 timeouts.
+- Guard over `.github/workflows/`: base 16eb088 and head 3fa0297 both exit 0, "Every
+  log line, env-file and step-summary write in … prints only masked or constrained
+  values."
+- Verifier's probes (`verify581/` d1-d7, c1-c3, `fast.py` against head 3fa0297):
+  head-accepted bodies bash prints from: d1 0, d2 0, d3 1 (`echo "$V" {a[0]}> f`,
+  base-identical, now under "Not covered"), d4 2 and c1 21 (all file read-backs,
+  excused `doc-file-read-back`), c2 2 (`doc-listing`), d5/d6/d7/c3 0.
+- Replay of every review probe (reviews 1-11 and own probes, 126 files, about 11300
+  bodies) with the bash oracle against base 16eb088 and head 3fa0297: 0 exceptions, 0
+  slow; head accepts while base refuses and bash prints only `true | { echo "$V"; } > h;
+  cat h` (2 copies) -- the documented read-back (N1); 136 accepted by base and head
+  alike (pre-existing: `{a[0]}>`, a stage that writes its input to stderr itself after
+  an unpiped or subshell group, `{` groups over lines, `cat <(…) | dd …`).
 - `GAPS`: removed `#581-fd-variable-redirect`, `#581-redirect-first-in-group`,
   `#581-inner-group-to-stderr`, `#581-pipe-into-group-to-file`; none renamed.
+  `doc-file-read-back` widened from the literal statement to every read the
+  docstring's #517 entry names (`cat`, `head`, `tail`, `cp`, `<`, `$(<`), rewriting
+  the read to the file stripped of the value in place (same inode, existence, mode and
+  exit status), with `rereads=False`.
 
 ## Deviations
 
@@ -93,7 +102,9 @@ the earlier per-case temp dirs exhausted /tmp's inodes and were left in place).
 | local adaptation | multi-line `redirected_groups` fixed too (same misread, other reader); needed `streamed` there, else the net fix opened `{`/`true \| {`/`echo`/`} >&2`/`} > f` |
 | hand-off (not a structural regression) | `cat >&2 <(printf "$V") \| grep -v q > f` stays accepted (develop identical): `<(` branch, #585's row |
 | local adaptation | a closer piping into a compound (`} \| { : > h; cat; }`) keeps the group's prints on the log, on one line (`close()`) and over lines (`redirected_groups`); also closes the base-identical `{ echo "$V"; } \| { : > h; cat; }`; new harmless refusal `{ echo "$V"; } \| { cat > h; }`, documented and pinned |
-| documented gap (not a regression) | `true \| { echo "$V"; } > h; cat h` (base 2, head 0, bash prints): a file written and read back, already "Not covered" (`echo "$V" > f; cat f`), base accepts every unpiped form of it |
+| documented gap, accept regression on base (N1) | `true \| { echo "$V"; } > h; cat h` and its `tee < h`, `cat < h`, `head h`, `cp h /dev/stderr`, `cat h >&2`, `while`/`if`/`( )` variants: base 2 (it refused every group opened after a pipe), head 0, bash prints. A file written and read back is "Not covered" (#517 entry, now naming the piped form); base accepts every unpiped form. The corpus gap `doc-file-read-back` excuses exactly these reads |
+| local adaptation | a pipe stage's command word is read after redirects, assignments and `command`/`builtin`/`exec`/`env`/`nohup` (N2), and a stage naming `tee`/`cat` anywhere is read as the log; an expanded word or unknown wrapper option fails closed. Harmless refusals added: `\| grep -v cat > f`, `\| "$GREP" q > f`, `\| builtin tee …` |
+| local adaptation | a group/loop/`if` opened after a pipe whose closer (or an enclosing closer) pipes on keeps its prints on the log (`piped_groups`, `piped_prints`): later stages (`\| dd of=/dev/stderr`, `\| sh -c 'cat >&2'`) aren't read; harmless refusal `true \| { echo "$V"; } \| sed p > f` as before #581 |
 
 ## Findings
 
@@ -111,4 +122,11 @@ the earlier per-case temp dirs exhausted /tmp's inodes and were left in place).
 | BLOCKING: same with a pipe in the compound's first statement (`… \| { true \| : > h; cat; }`, 13 bodies) | review 6, 645a911 | d1e8d5d (every stage after the closer; also `redirected_groups` over lines) |
 | no BLOCKING (1853 bodies) | review 7, d1e8d5d | -- |
 | NON-BLOCKING: file read-back `true \| { echo "$V"; } > h; cat h` | review 7 | documented gap, see Deviations |
-| pre-existing (base 0, head 0): `{ >&"2" echo "$V"; } > f`, `echo "$V" {a[0]}> f`, `\| x=1 tee /dev/stderr > f`, `\| command tee /dev/stderr > f`, `cat <<< "$V" \| if : > h; then cat; fi`, pipe at line end then `{ cat; } >&2` inside `} > f`, `{` left open after `&&` over lines, inner group over lines piping into a compound with `cat >&2` inside an outer `} > f` | reviews 5-7, replay | carried to the structural-lexer issue |
+| pre-existing (base 0, head 0): `{ >&"2" echo "$V"; } > f`, `echo "$V" {a[0]}> f` (now "Not covered"), `cat <<< "$V" \| if : > h; then cat; fi`, pipe at line end then `{ cat; } >&2` inside `} > f`, `{` left open after `&&` over lines, inner group over lines piping into a compound with `cat >&2` inside an outer `} > f` | reviews 5-7, replay | carried to the structural-lexer issue |
+| N2 (verification on bf967db): `true \| { echo "$V"; } \| x=1 tee /dev/stderr > f` (+ `command`, `env`, `\tee`, `nohup`, `exec`): head 0, base 1 | coordinator / verifier | 0082291 (`command_word` skips assignments and wrappers, dequotes) |
+| N1 (verification): read-back regression, excuse matched only the literal form | coordinator / verifier | documented (Deviations), gap widened 0082291 -> 3fa0297 |
+| BLOCKING: `\| time tee`, `\| nice -n 1 tee`, `\| stdbuf -o0 tee`, `\| timeout 5 tee`, `\| setsid tee`, `\| sh -c "tee …"`, `\| busybox tee`, `\| /usr/bin/env tee`, `\| env -- x=1 tee` after a piped group (12); KeyError after `--`; gap over-excuse via tests on the file | review 8, 0082291 | 1187c77 (`names_tee_or_cat`, path-stripped wrappers, `--`) |
+| BLOCKING: `\| nice $'tee'`, `\| sh -c 'cat>&2'`, `\| dd of=/dev/stderr`, `\| cp /dev/stdin /dev/stderr`, `\| sed -n 'w /dev/stderr'`, `\| awk`, `\| perl` … after a piped group (17); gap over-excuse via `done < f`, `read < f`, `$(head f)` | review 9, 1187c77 | 3c5145a (a piped group whose closer pipes on stays on the log; gap keeps the file's other content, `rereads=False`) |
+| BLOCKING: prints of a piped group lose the mark in an enclosing group whose closer pipes on (`{ true \| { echo "$V"; }; } \| dd of=/dev/stderr > f`, 12); gap over-excuse via a failing read | review 10, 3c5145a | d112933 (`piped_prints`; gap strips the file in place) |
+| no BLOCKING (935 bodies); NON-BLOCKING gap over-excuse via inode/link tests | review 11, d112933 | 3fa0297 (strip on the same inode) |
+| pre-existing (base 0, head 0): `echo "$V" \| <stage> > f` for every stage above that writes its input to stderr (`dd`, `nice $'tee'`, `sh -c`, …; "Not covered": a stream written by a command); an outer `{` group over lines whose closer pipes on into such a stage; a subshell after a pipe inside a group that pipes on | reviews 8-11 | carried to the structural-lexer issue |
