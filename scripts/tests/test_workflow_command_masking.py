@@ -9476,6 +9476,40 @@ def test_issue_581_a_pipe_into_cat_or_tee_is_read_after_the_redirects_before_it(
     assert guard.pipes_to_log(text) is logs
 
 
+N2_PREFIXES = ['x=1 ', 'command ', 'env ', '\\', 'nohup ', 'exec ', 'env -i ', 'env x=1 ', 'command -p ',
+               'command -- ', 'x="a b" ', 'a[0]=1 ', 'x=$(true) ', 'exec -a n ', 'env -u x ', '> /dev/null x=1 ',
+               'x=1 > /dev/null ', 'x=1 command env ']
+
+
+@pytest.mark.parametrize("head", ['true | { echo "$VALUE"; } | ', 'echo "$VALUE" | ', '{ echo "$VALUE"; } | '])
+@pytest.mark.parametrize("prefix", N2_PREFIXES + ["'t'", '"t"'])
+def test_issue_581_a_pipe_into_tee_after_an_assignment_or_wrapper_is_refused(head, prefix):
+    # bash runs `tee` after what it skips before the command's word: the
+    # value reaches stderr (verification of #581, N2).
+    command = prefix + ("ee" if prefix in ("'t'", '"t"') else "tee")
+    assert "VALUE" in audit_lines([f"{head}{command} /dev/stderr > f"])
+
+
+def test_issue_581_a_pipe_into_builtin_tee_is_refused_although_harmless():
+    # `builtin tee` fails (no such builtin): read as `tee`, failing closed.
+    assert "VALUE" in audit_lines(['echo "$VALUE" | builtin tee /dev/stderr > f'])
+
+
+def test_issue_581_a_pipe_into_tee_after_an_assignment_and_a_redirect_is_refused():
+    assert "VALUE" in audit_lines(['echo "$VALUE" | > /dev/null x=1 tee /dev/stderr'])
+    assert "VALUE" in audit_lines(['t=tee; echo "$VALUE" | $t /dev/stderr > f'])
+
+
+@pytest.mark.parametrize("text, word", [
+    ("x=1 tee f", "tee"), ("command tee", "tee"), ("env -i a=1 tee", "tee"), ("\\tee", "tee"), ("'t'ee", "tee"),
+    ("nohup tee", "tee"), ("exec tee", "tee"), ("command -- tee", "tee"), ('x="a b" tee', "tee"),
+    ("a[0]=1 cat", "cat"), ("x=$y grep q", "grep"), ("> f x=1 cat", "cat"), ("grep -q x", "grep"),
+    ("x=$(a b) tee", None), ("$c x", None), ("exec -a n tee", None), ("env -u x tee", None), ("`c` x", None),
+])
+def test_issue_581_a_stage_command_word_is_read_after_what_bash_skips(text, word):
+    assert guard.command_word(text, guard.unquoted(text)) == word
+
+
 def test_issue_581_a_group_opened_after_a_pipe_is_read_at_its_stage():
     bare = guard.unquoted("true | { cat | while read x")
     assert guard.segment_role(bare) == (0, 0)

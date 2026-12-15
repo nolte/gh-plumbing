@@ -143,7 +143,13 @@ GAPS = (
     statement("other-here-string"),
     statement("stream-by-command"),
     statement("command-in-variable"),
-    statement("file-read-back"),
+    # A file written and then printed, as the guard's "Not covered" names it
+    # (#517): any read of a file the body writes (`cat h`, `< h`, `head h`,
+    # `cp h /dev/stderr`, after a group or a pipe too, #581) reads nothing;
+    # its writes (`> h`, `>> h`, `>| h`, `>&h`, `tee [-a] h`) stay.
+    Gap("doc-file-read-back", STATEMENTS["file-read-back"],
+        r"""(?<![\w/.$>&'"-])(?<!> )(?<!\| )(?<!tee )(?<!-a )(?<!tee [fgh] )(['"]?)[fgh]\1(?![\w/.-])""",
+        r"\1/dev/null\1", prints=True),
     statement("group-here-string"),
     statement("group-process-substitution"),
     statement("function-input"),

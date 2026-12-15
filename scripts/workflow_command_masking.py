@@ -1023,10 +1023,15 @@ Not covered (each would need a parser this script doesn't have):
   * a stream written by a command rather than a redirect (#517): `tee
     /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
     /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
-    printed (`echo "$V" > f; cat f`), and a function that prints to stderr
-    fed a heredoc, a here-string or a pipe at its call (`fn() { cat >&2;
-    }`, then `fn <<EOF > f`): what a command or a function called elsewhere
-    does with its input isn't read;
+    printed (`echo "$V" > f; cat f`, `tee < f`, `cp f /dev/stderr` -- from a
+    group or a pipe alike, `true | { echo "$V"; } > f; cat f`, #581), and a
+    function that prints to stderr fed a heredoc, a here-string or a pipe at
+    its call (`fn() { cat >&2; }`, then `fn <<EOF > f`): what a command or a
+    function called elsewhere does with its input isn't read;
+  * a redirect whose descriptor an array element names (`echo "$V"
+    {a[0]}> f`): bash opens another descriptor and leaves stdout on the log,
+    the guard reads `}>` as stdout's redirect into a file (#581; FD_VARIABLE
+    takes a plain name only);
   * the lines after a heredoc bash ends on its opener's own line, or never
     opens (#569): one in a `$((` that bash, finding no arithmetic there,
     reads as a substitution with a `((` command in it (`$(((1))<<\\E)`,
@@ -1320,7 +1325,11 @@ of an unquoted shell heredoc err towards a finding, #515):
     in a) echo "$V";; esac`, `)`, #582): read as a log line, failing closed;
   * a print piped into a `cat` or `tee` with a redirect before its word
     that writes elsewhere after all (`| > f cat`, `| > f tee g`, #581): read
-    as one with the redirect after the word (`| cat > f`, above); and a print
+    as one with the redirect after the word (`| cat > f`, above); a print
+    piped into a command whose word bash expands (`| "$GREP" -q x > f`,
+    `| x=$(true) grep q > f`) or after a wrapper's option the guard doesn't
+    know (`| exec -a n grep q > f`, `| env -u x grep q > f`): read as a pipe
+    into `tee` or `cat`, failing closed (#581); and a print
     in a group into a file whose command, before or after the print word,
     sends stdout to stderr after sending stderr where stdout goes (`{ 2>&1
     >&2 echo "$V"; } > f`, #581): read as a print to stderr;
@@ -2852,24 +2861,68 @@ def writes_summary(text: str, backticks: bool = False, numbered: bool = True) ->
 LEADING_REDIRECT = re.compile(r"\s*(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:&>>|&>|>>|>\||>&|<&|<>|<<<|<<-?|>|<)")
 
 
-def command_word(text: str, bare: str) -> str | None:
-    """The first word of a command after the redirects that stand before it (`> f cat`: `cat`, #581).
+# A word of a command as bash splits it, quotes and backslashes kept.
+STAGE_WORD = re.compile(r"""\s*((?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)""")
+# An assignment before a command's word (`x=1 tee`, `a[0]=1`, `x+=1`).
+STAGE_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+# Commands that run the command their words name, with the options each
+# takes without an argument: a stage's command is read after them (#581).
+COMMAND_WRAPPERS = {"command": {"-p"}, "builtin": set(), "exec": {"-c", "-l", "-cl", "-lc"},
+                    "env": {"-i", "-", "--ignore-environment"}, "nohup": set()}
 
-    `bare` is `text` unquoted, offsets kept. A target is read as
-    TARGET_WORD reads it, a process substitution (`> >(cat) tee`) as the
-    blank `unquoted` leaves for it. None where a target isn't read so.
+
+def command_word(text: str, bare: str) -> str | None:
+    """The word of the command a pipeline stage runs, read as bash reads it (#581).
+
+    After the redirects that stand before it (`> f cat`: `cat`), the
+    assignments (`x=1 tee`) and the commands that run the next word as the
+    command (`command`, `builtin`, `exec`, `env`, `nohup`, `COMMAND_WRAPPERS`,
+    with their options that take no argument and `--`), its quotes and
+    backslashes removed (`\\tee`, `'t'ee`: `tee`). `bare` is `text`
+    unquoted, offsets kept. A redirect target is read as TARGET_WORD reads
+    it, a process substitution (`> >(cat) tee`) as the blank `unquoted`
+    leaves for it. None -- read as the log by `pipes_to_log` -- where the
+    word isn't read so: a target that isn't, a word bash expands (`$cmd`,
+    `x=$(...)`), a wrapper's option the guard doesn't know (`exec -a n`,
+    `env -u x`).
     """
     i = 0
-    while m := LEADING_REDIRECT.match(bare, i):
-        target = TARGET_WORD.match(text, m.end())
-        if target is not None:
-            i = target.end()
-        elif re.match(r"\s*[<>]\(", text[m.end():]) and not bare[m.end():m.end() + 2].strip():
-            i = m.end()  # the substitution is blank in `bare`: the next word is the command's
-        else:
+    wrapper: str | None = None
+    while True:
+        if m := LEADING_REDIRECT.match(bare, i):
+            target = TARGET_WORD.match(text, m.end())
+            if target is not None:
+                i = target.end()
+            elif re.match(r"\s*[<>]\(", text[m.end():]) and not bare[m.end():m.end() + 2].strip():
+                i = m.end()  # the substitution is blank in `bare`: the next word is the command's
+            else:
+                return None
+            continue
+        w = STAGE_WORD.match(text, i)
+        if w is None:
+            words = bare[i:].split()
+            return words[0] if words else ""
+        raw = w.group(1)
+        if "`" in raw or text[w.end():w.end() + 1] == "(":
             return None
-    words = bare[i:].split()
-    return words[0] if words else ""
+        if STAGE_ASSIGNMENT.match(raw) and wrapper in (None, "env"):
+            i = w.end()
+            continue
+        if "$" in raw:
+            return None
+        word = re.sub(r"""\\(.)|["']""", r"\1", raw)
+        if wrapper is not None and word.startswith("-"):
+            if word == "--":
+                wrapper = "--"
+            elif word not in COMMAND_WRAPPERS[wrapper]:
+                return None
+            i = w.end()
+            continue
+        if word in COMMAND_WRAPPERS:
+            wrapper = word
+            i = w.end()
+            continue
+        return word
 
 
 def pipes_to_log(text: str, backticks: bool = False) -> bool:
@@ -2878,8 +2931,9 @@ def pipes_to_log(text: str, backticks: bool = False) -> bool:
     Failing closed: wherever `tee` writes besides, and whatever follows `cat`
     (`| cat > f` is read as the log too) -- or stands before it (`| > f cat`,
     `| > f tee /dev/stderr`, #581): the command's word is read after the
-    redirects before it, and a stage whose redirects the guard can't read
-    that way is read as the log.
+    redirects, assignments and wrappers before it (`| x=1 tee`, `| command
+    tee`, `| \\tee`, `command_word`), and a stage whose command word the
+    guard can't read that way is read as the log.
     """
     segments = statements_of(text, backticks)
     for i, (_, _, separator) in enumerate(segments[:-1]):
