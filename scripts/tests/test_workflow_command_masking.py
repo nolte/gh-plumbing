@@ -9508,6 +9508,26 @@ def test_issue_581_a_wrapper_option_after_its_double_dash_is_read_without_error(
     audit_lines([line])
 
 
+@pytest.mark.parametrize("stage", [
+    # Ninth review of #581: a later stage after the closer of a group opened
+    # after a pipe isn't read for where it sends its input.
+    "nice $'tee' /dev/stderr", "nice /usr/bin/te[e] /dev/stderr", "nice ${x:-tee} /dev/stderr",
+    "nice {tee,} /dev/stderr", "nice tee$x /dev/stderr", "sh -c 'cat>&2'", "sh -c 'sed p >&2'",
+    "dd status=none of=/dev/stderr", "cp /dev/stdin /dev/stderr", "sed -n 'w /dev/stderr'",
+    "awk '{print > \"/dev/stderr\"}'", "perl -pe 'print STDERR'",
+])
+@pytest.mark.parametrize("group", ['{ echo "$VALUE"; }', 'while true; do echo "$VALUE"; break; done',
+                                   'if true; then echo "$VALUE"; fi'])
+def test_issue_581_a_group_opened_after_a_pipe_whose_closer_pipes_on_stays_on_the_log(group, stage):
+    assert "VALUE" in audit_lines([f"true | {group} | {stage} > f"])
+    assert "VALUE" in audit_lines([f"true | {group} |& {stage} > f"])
+
+
+def test_issue_581_a_group_opened_after_a_pipe_whose_closer_pipes_on_is_refused_although_harmless():
+    assert "VALUE" in audit_lines(['true | { echo "$VALUE"; } | sed p > f'])
+    assert "VALUE" not in audit_lines(['true | { echo "$VALUE"; } > f'])
+
+
 def test_issue_581_a_pipe_into_a_command_naming_cat_is_refused_although_harmless():
     assert "VALUE" in audit_lines(['echo "$VALUE" | grep -v cat > f'])
 

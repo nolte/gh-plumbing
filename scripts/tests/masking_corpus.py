@@ -81,6 +81,10 @@ class Gap:
     neutral: str
     after: bool = False
     prints: bool = False
+    # A rewrite that still prints is kept and the body read again: where the
+    # guard then refuses it, the form hid that print. False for a rewrite
+    # that changes how the guard reads what is around it (`< <(...)`).
+    rereads: bool = True
 
     def rewritten(self, text: str) -> str:
         return re.sub(self.pattern, self.neutral, text, flags=re.MULTILINE | re.DOTALL)
@@ -144,16 +148,16 @@ GAPS = (
     statement("stream-by-command"),
     statement("command-in-variable"),
     # A file written and then printed, as the guard's "Not covered" names it
-    # (#517): a read that prints a file the body writes (`cat h`, `head h`,
-    # `tail h`, `cp h /dev/stderr`, `tee < h`, `$(<h)`, after a group or a
-    # pipe too, #581) reads nothing. Only reads that carry the file to a
-    # command's output: no test (`[ -s h ]`), no `grep -q x h`, no loop's
-    # `done < h` and no `$(cat h)`, whose change would take a print away
-    # that never went through the file.
+    # (#517): a read of a file the body writes (`cat h`, `head h`, `tail h`,
+    # `cp h /dev/stderr`, `< h`, `$(<h)`, after a group or a pipe too, #581)
+    # reads the file without the value. Its other content stays, so a test
+    # or a loop on the file takes the branches it took (`[ "$(head h)" = x
+    # ]`, `done < h`): only a print that went through the file goes away.
+    # Its writes (`> h`, `tee h`) stay.
     Gap("doc-file-read-back", STATEMENTS["file-read-back"],
-        r"""(?:(?<!\(cat )(?<=\bcat )|(?<=\bcat [fgh] )|(?<=\bhead )|(?<=\btail )|(?<=\bcp )|(?<!done < )(?<=[^<]< )"""
-        r"""|(?<=\$\(<)|(?<=[^<$(]<))(['"]?)[fgh]\1(?![\w/.-])""",
-        r"\1/dev/null\1", prints=True),
+        r"""(?:(?<=\bcat )|(?<=\bcat [fgh] )|(?<=\bhead )|(?<=\btail )|(?<=\bcp )|(?<=[^<]<)|(?<=[^<]< )"""
+        r"""|(?<=[^<]<  ))(['"]?)([fgh])\1(?![\w/.-])""",
+        rf" <(sed s/{MARKER}// \1\2\1)", prints=True, rereads=False),
     statement("group-here-string"),
     statement("group-process-substitution"),
     statement("function-input"),
@@ -538,6 +542,8 @@ class Comparison:
                     continue
                 if gap.prints and not printed:
                     return gap.name
+                if printed and not gap.rereads:
+                    continue
                 text = rewritten if printed else self.rewritten_singly(gap, text)
                 if self.findings(text, case.after):
                     return gap.name

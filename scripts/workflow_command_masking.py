@@ -1342,7 +1342,11 @@ of an unquoted shell heredoc err towards a finding, #515):
     `done | if ...`): its statement ends at the compound's first `;` or
     pipe, so where the compound sends the group's output isn't read and its
     prints stay on the log, on one line or over lines (`{`, `echo "$V"`,
-    `} | { cat > f; }`) (#581, fifth and sixth review);
+    `} | { cat > f; }`) (#581, fifth and sixth review); and a group or
+    compound opened after a pipe whose closer pipes on (`true | { echo "$V";
+    } | sed p > f`): the later stages aren't read for where they send its
+    output (`| dd of=/dev/stderr`, `| sh -c 'cat >&2'`), so its prints stay on
+    the log, as before #581 read such a group (ninth review);
   * a group's closer that sends the group to `/dev/stdout` or `/dev/fd/1`
     inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
     read as a standard stream, so the enclosing group's file redirect takes
@@ -6106,10 +6110,17 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     # echo "$V"; } >&2; } > f`, #581).
     streamed: set[int] = set()
 
+    # The lists of the groups opened after a pipe (`true | { ...`, #581),
+    # by identity: a later stage after such a group's closer (`} | dd
+    # of=/dev/stderr`) isn't read for where it sends its input -- the group's
+    # prints stay on the log, as they did before #581 read such a group.
+    piped_groups: set[int] = set()
+
     def close(ids: list[int], closer: str) -> None:
         if closer_streams(closer, backticks, extended):
             streamed.update(ids)
-        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks):
+        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks) \
+                or id(ids) in piped_groups and PIPE.search(unquoted(code_of(closer), backticks=backticks)):
             (stack[-1][1] if stack else top).extend(ids)
             return
         for i in ids:
@@ -6149,7 +6160,9 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         # which feed it.
         depth, piped = len(stack), piped_openers(bare, a, b)
         if piped:
-            stack += [(False, []) for _, count in piped for _ in range(count)]
+            opened = [(False, []) for _, count in piped for _ in range(count)]
+            piped_groups.update(id(ids) for _, ids in opened)
+            stack += opened
             starts = list(accumulate(count for _, count in piped))
             stages = [start for start, _ in piped]  # built once per pipeline, not per print
 

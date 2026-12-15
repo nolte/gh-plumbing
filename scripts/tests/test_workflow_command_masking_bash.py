@@ -159,15 +159,16 @@ def test_a_file_read_back_is_excused_in_each_form_the_guard_names(comparison, te
 
 
 @pytest.mark.parametrize("text", [
-    'echo x > f; [ -s f ] && echo "$VALUE" | a=1 b tee /dev/stderr > g',
-    'echo x > h; test -s h && x',
-    'echo x > f; if grep -q x f; then x; fi',
-    'echo x > f; while read -r l; do x; done < f',
-    'echo x > f; for l in $(cat f); do x; done',
+    'echo x > f; [ "$(head f)" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; read -r l < f; [ "$l" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; cat f | grep -q x && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; while read -r l; do echo "$VALUE" | dd status=none of=/dev/stderr > g; done <f',
+    'echo x > f; [ "$(<f)" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
 ])
-def test_a_file_read_back_doesnt_rewrite_a_test_or_a_loop_on_a_file(text):
-    # A print a condition on the file guards never went through it (#581).
-    assert READ_BACK.rewritten(text) == text
+def test_a_file_read_back_doesnt_excuse_a_print_a_test_on_the_file_guards(comparison, text):
+    # The rewrite keeps the file's other content: a condition on it holds,
+    # and a print that never went through it stays (#581).
+    assert comparison.excuse(corpus.Case(text)) is None
 
 
 def test_the_gaps_are_told_by_their_names():
