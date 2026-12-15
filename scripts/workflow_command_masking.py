@@ -1346,7 +1346,9 @@ of an unquoted shell heredoc err towards a finding, #515):
     compound opened after a pipe whose closer pipes on (`true | { echo "$V";
     } | sed p > f`): the later stages aren't read for where they send its
     output (`| dd of=/dev/stderr`, `| sh -c 'cat >&2'`), so its prints stay on
-    the log, as before #581 read such a group (ninth review);
+    the log, as before #581 read such a group -- and so does an enclosing
+    group's closer that pipes on (`{ true | { echo "$V"; }; } | sed p > f`,
+    ninth and tenth review);
   * a group's closer that sends the group to `/dev/stdout` or `/dev/fd/1`
     inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
     read as a standard stream, so the enclosing group's file redirect takes
@@ -6114,15 +6116,24 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     # by identity: a later stage after such a group's closer (`} | dd
     # of=/dev/stderr`) isn't read for where it sends its input -- the group's
     # prints stay on the log, as they did before #581 read such a group.
+    # The prints such a group held, wherever they move when it closes: an
+    # enclosing group's closer that pipes on keeps them on the log too (`{
+    # true | { echo "$V"; }; } | dd of=/dev/stderr`, tenth review).
     piped_groups: set[int] = set()
+    piped_prints: set[int] = set()
 
     def close(ids: list[int], closer: str) -> None:
+        if id(ids) in piped_groups:
+            piped_prints.update(ids)
         if closer_streams(closer, backticks, extended):
             streamed.update(ids)
-        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks) \
-                or id(ids) in piped_groups and PIPE.search(unquoted(code_of(closer), backticks=backticks)):
-            (stack[-1][1] if stack else top).extend(ids)
+        holder = stack[-1][1] if stack else top
+        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks):
+            holder.extend(ids)
             return
+        if piped_prints.intersection(ids) and PIPE.search(unquoted(code_of(closer), backticks=backticks)):
+            holder.extend(i for i in ids if i in piped_prints)
+            ids = [i for i in ids if i not in piped_prints]
         for i in ids:
             # A print that sends its own stdout to stderr or a standard stream
             # stays a log print: the group's file redirect doesn't reach it
@@ -6130,7 +6141,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # it there before the print word (`{ >&2 echo "$V"; } > f`, #581).
             if i in streamed or i in logged and sends(commands.get(i, i), logged[i][1]) \
                     and to_std_stream(text[commands.get(i, i):logged[i][1]]):
-                (stack[-1][1] if stack else top).append(i)
+                holder.append(i)
             else:
                 logged.pop(i, None)
 

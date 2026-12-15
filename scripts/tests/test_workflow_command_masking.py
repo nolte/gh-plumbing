@@ -9523,6 +9523,28 @@ def test_issue_581_a_group_opened_after_a_pipe_whose_closer_pipes_on_stays_on_th
     assert "VALUE" in audit_lines([f"true | {group} |& {stage} > f"])
 
 
+@pytest.mark.parametrize("line", [
+    # Tenth review of #581: the prints keep the mark when they move into an
+    # enclosing group, a loop, an `if` or a subshell.
+    '{ true | { echo "$VALUE"; }; } | dd status=none of=/dev/stderr > f',
+    'for x in 1; do true | { echo "$VALUE"; }; done | dd status=none of=/dev/stderr > f',
+    'if true; then true | { echo "$VALUE"; }; fi | dd status=none of=/dev/stderr > f',
+    '{ true | for x in 1; do echo "$VALUE"; done; } | dd status=none of=/dev/stderr > f',
+    '{ { true | { echo "$VALUE"; }; }; } | dd status=none of=/dev/stderr > f',
+    '{ true | { echo "$VALUE"; }; echo a; } | dd status=none of=/dev/stderr > f',
+    '{ true | { echo "$VALUE"; }; } 2>&1 | dd status=none of=/dev/stderr > f',
+    '{ true | { echo "$VALUE"; } | cat; } | dd status=none of=/dev/stderr > f',
+    '( true | { echo "$VALUE"; } ) | dd status=none of=/dev/stderr > f',
+])
+def test_issue_581_a_print_of_a_group_opened_after_a_pipe_stays_marked_in_an_enclosing_group(line):
+    assert "VALUE" in audit_lines([line])
+
+
+def test_issue_581_a_print_of_a_group_opened_after_a_pipe_into_a_file_passes():
+    assert "VALUE" not in audit_lines(['{ true | { echo "$VALUE"; }; } > f'])
+    assert "VALUE" not in audit_lines(['{ true | { echo "$VALUE"; } > g; } | dd status=none of=/dev/stderr > f'])
+
+
 def test_issue_581_a_group_opened_after_a_pipe_whose_closer_pipes_on_is_refused_although_harmless():
     assert "VALUE" in audit_lines(['true | { echo "$VALUE"; } | sed p > f'])
     assert "VALUE" not in audit_lines(['true | { echo "$VALUE"; } > f'])

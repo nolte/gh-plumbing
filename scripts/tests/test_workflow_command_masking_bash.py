@@ -164,6 +164,10 @@ def test_a_file_read_back_is_excused_in_each_form_the_guard_names(comparison, te
     'echo x > f; cat f | grep -q x && echo "$VALUE" | dd status=none of=/dev/stderr > g',
     'echo x > f; while read -r l; do echo "$VALUE" | dd status=none of=/dev/stderr > g; done <f',
     'echo x > f; [ "$(<f)" = x ] && echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    # A read that fails fails after the rewrite too (tenth review of #581).
+    'cat f 2>/dev/null || echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'echo x > f; chmod 000 f; cat f 2>/dev/null || echo "$VALUE" | dd status=none of=/dev/stderr > g',
+    'mkdir f; head f 2>/dev/null || echo "$VALUE" | dd status=none of=/dev/stderr > g',
 ])
 def test_a_file_read_back_doesnt_excuse_a_print_a_test_on_the_file_guards(comparison, text):
     # The rewrite keeps the file's other content: a condition on it holds,
