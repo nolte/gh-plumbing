@@ -140,6 +140,36 @@ def test_a_message_that_names_a_value_is_a_gap_still_open(guard, comparison, tmp
     assert corpus.Comparison(guard, tmp_path, messages=others).run([case]).unexplained == [case]
 
 
+READ_BACK = next(gap for gap in corpus.GAPS if gap.name == "doc-file-read-back")
+
+
+@pytest.mark.parametrize("text", [
+    'true | { echo "$VALUE"; } > h; cat h',
+    'true | { echo "$VALUE"; } > h; tee < h',
+    'true | { echo "$VALUE"; } > h; head h',
+    'true | { echo "$VALUE"; } > h; cp h /dev/stderr',
+    'true | { echo "$VALUE"; } > h; cat h >&2',
+    'true | while true; do echo "$VALUE"; break; done > h; cat h',
+    'true | { echo "$VALUE"; } > h; cat g h 2>/dev/null || cat h',
+])
+def test_a_file_read_back_is_excused_in_each_form_the_guard_names(comparison, text):
+    # The guard's "Not covered": a file written and then printed (#517, #581).
+    assert comparison.findings(text) == []
+    assert comparison.excuse(corpus.Case(text)) == READ_BACK.name
+
+
+@pytest.mark.parametrize("text", [
+    'echo x > f; [ -s f ] && echo "$VALUE" | a=1 b tee /dev/stderr > g',
+    'echo x > h; test -s h && x',
+    'echo x > f; if grep -q x f; then x; fi',
+    'echo x > f; while read -r l; do x; done < f',
+    'echo x > f; for l in $(cat f); do x; done',
+])
+def test_a_file_read_back_doesnt_rewrite_a_test_or_a_loop_on_a_file(text):
+    # A print a condition on the file guards never went through it (#581).
+    assert READ_BACK.rewritten(text) == text
+
+
 def test_the_gaps_are_told_by_their_names():
     names = [entry.name for entry in (*corpus.GAPS, *corpus.MESSAGES)]
     assert len(set(names)) == len(names)

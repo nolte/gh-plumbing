@@ -1328,7 +1328,8 @@ of an unquoted shell heredoc err towards a finding, #515):
     as one with the redirect after the word (`| cat > f`, above); a print
     piped into a command whose word bash expands (`| "$GREP" -q x > f`,
     `| x=$(true) grep q > f`) or after a wrapper's option the guard doesn't
-    know (`| exec -a n grep q > f`, `| env -u x grep q > f`): read as a pipe
+    know (`| exec -a n grep q > f`, `| env -u x grep q > f`), or one with
+    a word `tee` or `cat` anywhere (`| grep -v cat > f`): read as a pipe
     into `tee` or `cat`, failing closed (#581); and a print
     in a group into a file whose command, before or after the print word,
     sends stdout to stderr after sending stderr where stdout goes (`{ 2>&1
@@ -2888,6 +2889,7 @@ def command_word(text: str, bare: str) -> str | None:
     """
     i = 0
     wrapper: str | None = None
+    options = True  # a wrapper's options not yet ended by `--`
     while True:
         if m := LEADING_REDIRECT.match(bare, i):
             target = TARGET_WORD.match(text, m.end())
@@ -2911,18 +2913,33 @@ def command_word(text: str, bare: str) -> str | None:
         if "$" in raw:
             return None
         word = re.sub(r"""\\(.)|["']""", r"\1", raw)
-        if wrapper is not None and word.startswith("-"):
+        if wrapper is not None and options and word.startswith("-"):
             if word == "--":
-                wrapper = "--"
+                options = False
             elif word not in COMMAND_WRAPPERS[wrapper]:
                 return None
             i = w.end()
             continue
-        if word in COMMAND_WRAPPERS:
-            wrapper = word
+        if word.rsplit("/", 1)[-1] in COMMAND_WRAPPERS:
+            wrapper, options = word.rsplit("/", 1)[-1], True
             i = w.end()
             continue
         return word
+
+
+def names_tee_or_cat(text: str) -> bool:
+    """A word of a pipeline stage, its quotes and backslashes removed, names `tee` or `cat` (#581).
+
+    A stage whose command runs another command it names (`time tee`, `nice
+    -n 1 tee`, `stdbuf -o0 tee`, `timeout 5 tee`, `sh -c "tee f"`, `busybox
+    tee`) -- read as one into `tee` or `cat` wherever the word stands,
+    failing closed (`| grep -v cat > f` too).
+    """
+    for w in STAGE_WORD.finditer(text):
+        for word in re.sub(r"""\\(.)|["']""", r"\1", w.group(1)).split():
+            if word.rsplit("/", 1)[-1] in ("tee", "cat"):
+                return True
+    return False
 
 
 def pipes_to_log(text: str, backticks: bool = False) -> bool:
@@ -2933,7 +2950,9 @@ def pipes_to_log(text: str, backticks: bool = False) -> bool:
     `| > f tee /dev/stderr`, #581): the command's word is read after the
     redirects, assignments and wrappers before it (`| x=1 tee`, `| command
     tee`, `| \\tee`, `command_word`), and a stage whose command word the
-    guard can't read that way is read as the log.
+    guard can't read that way is read as the log -- as is one that names
+    `tee` or `cat` anywhere (`| nice tee`, `| sh -c "tee f"`,
+    `names_tee_or_cat`).
     """
     segments = statements_of(text, backticks)
     for i, (_, _, separator) in enumerate(segments[:-1]):
@@ -2943,7 +2962,7 @@ def pipes_to_log(text: str, backticks: bool = False) -> bool:
         if j + 1 < len(segments) and not segments[j][1].strip() and segments[j][2] == "&":
             j += 1  # `|&`, which `statements_of` splits into `|` and `&`
         word = command_word(segments[j][0], segments[j][1])
-        if word is None or word.rsplit("/", 1)[-1] in ("tee", "cat"):
+        if word is None or word.rsplit("/", 1)[-1] in ("tee", "cat") or names_tee_or_cat(segments[j][0]):
             return True
     return False
 

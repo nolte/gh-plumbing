@@ -9490,6 +9490,28 @@ def test_issue_581_a_pipe_into_tee_after_an_assignment_or_wrapper_is_refused(hea
     assert "VALUE" in audit_lines([f"{head}{command} /dev/stderr > f"])
 
 
+@pytest.mark.parametrize("stage", [
+    # Eighth review of #581: a command that runs the `tee` it names.
+    "time tee", "time -p tee", "nice tee", "nice -n 1 tee", "stdbuf -o0 tee", "timeout 5 tee", "setsid tee",
+    'sh -c "tee /dev/stderr"', "busybox tee", "/usr/bin/env tee", "/bin/env -i tee", "env -- x=1 tee",
+])
+@pytest.mark.parametrize("head", ['true | { echo "$VALUE"; } | ', 'echo "$VALUE" | '])
+def test_issue_581_a_pipe_into_a_command_that_runs_tee_is_refused(head, stage):
+    assert "VALUE" in audit_lines([f"{head}{stage} /dev/stderr > f"])
+
+
+@pytest.mark.parametrize("line", [
+    'echo "$VALUE" | env -- -x > f', 'echo "$VALUE" | command -- -v tee > f', 'echo "$VALUE" | exec -- --x > f',
+])
+def test_issue_581_a_wrapper_option_after_its_double_dash_is_read_without_error(line):
+    # After `--` the next word is the command; it raised KeyError before.
+    audit_lines([line])
+
+
+def test_issue_581_a_pipe_into_a_command_naming_cat_is_refused_although_harmless():
+    assert "VALUE" in audit_lines(['echo "$VALUE" | grep -v cat > f'])
+
+
 def test_issue_581_a_pipe_into_builtin_tee_is_refused_although_harmless():
     # `builtin tee` fails (no such builtin): read as `tee`, failing closed.
     assert "VALUE" in audit_lines(['echo "$VALUE" | builtin tee /dev/stderr > f'])
@@ -9505,6 +9527,7 @@ def test_issue_581_a_pipe_into_tee_after_an_assignment_and_a_redirect_is_refused
     ("nohup tee", "tee"), ("exec tee", "tee"), ("command -- tee", "tee"), ('x="a b" tee', "tee"),
     ("a[0]=1 cat", "cat"), ("x=$y grep q", "grep"), ("> f x=1 cat", "cat"), ("grep -q x", "grep"),
     ("x=$(a b) tee", None), ("$c x", None), ("exec -a n tee", None), ("env -u x tee", None), ("`c` x", None),
+    ("/usr/bin/env tee", "tee"), ("env -- x=1 tee", "tee"), ("env -- -x", "-x"), ("command -- -v", "-v"),
 ])
 def test_issue_581_a_stage_command_word_is_read_after_what_bash_skips(text, word):
     assert guard.command_word(text, guard.unquoted(text)) == word

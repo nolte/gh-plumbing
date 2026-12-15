@@ -144,11 +144,15 @@ GAPS = (
     statement("stream-by-command"),
     statement("command-in-variable"),
     # A file written and then printed, as the guard's "Not covered" names it
-    # (#517): any read of a file the body writes (`cat h`, `< h`, `head h`,
-    # `cp h /dev/stderr`, after a group or a pipe too, #581) reads nothing;
-    # its writes (`> h`, `>> h`, `>| h`, `>&h`, `tee [-a] h`) stay.
+    # (#517): a read that prints a file the body writes (`cat h`, `head h`,
+    # `tail h`, `cp h /dev/stderr`, `tee < h`, `$(<h)`, after a group or a
+    # pipe too, #581) reads nothing. Only reads that carry the file to a
+    # command's output: no test (`[ -s h ]`), no `grep -q x h`, no loop's
+    # `done < h` and no `$(cat h)`, whose change would take a print away
+    # that never went through the file.
     Gap("doc-file-read-back", STATEMENTS["file-read-back"],
-        r"""(?<![\w/.$>&'"-])(?<!> )(?<!\| )(?<!tee )(?<!-a )(?<!tee [fgh] )(['"]?)[fgh]\1(?![\w/.-])""",
+        r"""(?:(?<!\(cat )(?<=\bcat )|(?<=\bcat [fgh] )|(?<=\bhead )|(?<=\btail )|(?<=\bcp )|(?<!done < )(?<=[^<]< )"""
+        r"""|(?<=\$\(<)|(?<=[^<$(]<))(['"]?)[fgh]\1(?![\w/.-])""",
         r"\1/dev/null\1", prints=True),
     statement("group-here-string"),
     statement("group-process-substitution"),
