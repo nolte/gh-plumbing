@@ -56,22 +56,32 @@ Not applicable: the guard runs only in this repository's CI.
 
 ## Results
 
-State at hand-back (2026-12-15): commits fccbec3, 09c09cf, e05cfa0, 4621699 on 16eb088;
-an uncommitted fifth change (feeding prints fail closed, review 4) in the worktree; the
-disk holding /tmp filled up (ENOSPC) before it could be committed and verified.
+Final state: commits fccbec3, 09c09cf, e05cfa0, 4621699, a4f1010, 645a911, d1e8d5d on
+16eb088. All checks below on **d1e8d5d** (bash oracle in one fixed directory per worker;
+the earlier per-case temp dirs exhausted /tmp's inodes and were left in place).
 
-- Red runs (on e05cfa0 tests): develop aa9ea55 `43 failed, 56 passed`; base 16eb088
-  `43 failed, 56 passed`; all 32 issue-form tests red on both; head `99 passed`.
-  Uncommitted tests: `124 passed` (`-k issue_581`) on the working tree.
-- Full suite on fccbec3 (before the GAPS removal was counted): `8 failed, 5931 passed in
-  288.79s` — the 8 = the four removed `#581-*` GAPS' "still open" tests; not rerun green yet.
-- Corpus differential fccbec3 vs 16eb088, 20000 each: interpreter diffs 0/0/0/0/0;
-  head-only accepts 5/6/7/10/11, bash prints 1/0/0/0/0, the one excused `doc-listing`
-  (`declare -p VALUE |& case …`; base refused it for `$x`, which bash writes into `f`).
-  Not rerun on the later commits.
-- Corpus head fccbec3 seed 548: exit 0, no FALSE ACCEPT. Other seeds not completed.
-- Guard over `.github/workflows/`: base and head (e05cfa0) both exit 0, "Every log line,
-  env-file and step-summary write in … prints only masked or constrained values."
+- Red runs of the final tests (`-k issue_581`, 162 cases): develop aa9ea55
+  `62 failed, 100 passed`; base 16eb088 `62 failed, 100 passed`; head `162 passed`.
+  All 32 issue-form bodies and all review-found bodies are red on both.
+- Full suite: on a4f1010 `6051 passed in 496.83s`. On d1e8d5d under load average ~20
+  (corpus + differential + review fuzz running): `8 failed, 6081 passed in 1375.37s`;
+  the 8 are `test_issue_560_many_shifts_whose_words_run_on_are_read_in_linear_time`
+  timing bounds (30 s); alone under the same load base 16eb088 fails 5 and head 3 of
+  those 9, i.e. load, not the change. Quiet rerun on d1e8d5d (load ~1.6):
+  `6089 passed in 537.13s`, exit 0.
+- Corpus (`masking_corpus.main`, 20000 each): seeds 548, 5501, 5502, 5731, 5901 all
+  exit 0, no FALSE ACCEPT, no timeout.
+- Differential d1e8d5d vs 16eb088 (20000 each): interpreter diffs 0/0/0/0/0; head-only
+  accepts 4/3/6/8/6, of which bash prints 1/0/0/0/0 -- the one excused `doc-listing`
+  (`declare -p VALUE |& case …`, base refused it for `$x`, which bash writes into `f`);
+  head-only refusals 180/171/149/169/175 (bash prints in 66/70/68/66/75); 0 timeouts.
+- Guard over `.github/workflows/`: base 16eb088 and head d1e8d5d both exit 0, "Every log
+  line, env-file and step-summary write in … prints only masked or constrained values."
+- Replay of every review probe (reviews 1-6, own probes; 9685 bodies) with the bash
+  oracle: 0 BLOCKING, 0 exceptions, 0 slow, 14 accepted by base and head alike
+  (pre-existing, below). Review-7 files: only the file read-back bodies (below).
+- `GAPS`: removed `#581-fd-variable-redirect`, `#581-redirect-first-in-group`,
+  `#581-inner-group-to-stderr`, `#581-pipe-into-group-to-file`; none renamed.
 
 ## Deviations
 
@@ -82,6 +92,8 @@ disk holding /tmp filled up (ENOSPC) before it could be committed and verified.
 | local adaptation | comment 7's cause is the closer's own `>&2`, fixed in `close()`; `pipes_to_log` fixed as well (literal form 8, `\| > f tee /dev/stderr`) |
 | local adaptation | multi-line `redirected_groups` fixed too (same misread, other reader); needed `streamed` there, else the net fix opened `{`/`true \| {`/`echo`/`} >&2`/`} > f` |
 | hand-off (not a structural regression) | `cat >&2 <(printf "$V") \| grep -v q > f` stays accepted (develop identical): `<(` branch, #585's row |
+| local adaptation | a closer piping into a compound (`} \| { : > h; cat; }`) keeps the group's prints on the log, on one line (`close()`) and over lines (`redirected_groups`); also closes the base-identical `{ echo "$V"; } \| { : > h; cat; }`; new harmless refusal `{ echo "$V"; } \| { cat > h; }`, documented and pinned |
+| documented gap (not a regression) | `true \| { echo "$V"; } > h; cat h` (base 2, head 0, bash prints): a file written and read back, already "Not covered" (`echo "$V" > f; cat f`), base accepts every unpiped form of it |
 
 ## Findings
 
@@ -93,5 +105,10 @@ disk holding /tmp filled up (ENOSPC) before it could be committed and verified.
 | pre-existing (base identical): `{`/`true \|`/`{`/`cat; }`/`}`/`echo "$V"`/`g() {`/`true`/`} > f` | review 2 | named under "Not covered" |
 | BLOCKING: `{ echo "$VALUE" \| { cat; } >&2; } > f` class (print feeding a piped group) | review 3, e05cfa0 (since fccbec3) | 4621699 (`feeds` on closer_streams) |
 | NON-BLOCKING: `redirected_groups` quadratic on `} \| } \| … cat >&2` (bash syntax error only) | review 3 | open, not fixed |
-| BLOCKING: `{ echo "$VALUE" \| { true; cat >&2; }; } > f` class (fed group's statements print to stderr) | review 4, 4621699 (since fccbec3) | uncommitted fix: every print feeding a group opened after a pipe stays on the log (as 16eb088 read it); not yet re-reviewed |
+| BLOCKING: `{ echo "$VALUE" \| { true; cat >&2; }; } > f` class (fed group's statements print to stderr) | review 4, 4621699 (since fccbec3) | a4f1010: every print feeding a group opened after a pipe stays on the log (as 16eb088 read it) |
 | pre-existing (base identical): `{ echo "$V" \| ( cat >&2 ); } > f`, pipe at line end then group, `cat >&2 <(…) \| grep -v q > f` | reviews 3/4, own probes | the last handed to #585; others carried to the structural-lexer issue |
+| BLOCKING: closer pipes into a compound whose first statement writes a file (`true \| { echo "$VALUE"; } \| { : > h; cat; }`, 13 bodies; the closer's statement ends at the compound's `;`) | review 5, a4f1010 | 645a911 (`pipes_into_compound` in `close()`) |
+| BLOCKING: same with a pipe in the compound's first statement (`… \| { true \| : > h; cat; }`, 13 bodies) | review 6, 645a911 | d1e8d5d (every stage after the closer; also `redirected_groups` over lines) |
+| no BLOCKING (1853 bodies) | review 7, d1e8d5d | -- |
+| NON-BLOCKING: file read-back `true \| { echo "$V"; } > h; cat h` | review 7 | documented gap, see Deviations |
+| pre-existing (base 0, head 0): `{ >&"2" echo "$V"; } > f`, `echo "$V" {a[0]}> f`, `\| x=1 tee /dev/stderr > f`, `\| command tee /dev/stderr > f`, `cat <<< "$V" \| if : > h; then cat; fi`, pipe at line end then `{ cat; } >&2` inside `} > f`, `{` left open after `&&` over lines, inner group over lines piping into a compound with `cat >&2` inside an outer `} > f` | reviews 5-7, replay | carried to the structural-lexer issue |
