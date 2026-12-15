@@ -9293,6 +9293,12 @@ def test_issue_581_the_forms_without_a_value_pass(lines):
     ["{", ":", "}", 'echo "$VALUE"', "true | {", "cat; } > f2", "f() {", ":", "} > g"],
     ["{", ":", "}", 'echo "$VALUE"', "case x in a|{) :;; esac", "f() {", ":", "} > g"],
     ["x() {", ":", "}", "{", 'echo "$VALUE"', "true | {", "cat", "} > f", "}"],
+    # ... nor where its `}` stands inside a line, so a later closer pairs
+    # with the enclosing `{` (second review of #581).
+    ["{", "true | {", "cat; }", "}", 'echo "$VALUE"', "g() {", "true", "} > f"],
+    ["{", "true | {", "cat", "}; }", 'echo "$VALUE"', "g() {", "true", "} > f"],
+    ["{", "{", "true | {", "cat", "} }", "}", 'echo "$VALUE"', "g() {", "true", "} > f"],
+    ["{", "true | {", "cat; }", "}", 'echo "$VALUE"', "if true; then {", "true", "} > f", "fi"],
 ])
 def test_issue_581_a_print_before_a_group_opened_after_a_pipe_over_lines_is_refused(lines):
     assert value_lines(lines) == [lines.index('echo "$VALUE"') + 1]
@@ -9312,10 +9318,8 @@ def test_issue_581_an_inner_group_after_a_pipe_that_sends_to_stderr_stays_refuse
 
 @pytest.mark.parametrize("lines", [
     # bash writes each into `f` and prints nothing (#581): a group opened
-    # after a pipe holds its prints, as one opened first does.
+    # after a pipe on one line holds its prints, as one opened first does.
     ['true | { echo "$VALUE"; } > f'],
-    ["{", "  true | {", '    echo "$VALUE"', "  }", "} > f"],
-    ["{", "  echo a", "  true | {", "    cat", "  }", '  echo "$VALUE"', "} > f"],
     # A word joined to `{n}` is no descriptor's name: stdout's redirect.
     ['echo "$VALUE" x{n}> f'],
     ['echo "$VALUE" "x"{n}> f'],
@@ -9332,6 +9336,10 @@ def test_issue_581_a_print_bash_sends_into_a_file_passes(lines):
     ['echo "$VALUE" | > f tee g'],
     ['{ 2>&1 >&2 echo "$VALUE"; } > f'],
     ['{ { echo "$VALUE"; } > /dev/stdout; } > f'],
+    # A group over lines whose `{` alone and closer stand around a `{` left
+    # open after a pipe: the closer may be that `{`'s, failing closed.
+    ["{", "  true | {", '    echo "$VALUE"', "  }", "} > f"],
+    ["{", "  echo a", "  true | {", "    cat", "  }", '  echo "$VALUE"', "} > f"],
 ])
 def test_issue_581_a_print_bash_sends_into_a_file_is_refused_although_harmless(lines):
     assert "VALUE" in audit_lines(lines)

@@ -60,7 +60,9 @@ Predicate: EVERY line of a `run:` body that
     group, compound or subshell whose closer sends it there, `{ { echo "$V";
     } >&2; } > f`, `{ ( echo "$V" ) >&2 | grep q > f; } > g`, over lines
     too, #581; a group opened after a pipe, `true | { cat; } > f`, holds the
-    prints after its opener, not those of the stages that feed it, #581;
+    prints after its opener, not those of the stages that feed it, and over
+    lines a `{` left open after a pipe keeps the closers after it from
+    taking the lines before it off the log, #581;
     `{n}> f` opens another descriptor and leaves stdout where it is, #581)
     --, the words of the
     commands it pipes into counting with it, but for a `tee`'s, which name
@@ -760,6 +762,14 @@ Not covered (each would need a parser this script doesn't have):
     (`$(echo $'\\')'`, then `echo "$V" >&2`, `)`) -- the run is read by a
     lighter reader than a line of code, where the same forms are refused
     (#582);
+  * a `{` alone on its line closed by a `}` inside a line (`{`, `cat; }`),
+    in a body with a later group over lines into a file: the lines of such
+    groups are paired by counting `}` at a line's start and `{` alone, so
+    the later closer pairs with an earlier `{` and the lines between are
+    read as the file's (`{`, `true |`, `{`, `cat; }`, `}`, `echo "$V"`, `g()
+    {`, `true`, `} > f`) -- a `{` left open after a pipe on its own line
+    refuses instead (#581); pairing them needs the statement reading of a
+    shared lexer;
   * a leading value the line-start rule can't see: an `echo` whose first word
     is built by a command substitution or a variable holding the whole
     message, and a call site of a helper such as fork-guard's or setup-vale's
@@ -1316,6 +1326,10 @@ of an unquoted shell heredoc err towards a finding, #515):
     inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
     read as a standard stream, so the enclosing group's file redirect takes
     its prints off the log no more than a print's own `> /dev/stdout` (#581);
+  * a group over lines into a file with a `{` left open after a pipe on a
+    line inside it (`{`, `true | {`, `echo "$V"`, `}`, `} > f`): its closer
+    may be that `{`'s, as lines are counted by a `}` at their start, so it
+    takes no line off the log (#581);
 
   * a print whose stdout bash sends to a file or nowhere through a redirect
     the guard reads as the log: `1> f`, `&> f`, `>& f` and `>&-` (`1>> f`,
@@ -6239,24 +6253,18 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     # finds it without walking back (#520): with net[j] the `}` lines less
     # the `{` lines in units[:j], it is the last `{` line j <= k with
     # net[j] == net[k + 1].
-    # A `{` a pipe feeds, left open on its line (`true | {`), counts as an
-    # opener too, on its own level, but one that covers nothing: the closer
-    # that finds it as the last opener on its level takes no line off the
-    # log, and an earlier `{` alone on that level, closed already, isn't
-    # taken for its opener (#581). Failing closed where it isn't a group's
-    # (`case x in a|{)`): it only shadows.
-    net, alone, phantom = [0], {}, set()
+    # A `{` a pipe feeds, left open on its line (`true | {`), is no alone `{`
+    # and isn't counted, as before; but a closer whose `{`-alone opener lies
+    # before such a line, and itself after it, may be that `{`'s and not the
+    # alone one's: it takes no line off the log, failing closed (#581).
+    net, alone, fed = [0], {}, [0]
     inside, inside_sh, inside_env, inside_summary = ([0] * len(units) for _ in range(4))
     for j, unit in enumerate(units):
         stripped = unit.text.strip()
         if stripped == "{":
             alone.setdefault(net[-1], []).append(j)
-        fed = piped_braces(unit.text) if unit.lang == "sh" and not is_comment(unit.text) else 0
-        level = net[-1] + stripped.startswith("}")
-        for n in range(fed):
-            alone.setdefault(level - n, []).append(j)
-            phantom.add(j)
-        net.append(level - (stripped == "{") - fed)
+        net.append(net[-1] + stripped.startswith("}") - (stripped == "{"))
+        fed.append(fed[-1] + bool(unit.lang == "sh" and not is_comment(unit.text) and piped_braces(unit.text)))
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
@@ -6273,7 +6281,7 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         logged = pipes_to_log(unit.text) or reaches_log(unit.text)
         openers = alone.get(net[k + 1], [])
         at = bisect_right(openers, k) - 1
-        if at >= 0 and openers[at] + 1 < k and openers[at] not in phantom:
+        if at >= 0 and openers[at] + 1 < k and fed[k] == fed[openers[at] + 1]:
             # The lines between, marked on difference arrays: nested groups
             # cover each line once, not once per group (#520).
             j = openers[at]
