@@ -9354,6 +9354,48 @@ def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_is_refused_althou
     assert "VALUE" in audit_lines([line])
 
 
+@pytest.mark.parametrize("lines", [
+    # The closer's statement ends at the compound's first `;` (fifth review
+    # of #581): `} | { : > h` read as a file write.
+    ['true | { echo "$VALUE"; } | { : > h; cat; }'],
+    ['true | for x in 1; do echo "$VALUE"; done | { : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | if : > h; then cat; fi'],
+    ['true | { echo "$VALUE"; } | { : > h && cat; }'],
+    ['true | { echo "$VALUE"; } | { : > h & cat; }'],
+    ['true | { echo "$VALUE"; } |& { : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | while : > h; do cat; break; done'],
+    ['true | { echo "$VALUE"; } | { { : > h; cat; }; }'],
+    ['true | { echo "$VALUE"; } | { : > h', 'cat; }'],
+    ['true | { echo "$VALUE"; } | { : > h', 'cat', '}'],
+    ['true | if true; then echo "$VALUE"; fi | { : > h; cat; }'],
+    ['true | while true; do echo "$VALUE"; break; done | { : > h; cat; }'],
+    ['{ echo "$VALUE"; } | { : > h; cat; }'],
+    ['( echo "$VALUE" ) | { : > h; cat; }'],
+    ['{ true | { echo "$VALUE"; } | { : > h; cat >&2; }; } > f'],
+    ['{ true | { echo "$VALUE"; } | { : > h; cat; } >&2; } > f'],
+])
+def test_issue_581_a_print_a_closer_pipes_into_a_compound_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_581_a_print_a_closer_pipes_into_a_compound_is_refused_although_harmless():
+    # bash writes the value into `h`; where the compound sends it isn't read.
+    assert "VALUE" in audit_lines(['{ echo "$VALUE"; } | { cat > h; }'])
+
+
+@pytest.mark.parametrize("closer, into", [
+    ("} | { : > h", True),
+    ("} |& if : > h", True),
+    ("} | ! { cat", True),
+    ("} | ", True),
+    ("} | cat > h", False),
+    ("} > h", False),
+    ('} | grep "{" > h', False),
+])
+def test_issue_581_a_closer_piped_into_a_compound_is_told(closer, into):
+    assert guard.pipes_into_compound(closer) is into
+
+
 def test_issue_581_a_line_of_groups_opened_after_pipes_is_read_in_linear_time():
     start = time.monotonic()
     assert audit_lines(["true" + ' | { echo "$VALUE"' * 3000])

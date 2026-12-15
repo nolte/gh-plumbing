@@ -1327,7 +1327,11 @@ of an unquoted shell heredoc err towards a finding, #515):
   * a print that feeds a group, compound or subshell opened after a pipe
     inside a group into a file (`{ echo "$V" | { cat; }; } > f`): what the
     fed group does with its input isn't read, so the print stays on the log
-    (#581), as it was read before;
+    (#581), as it was read before; and a group, loop or subshell whose
+    closer pipes into a compound command (`{ echo "$V"; } | { cat > f; }`,
+    `done | if ...`): its statement ends at the compound's first `;`, so
+    where the compound sends the group's output isn't read and its prints
+    stay on the log (#581, fifth review);
   * a group's closer that sends the group to `/dev/stdout` or `/dev/fd/1`
     inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
     read as a standard stream, so the enclosing group's file redirect takes
@@ -5630,6 +5634,25 @@ def closer_streams(closer: str, backticks: bool = False, extended: bool = True) 
     return to_std_stream(closer) and reaches_log(closer, backticks, extended)
 
 
+def pipes_into_compound(closer: str, backticks: bool = False) -> bool:
+    """A group's closer pipes into a compound command whose end its statement doesn't reach (#581).
+
+    `closer` is the text of the closer's statement only, up to the next `;`,
+    `&&`, `||`, `&` or parenthesis: in `} | { : > h; cat; }` it is `} | {
+    : > h`, whose last command reads as a file write although the group's
+    `cat` prints to the log. What the compound does with the group's output
+    isn't read: failing closed, the group's prints stay on the log -- as they
+    do for a pipe that ends the statement (`} |` then `( cat )`).
+    """
+    pipes = list(PIPE.finditer(unquoted(code_of(closer), backticks=backticks)))
+    if not pipes:
+        return False
+    tail = closer[pipes[-1].end():].removeprefix("&").split()
+    while tail and tail[0] in ("!", "time"):
+        tail = tail[1:]
+    return not tail or tail[0] in OPENERS or tail[0].startswith(("{", "("))
+
+
 def last_command(text: str, backticks: bool = False) -> str:
     """The last command of a shell pipeline: the text after its last `|` (or `|&`).
 
@@ -6008,7 +6031,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     def close(ids: list[int], closer: str) -> None:
         if closer_streams(closer, backticks, extended):
             streamed.update(ids)
-        if reaches_log(closer, backticks, extended):
+        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks):
             (stack[-1][1] if stack else top).extend(ids)
             return
         for i in ids:
