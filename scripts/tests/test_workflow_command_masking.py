@@ -9159,3 +9159,69 @@ def test_issue_582_an_expansion_left_open_is_read_in_linear_time():
 ])
 def test_issue_582_a_print_bash_keeps_off_the_log_is_refused_although_harmless(lines):
     assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    # Inside double quotes a `'` in the word of a `-`, `+` or `=` is a
+    # character: bash expands the value in it (#582).
+    ['x=; echo "a ${x:-\'$VALUE\'}"'],
+    ['x=; echo "a ${x:-\'}$VALUE\'}"'],
+    ['x=; echo "a ${x:+\'$VALUE\'}"'],
+    ['x=; echo "a ${x+\'$VALUE\'}"'],
+    ['x=; echo "a ${x:=\'$VALUE\'}"'],
+    ['x=', 'echo "a ${x:-\'}" "$VALUE" "\'}" >&2'],
+    ["x=; printf 'v %s\\n' \"${x:-'}\" \"$VALUE\" \"'}\""],
+    ['x=; echo a"${x:-\'}"$VALUE"\'}"'],
+])
+def test_issue_582_a_value_in_single_quotes_of_a_double_quoted_default_word_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    # Outside double quotes the `'...'` quotes; a `?` word and a pattern
+    # read their single quotes as quotes in double quotes too (#582).
+    ["x=; echo a ${x:-'$VALUE'}"],
+    ['x=; echo "a ${x:?\'}$VALUE\'}"'],
+    ['x=a; echo "a ${x/a/\'$VALUE\'}"'],
+    ['x=a; echo "a ${x#\'$VALUE\'}"'],
+])
+def test_issue_582_a_value_in_single_quotes_bash_keeps_literal_passes(lines):
+    assert not audit_lines(lines)
+
+
+def value_lines(lines: list[str]) -> list[int]:
+    """The lines of a body refused for `VALUE`, 1-based."""
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted({f["line"] for f in guard.audit_body(body, entries=()) if f["message"].split("`")[1] == "VALUE"})
+
+
+@pytest.mark.parametrize("lines", [
+    # A comment in a substitution over heredoc lines runs to the line end,
+    # a `)` in it included (#582).
+    ["cat > f <<EOF", "$(", "# )", 'echo "$VALUE" >&2', ")", "EOF"],
+    ["cat > f <<EOF", "$(echo a # )", 'echo "$VALUE" >&2', ")", "EOF"],
+    # Where the guard can't tell its close, every line to the heredoc's end
+    # is read as the log, failing closed (#582).
+    ["cat > f <<EOF", "$(", "case a in a) true;; esac", 'echo "$VALUE" >&2', ")", "EOF"],
+    ["cat > f <<EOF", "$("] + ["true"] * 60 + ['echo "$VALUE" >&2', ")", "EOF"],
+])
+def test_issue_582_a_print_in_a_substitution_over_heredoc_lines_is_refused(lines):
+    assert value_lines(lines) == [lines.index('echo "$VALUE" >&2') + 1]
+
+
+@pytest.mark.parametrize("lines", [
+    # A comment's value in such a substitution is no print; a run that
+    # closes ends before the heredoc's text (#582).
+    ["cat > f <<EOF", "$(", "echo a # $VALUE", ")", "EOF"],
+    ["cat > f <<EOF", "$(echo a)", "# $VALUE )", "EOF"],
+    ["cat > f <<EOF", "$(", "true", ")", "$VALUE", "EOF"],
+])
+def test_issue_582_a_value_a_substitution_over_heredoc_lines_does_not_print_passes(lines):
+    assert not audit_lines(lines)
+
+
+def test_issue_582_a_value_in_a_substitution_over_heredoc_lines_the_guard_cannot_close_is_refused_although_harmless():
+    # The `case` hides the close: the value is read as the log, though bash
+    # writes it into `f` (#582).
+    lines = ["cat > f <<EOF", "$(", 'case a in a) echo "$VALUE";; esac', ")", "EOF"]
+    assert value_lines(lines) == [3]

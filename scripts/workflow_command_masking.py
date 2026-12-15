@@ -337,7 +337,12 @@ writes an env file makes the line a log or env-file line, read whole --
 such a print to stderr by the line-start rule too --, and one that writes
 the summary a summary line; a `$(` or backtick such a line leaves open
 goes on over the heredoc's lines to its close, each of them read so
-(`$(`, then `echo "$V" >&2`, then `)`, #582). In a backtick substitution
+(`$(`, then `echo "$V" >&2`, then `)`, #582), a comment in it running to
+its line's end (`$(echo a # )`); where the guard can't tell the close --
+a `case` in it or more than JOINED_LINES lines -- every line to the
+heredoc's end is read so. Inside double quotes the word of a `${x:-...}`,
+`${x+...}` or `${x=...}` expands with its single quotes as characters
+(`"${x:-'$V'}"`, #582). In a backtick substitution
 a `\\$` is a `$`, as bash reads it there (`` x=`echo "\\$V" >&2` ``,
 #582). A `${...}`, a `$(...)` and a `<(...)` or `>(...)` end at the
 closer outside their quotes (`${x:-'}'}`, `<(echo "a ) $V")`, `$(:
@@ -1283,6 +1288,10 @@ of an unquoted shell heredoc err towards a finding, #515):
     stderr (`cat > f 2>&1 <<E`, then `$(`, `echo "$V" >&2`, `)`; then
     `` `echo "\\$V" >&2` ``, #582): read as a log line, as such a
     substitution on one line always was;
+  * a line with a value in a substitution over lines of an unquoted heredoc
+    whose close the guard can't tell -- a `case` in it, or more than
+    JOINED_LINES lines -- printed or not (`cat > f <<E`, then `$(`, `case a
+    in a) echo "$V";; esac`, `)`, #582): read as a log line, failing closed;
 
   * a print whose stdout bash sends to a file or nowhere through a redirect
     the guard reads as the log: `1> f`, `&> f`, `>& f` and `>&-` (`1>> f`,
@@ -1873,6 +1882,10 @@ PY_INTERPRETER = re.compile(r"\b(?:python|pypy)[0-9.]*\b")
 JS_INTERPRETER = re.compile(r"\b(?:node|deno|bun)\b")
 # `$name`, `${name...}`, `$1`; `${{` is an expression, `${#` a length.
 SHELL_REF = re.compile(r"\$(?:\{(?!\{)(#?)([A-Za-z_][A-Za-z0-9_]*|[0-9])([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]))")
+# The operator of a `${name...}` whose word is expanded as text: `-`, `+`,
+# `=`, each also after a `:` -- not `?`, whose word is an error message, nor a
+# pattern's.
+DEFAULT_WORD = re.compile(r":?[-+=]")
 # `$(shown "$x")`, `$(shown "${x}")`, `$(shown "$1")`.
 SHELL_MASKED = re.compile(r"""\$\(shown "\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"\)""")
 MASKED_ASSIGNMENT = re.compile(r"""^"?\$\(shown "\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"\)"?$""")
@@ -6954,54 +6967,74 @@ def _ansi_close(text: str) -> int:
     return -1
 
 
-def left_open(text: str) -> bool:
-    """A line of a heredoc the shell expands leaves a `$(` or backtick substitution open at its end (#582)."""
-    return any(end == len(text) for _, _, end in substitutions(text, heredoc=True))
-
-
-def heredoc_substitution_runs(units: list[Logical]) -> list[tuple[list[int], str]]:
-    """(units, text) of each run of lines of a heredoc the shell expands that a `$(` or backtick goes on over (#582).
+def heredoc_substitution_runs(units: list[Logical]) -> list[tuple[list[int], str, bool]]:
+    """(units, text, unread) of each run of lines of a heredoc the shell expands that a `$(` or backtick goes on over (#582).
 
     bash reads such a substitution to its close over the line ends, each a
     statement's end in it (`$(`, then `echo "$V" >&2`, then `)`); the
     guard reads a heredoc's lines one by one. The run's lines are joined at
-    `;`, up to the line that closes it, the heredoc's last, or JOINED_LINES
-    lines.
+    `;`, each without its comment (`$(echo a # )`), read as shell from the
+    `$(` on (`context_scan`), up to the line that closes it or the heredoc's
+    last. Where the guard can't tell that close -- a `case` in it, whose
+    patterns end in `)`, or more than JOINED_LINES lines -- the run goes on to
+    the heredoc's last line and is `unread`: every line of it is read as a
+    sink, failing closed as the code's own reading does.
     """
-    out: list[tuple[list[int], str]] = []
+    out: list[tuple[list[int], str, bool]] = []
     run: list[int] = []
-    text = ""
+    text, stack, unread = "", (), False
+
+    def close() -> None:
+        nonlocal run
+        out.append((run, text, unread))
+        run = []
+
     for k, unit in enumerate(units):
         heredoc = unit.lang == "sh-heredoc" and unit.expands
         if run and (not heredoc or unit.origin != units[run[0]].origin):
-            out.append((run, text))
-            run = []
+            close()
         if not heredoc:
             continue
         if run:
             run.append(k)
-            text += ";" + unit.text
-        elif left_open(unit.text):
-            run, text = [k], unit.text
-            continue
+            if unread:
+                continue
+            stack, cut = context_scan(unit.text, stack)
+            text += ";" + (unit.text if cut is None else unit.text[:cut])
         else:
+            # The first substitution the line leaves open, read as shell
+            # from its `$(` or backtick on: a comment in it runs to the line
+            # end, a `)` in that included (`$(echo a # )`).
+            # Each is read to its own end only, so a line is read once.
+            for kind, start, end in substitutions(unit.text, heredoc=True):
+                begin = start - (2 if kind == "$" else 1)
+                if not context_scan(unit.text[begin:end + 1])[0]:
+                    continue
+                stack, cut = context_scan(unit.text[begin:])
+                if stack:
+                    run = [k]
+                    text = unit.text if cut is None else unit.text[:begin + cut]
+                    unread = False
+                    break
             continue
-        if not left_open(text) or len(run) > JOINED_LINES:
-            out.append((run, text))
-            run = []
+        if re.search(r"(?:^|[\s;&|(])case\s", text) or len(run) > JOINED_LINES:
+            unread = True
+        elif not stack:
+            close()
     if run:
-        out.append((run, text))
+        close()
     return out
 
 
 def sink_units(units: list[Logical]) -> set[int]:
     """Indices of units that emit a command, write an env file or print to the log."""
     redirected, sinks, _, _ = redirected_groups(units)
-    for run, text in heredoc_substitution_runs(units):
+    for run, text, unread in heredoc_substitution_runs(units):
         # A substitution over lines of a heredoc the shell expands (#582):
-        # where it prints to stderr or writes an env file, each of its lines
-        # is a sink, read whole, as one line of it is below.
-        if substituted_log_prints(text, heredoc=True) or any(
+        # where it prints to stderr or writes an env file -- or the guard
+        # can't tell where it ends -- each of its lines is a sink, read
+        # whole, as one line of it is below.
+        if unread or substituted_log_prints(text, heredoc=True) or any(
                 ENV_FILE.search(body) for body in substitution_bodies(text, heredoc=True)):
             sinks.update(run)
     groups = ClosedGroups(units)
@@ -7076,7 +7109,9 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
     apart, so its names are read as expanded (errs towards a finding).
     A `${...}` ends at the `}` that closes it outside its quotes, as bash
     reads it (`${x:-'}'}`, `_brace_end`), and its modifier is read for
-    names to there (#582). Inside a backtick substitution bash takes `\\$`
+    names to there (#582) -- inside double quotes the word of a `-`, `+` or
+    `=` with its single quotes as characters, as bash expands it
+    (`"${x:-'$V'}"`, #582). Inside a backtick substitution bash takes `\\$`
     for a `$` (`` `echo "\\$V"` ``): read as an expansion there (#582).
     """
     text = SUMMARY_FILE.sub("", ENV_FILE.sub("", text))
@@ -7119,7 +7154,10 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
                     # where none does, to the first `}`, as before #582.
                     close = ends[i] if i in ends else _brace_end(text, i, ends)
                     end = max(end, close or end)
-                    refs += shell_refs(text[m.start(3):end - 1], mask, heredoc)
+                    # Inside double quotes a `'` in the word of a `-`, `+`
+                    # or `=` is a character: `"${x:-'$V'}"` expands `$V`.
+                    literal = heredoc or (quote == '"' and DEFAULT_WORD.match(m.group(3)) is not None)
+                    refs += shell_refs(text[m.start(3):end - 1], mask, literal)
                 else:
                     refs.append((m.group(4), False, False))
                 i = end
