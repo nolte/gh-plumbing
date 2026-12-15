@@ -9304,6 +9304,40 @@ def test_issue_581_a_print_before_a_group_opened_after_a_pipe_over_lines_is_refu
     assert value_lines(lines) == [lines.index('echo "$VALUE"') + 1]
 
 
+@pytest.mark.parametrize("line", [
+    # A print feeding a group opened after a pipe goes where that group's
+    # closer sends its output (third review of #581; refused before #581,
+    # its groups read in the wrong pairs).
+    '{ echo "$VALUE" | { cat; } >&2; } > f',
+    '{ echo "$VALUE" |& { cat; } > /dev/stderr; } > f',
+    '{ echo "$VALUE" | for i in 1; do cat; done >&2; } > f',
+    '{ echo "$VALUE" | case a in a) cat;; esac >&2; } > f',
+    '{ echo "$VALUE" | if true; then cat; fi >&2; } > f',
+    '{ echo "$VALUE" | { cat | { cat; }; } >&2; } > f',
+    '{ echo "$VALUE" | { cat; } | sed p >&2; } > f',
+    '{ echo "$VALUE" | { cat; } | tee /dev/stderr; } > f',
+    '{ echo "$VALUE" | { cat; } | { cat; } >&2; } > f',
+    '{ { echo "$VALUE"; } | { cat; } >&2; } > f',
+    '{ ( echo "$VALUE" ) | { cat; } >&2; } > f',
+    '{ cat <(echo "$VALUE") | { cat; } >&2; } > f',
+    '{ true | { echo "$VALUE"; } | { cat; } >&2; } > f',
+    '{ true | { echo "$VALUE" | { cat; } >&2; }; } > f',
+    'while true; do echo "$VALUE" | { cat; } >&2; break; done > f',
+    '{ echo "$VALUE" | ( cat ) >&2; } > f',
+])
+def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_to_stderr_is_refused(line):
+    assert "VALUE" in audit_lines([line])
+
+
+@pytest.mark.parametrize("line", [
+    '{ echo "$VALUE" | { cat; } > g; } > f',
+    '{ echo "$VALUE" | { cat; }; } > f',
+])
+def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_into_a_file_passes(line):
+    # bash writes the value into `f` or `g` and prints nothing (#581).
+    assert audit_lines([line]) == []
+
+
 def test_issue_581_a_line_of_groups_opened_after_pipes_is_read_in_linear_time():
     start = time.monotonic()
     assert audit_lines(["true" + ' | { echo "$VALUE"' * 3000])

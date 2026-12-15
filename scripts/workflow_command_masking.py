@@ -60,7 +60,9 @@ Predicate: EVERY line of a `run:` body that
     group, compound or subshell whose closer sends it there, `{ { echo "$V";
     } >&2; } > f`, `{ ( echo "$V" ) >&2 | grep q > f; } > g`, over lines
     too, #581; a group opened after a pipe, `true | { cat; } > f`, holds the
-    prints after its opener, not those of the stages that feed it, and over
+    prints after its opener, not those of the stages that feed it, which go
+    where its closer sends its output, `{ echo "$V" | { cat; } >&2; } > f`,
+    and over
     lines a `{` left open after a pipe keeps the closers after it from
     taking the lines before it off the log, #581;
     `{n}> f` opens another descriptor and leaves stdout where it is, #581)
@@ -5999,9 +6001,16 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     # echo "$V"; } >&2; } > f`, #581).
     streamed: set[int] = set()
 
+    # The prints that feed a group opened after a pipe, by the group's list:
+    # held by the group around them, but sent where this group sends its
+    # output (`{ echo "$V" | { cat; } >&2; } > f`, #581).
+    feeds: dict[int, list[int]] = {}
+
     def close(ids: list[int], closer: str) -> None:
         if closer_streams(closer, backticks, extended):
             streamed.update(ids)
+            streamed.update(feeds.get(id(ids), ()))
+        feeds.pop(id(ids), None)
         if reaches_log(closer, backticks, extended):
             (stack[-1][1] if stack else top).extend(ids)
             return
@@ -6016,6 +6025,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             else:
                 logged.pop(i, None)
 
+    carried: list[int] = []
     fed: set[int] | None = None  # the inputs that feed a closer, read once (#517)
     fed_logs = False
     for n, (a, b, sep) in enumerate(pieces):
@@ -6023,11 +6033,19 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         readers: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
         ends: list[int] | None = None
         reach = a
+        # (where, print) of every print the pipeline holds or passes on: a
+        # subshell closed just before it (`( echo "$V" ) | { cat`) and a
+        # group it closes, with the prints that fed them.
+        here: list[tuple[int, int]] = [(a, i) for i in carried]
+        carried = []
         for c in range(closes):
             if not stack or stack[-1][0]:
                 break  # opened on an earlier line, or not a group the line opened
             # Only the last closer of `} }` carries the segment's redirect.
-            close(stack.pop()[1], text[a:b] if c == closes - 1 else "")
+            ids = stack.pop()[1]
+            passed = [*ids, *feeds.get(id(ids), ())]
+            close(ids, text[a:b] if c == closes - 1 else "")
+            here += [(a, i) for i in passed]
         stack += [(False, []) for _ in range(opens)]
         # A group opened in a later stage of the pipeline (`true | { cat`,
         # #581) holds the prints after its opener, not those before it,
@@ -6091,6 +6109,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 reach = max(reach, stop)
                 logged[at] = (m, stop)
                 holder(at).append(at)
+                here.append((at, at))
         for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
             if kind == "<":
@@ -6121,11 +6140,22 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 if at not in logged:
                     logged[at] = (PrintWord(m.group(1), at, start + m.end()), start + end)
                     holder(start).append(at)
+                    here.append((start, at))
+        # A group opened after a pipe is fed by every print of the stages
+        # before its own: where its closer sends its output to stderr or a
+        # standard stream, so does it theirs (#581).
+        for (start, _), count, last in zip(piped, starts if piped else (), range(len(piped))):
+            for k in range(depth + count - piped[last][1], depth + count):
+                feeds[id(stack[k][1])] = [i for at, i in here if at < start]
         if sep == "(":
             stack.append((True, []))
+            if PIPE.search(bare, a, b) and re.search(r"\|&?\s*$", bare[a:b]):
+                feeds[id(stack[-1][1])] = [i for _, i in here]  # `echo "$V" | ( cat ) >&2`
         elif sep == ")" and stack and stack[-1][0]:
             after = pieces[n + 1] if n + 1 < len(pieces) else (b, b, "")
-            close(stack.pop()[1], text[after[0]:after[1]])
+            ids = stack.pop()[1]
+            carried = [*ids, *feeds.get(id(ids), ())]
+            close(ids, text[after[0]:after[1]])
     return [logged[i] for i in sorted(logged)]
 
 
