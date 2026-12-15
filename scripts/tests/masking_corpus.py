@@ -151,7 +151,8 @@ GAPS = (
     # (#517): a read of a file the body writes (`cat h`, `head h`, `tail h`,
     # `cp h /dev/stderr`, `< h`, `$(<h)`, after a group or a pipe too, #581)
     # reads the file without the value, taken out of it in place just
-    # before. Its other content, its existence and its mode stay, so a test,
+    # before (on the same inode, through its links). Its other content, its
+    # existence and its mode stay, so a test,
     # a loop or a failed read takes the branches it took (`[ "$(head h)" = x
     # ]`, `done < h`, `cat h || ...`): only a print that went through the
     # file goes away.
@@ -159,7 +160,8 @@ GAPS = (
     Gap("doc-file-read-back", STATEMENTS["file-read-back"],
         r"""(?:(?<=\bcat )|(?<=\bcat [fgh] )|(?<=\bhead )|(?<=\btail )|(?<=\bcp )|(?<=[^<]<)|(?<=[^<]< )"""
         r"""|(?<=[^<]<  ))(['"]?)([fgh])\1(?![\w/.-])""",
-        rf'"$(sed -i s/{MARKER}// \1\2\1 2>/dev/null; echo \1\2\1)"', prints=True, rereads=False),
+        rf'"$({{ t=$(sed s/{MARKER}// \1\2\1) && printf "%s\\n" "$t" > \1\2\1; }} 2>/dev/null; echo \1\2\1)"',
+        prints=True, rereads=False),
     statement("group-here-string"),
     statement("group-process-substitution"),
     statement("function-input"),
