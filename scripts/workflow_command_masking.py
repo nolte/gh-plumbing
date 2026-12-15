@@ -5514,14 +5514,15 @@ def piped_openers(bare: str, a: int, b: int) -> list[tuple[int, int]]:
     return out
 
 
-def command_start(bare: str, a: int, at: int) -> int:
-    """Where the command of a print at `at` starts in its pipeline `bare[a:...]`: after the last pipe before it (#581).
+def command_start(pipes: list[int], a: int, at: int) -> int:
+    """Where the command of a print at `at` starts in its pipeline from `a`: after the last pipe before it (#581).
 
-    The redirects and words before the print's own word are its command's
-    too (`>&2 echo "$V"`, `> >(cat >&2) echo "$V"`).
+    `pipes`: where each pipe of the pipeline ends, in order, read once per
+    pipeline. The redirects and words before the print's own word are its
+    command's too (`>&2 echo "$V"`, `> >(cat >&2) echo "$V"`).
     """
-    pipes = [m.end() for m in PIPE.finditer(bare, a, at)]
-    return pipes[-1] if pipes else a
+    i = bisect_right(pipes, at)
+    return pipes[i - 1] if i else a
 
 
 # Where a command ends on a line for `assignments`: at an operator, and at a
@@ -6021,12 +6022,13 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         if piped:
             stack += [(False, []) for _, count in piped for _ in range(count)]
             starts = list(accumulate(count for _, count in piped))
+            stages = [start for start, _ in piped]  # built once per pipeline, not per print
 
         def holder(at: int) -> list[int]:
             """The list of the group that holds a print at `at` of this pipeline."""
             n = depth
             if piped:
-                i = bisect_right([start for start, _ in piped], at)
+                i = bisect_right(stages, at)
                 n += starts[i - 1] if i else 0
             return stack[n - 1][1] if n else top
 
@@ -6041,9 +6043,10 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             own = prints[bisect_left(print_starts, a):bisect_left(print_starts, b)]
             found = {p.start(1): p for p in [*print_words(text, a, b), *own] if a <= p.start(1) < b}
             pipes, statement_end = NextMatch(PIPE, bare, b), NextMatch(STATEMENT_END, bare, b)
+            pipe_ends = [p.end() for p in PIPE.finditer(bare, a, b)]
             for at in sorted(found):
                 m = found[at]
-                commands[at] = command_start(bare, a, at)
+                commands[at] = command_start(pipe_ends, a, at)
                 if not logs:
                     # A pipeline whose last command writes a file: a print in
                     # a stage before it that sends its own stdout to stderr,
@@ -6237,16 +6240,23 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     # the `{` lines in units[:j], it is the last `{` line j <= k with
     # net[j] == net[k + 1].
     # A `{` a pipe feeds, left open on its line (`true | {`), counts as an
-    # opener too, never as an alone one: its `}` closes it, not the alone `{`
-    # of an enclosing group (#581).
-    net, alone = [0], {}
+    # opener too, on its own level, but one that covers nothing: the closer
+    # that finds it as the last opener on its level takes no line off the
+    # log, and an earlier `{` alone on that level, closed already, isn't
+    # taken for its opener (#581). Failing closed where it isn't a group's
+    # (`case x in a|{)`): it only shadows.
+    net, alone, phantom = [0], {}, set()
     inside, inside_sh, inside_env, inside_summary = ([0] * len(units) for _ in range(4))
     for j, unit in enumerate(units):
         stripped = unit.text.strip()
         if stripped == "{":
             alone.setdefault(net[-1], []).append(j)
         fed = piped_braces(unit.text) if unit.lang == "sh" and not is_comment(unit.text) else 0
-        net.append(net[-1] + stripped.startswith("}") - (stripped == "{") - fed)
+        level = net[-1] + stripped.startswith("}")
+        for n in range(fed):
+            alone.setdefault(level - n, []).append(j)
+            phantom.add(j)
+        net.append(level - (stripped == "{") - fed)
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
@@ -6263,7 +6273,7 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         logged = pipes_to_log(unit.text) or reaches_log(unit.text)
         openers = alone.get(net[k + 1], [])
         at = bisect_right(openers, k) - 1
-        if at >= 0 and openers[at] + 1 < k:
+        if at >= 0 and openers[at] + 1 < k and openers[at] not in phantom:
             # The lines between, marked on difference arrays: nested groups
             # cover each line once, not once per group (#520).
             j = openers[at]

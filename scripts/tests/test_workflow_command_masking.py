@@ -9283,6 +9283,27 @@ def test_issue_581_the_forms_without_a_value_pass(lines):
     assert audit_lines(lines) == []
 
 
+@pytest.mark.parametrize("lines", [
+    # A `{` after a pipe left open on its line is no alone `{`: its closer
+    # takes no line off the log, nor is an earlier group, closed already,
+    # read as its opener (review of #581: the value on line 4 was lost).
+    ["{", "echo a", "}", 'echo "$VALUE"', "true | {", "cat", "} > f"],
+    ["{", "echo a", "}", 'echo "$VALUE"', "true |& {", "cat", "} >> f"],
+    ["{", "echo a", "}", 'echo "$VALUE"', "true | { cat", "} > f; echo"],
+    ["{", ":", "}", 'echo "$VALUE"', "true | {", "cat; } > f2", "f() {", ":", "} > g"],
+    ["{", ":", "}", 'echo "$VALUE"', "case x in a|{) :;; esac", "f() {", ":", "} > g"],
+    ["x() {", ":", "}", "{", 'echo "$VALUE"', "true | {", "cat", "} > f", "}"],
+])
+def test_issue_581_a_print_before_a_group_opened_after_a_pipe_over_lines_is_refused(lines):
+    assert value_lines(lines) == [lines.index('echo "$VALUE"') + 1]
+
+
+def test_issue_581_a_line_of_groups_opened_after_pipes_is_read_in_linear_time():
+    start = time.monotonic()
+    assert audit_lines(["true" + ' | { echo "$VALUE"' * 3000])
+    assert time.monotonic() - start < 20
+
+
 def test_issue_581_an_inner_group_after_a_pipe_that_sends_to_stderr_stays_refused():
     # Refused before #581 too, as its `{` after the pipe went unread; read
     # as a group now, its closer's `>&2` keeps it on the log (#581).
