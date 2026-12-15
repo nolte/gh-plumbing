@@ -9225,3 +9225,121 @@ def test_issue_582_a_value_in_a_substitution_over_heredoc_lines_the_guard_cannot
     # writes it into `f` (#582).
     lines = ["cat > f <<EOF", "$(", 'case a in a) echo "$VALUE";; esac', ")", "EOF"]
     assert value_lines(lines) == [3]
+
+
+# #581: a group's or a descriptor's redirect the guard read as taking a print
+# off the log that bash still sends there. Each body prints the value under
+# `bash -eo pipefail`.
+ISSUE_581_REFUSED = [
+    # A redirect before the print word is the print's own.
+    ['{ >&2 echo "$VALUE"; } > f'],
+    ['( >&2 echo "$VALUE" ) > f'],
+    ['if true; then >&2 echo "$VALUE"; fi > f'],
+    ['{ > /dev/stderr echo "$VALUE"; } > f'],
+    ['{ > >(cat >&2) echo "v=$VALUE"; } > f'],
+    ['>&2 echo "$VALUE" | grep -v q > f'],
+    # An inner group, compound or subshell whose closer sends it to stderr.
+    ['{ { echo "$VALUE"; } >&2; } > f'],
+    ['{ { echo "$VALUE"; } | cat >&2; } > f'],
+    ['{ { echo "$VALUE"; } | tee /dev/stderr; } > f'],
+    ['{ while true; do echo "v=$VALUE"; break; done >&2; } > f'],
+    ['until while true; do echo "v=$VALUE"; break; done >&2; do :; done > f'],
+    ['if while true; do echo "v=$VALUE"; break; done >&2; then :; fi > f'],
+    ['(echo "v=$VALUE") >&2 | > f cat'],
+    ['(echo "v=$VALUE") >&2 | grep -v q > f'],
+    ['{ echo "$VALUE"; } >&2 | grep -v q > f'],
+    ['{ { echo "$VALUE"; } >&2 | grep -v q > f; } > g'],
+    ["{", "  {", '    echo "$VALUE"', "  } >&2", "} > f"],
+    ["{", "  {", '    echo "$VALUE"', "  } | cat >&2", "} > f"],
+    ["{", "  while true; do", '    echo "$VALUE"; break', "  done >&2", "} > f"],
+    ["{", "  (", '    echo "$VALUE"', "  ) >&2", "} > f"],
+    # A group opened after a pipe is closed by its own closer.
+    ['{ echo "$VALUE"; true | { cat; } > f; }'],
+    ['if true; then echo "$VALUE"; true | { cat; } > f; fi'],
+    ['for i in 1; do echo "$VALUE"; true | { cat; } > f; done'],
+    ['case a in a) echo "$VALUE"; true | { cat; } > f;; esac'],
+    ['{ echo "$VALUE"; true |& { cat; } > f; }'],
+    ["{", '  echo "$VALUE"', "  true | {", "    cat", "  } > f", "}"],
+    ["{", '  echo "$VALUE"', "  true | { cat", "  } > f", "}"],
+    # `{n}>` opens another descriptor: stdout stays on the log.
+    ['echo "$VALUE" {n}> f'],
+    ['echo "$VALUE" {fd}>> f'],
+    ['{ echo "$VALUE"; } {n}> f'],
+    # A redirect before the command a print pipes into.
+    ["cat >&2 <(printf '%s\\n' \"$VALUE\") | > f cat"],
+    ['echo "$VALUE" | > f tee /dev/stderr'],
+]
+
+
+@pytest.mark.parametrize("lines", ISSUE_581_REFUSED)
+def test_issue_581_a_print_a_redirect_sends_to_the_log_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+# `'v=%s'`: a `'%s'` first is a leading value of its own.
+@pytest.mark.parametrize("lines", [[line.replace("$VALUE", "a").replace("'%s", "'v=%s") for line in lines]
+                                   for lines in ISSUE_581_REFUSED])
+def test_issue_581_the_forms_without_a_value_pass(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_581_an_inner_group_after_a_pipe_that_sends_to_stderr_stays_refused():
+    # Refused before #581 too, as its `{` after the pipe went unread; read
+    # as a group now, its closer's `>&2` keeps it on the log (#581).
+    assert "VALUE" in audit_lines(["{", "  true | {", '    echo "$VALUE"', "  } >&2", "} > f"])
+
+
+@pytest.mark.parametrize("lines", [
+    # bash writes each into `f` and prints nothing (#581): a group opened
+    # after a pipe holds its prints, as one opened first does.
+    ['true | { echo "$VALUE"; } > f'],
+    ["{", "  true | {", '    echo "$VALUE"', "  }", "} > f"],
+    ["{", "  echo a", "  true | {", "    cat", "  }", '  echo "$VALUE"', "} > f"],
+    # A word joined to `{n}` is no descriptor's name: stdout's redirect.
+    ['echo "$VALUE" x{n}> f'],
+    ['echo "$VALUE" "x"{n}> f'],
+    ['echo "$VALUE" ${n}> f'],
+    ['echo "$VALUE" a\\ {n}> f'],
+])
+def test_issue_581_a_print_bash_sends_into_a_file_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    # Refused although harmless: bash writes the value into `f` (#581).
+    ['echo "$VALUE" | > f cat'],
+    ['echo "$VALUE" | > f tee g'],
+    ['{ 2>&1 >&2 echo "$VALUE"; } > f'],
+    ['{ { echo "$VALUE"; } > /dev/stdout; } > f'],
+])
+def test_issue_581_a_print_bash_sends_into_a_file_is_refused_although_harmless(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("text, dest", [
+    ('echo "$V" {n}> f', "log"),
+    ('echo "$V" {n}>> f > g', "file"),
+    ('echo "$V" x{n}> f', "file"),
+    ('echo "$V" "x"{n}> f', "file"),
+    ('echo "$V" ${n}> f', "file"),
+    ('echo "$V" a\\ {n}> f', "file"),
+])
+def test_issue_581_a_descriptor_a_variable_names_is_no_stdout_redirect(text, dest):
+    assert guard.destination(text) == dest
+
+
+@pytest.mark.parametrize("text, logs", [
+    ("echo a | > f cat", True),
+    ("echo a | 2>/dev/null >> f tee g", True),
+    ("echo a | > >(cat) tee g", True),
+    ("echo a | > f grep q", False),
+    ("echo a | grep q > f", False),
+])
+def test_issue_581_a_pipe_into_cat_or_tee_is_read_after_the_redirects_before_it(text, logs):
+    assert guard.pipes_to_log(text) is logs
+
+
+def test_issue_581_a_group_opened_after_a_pipe_is_read_at_its_stage():
+    bare = guard.unquoted("true | { cat | while read x")
+    assert guard.segment_role(bare) == (0, 0)
+    assert guard.piped_openers(bare, 0, len(bare)) == [(6, 1), (14, 1)]

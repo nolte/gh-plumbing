@@ -134,15 +134,6 @@ STATEMENTS = {
     "program-message": 'cat "$VALUE" || true',
 }
 
-# One redirect before a command, its target a word or a process substitution.
-_REDIRECT = r"(?:\d|&|\{\w+\})?[<>][<>&|]*[ \t]*(?:[<>]?\([^()\n]*\)|(?:\\\n)?[^\s()<>;&|]+)(?:[ \t]|\\\n)+"
-_COMPOUND = (r"(?:\{\s(?:(?!\{\s).)*?\}|if\s(?:(?!\bif\s).)*?\bfi\b|case\s(?:(?!\bcase\s).)*?\besac\b"
-             r"|(?:for|while|until)\s(?:(?!\b(?:for|while|until)\s).)*?\bdone\b)")
-_CLOSER = r"(?:\}|\)|\b(?:fi|done|esac)\b)"
-# What follows a group's closer and sends the group's output to stderr.
-_TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
-              r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
-
 GAPS = (
     Gap("doc-quote-in-backtick", ': "`: "`"; echo "$VALUE"', r"`: \"`", "`:`"),
     Gap("doc-redirect-split", 'echo "$VALUE" > /dev/null >\\\n&2', r">\\\n&", ">&"),
@@ -170,14 +161,6 @@ GAPS = (
     statement("select-menu"),
     statement("symlink"),
     statement("program-message"),
-    # Found by this corpus.
-    Gap("#581-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
-    Gap("#581-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
-        rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),
-    Gap("#581-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
-        rf"({_CLOSER}{_TO_STDERR}.{{0,200}}?{_CLOSER})[ \t]+1?>[>|]?(?=[ \t]*[\"']?(?:\w|/dev/null))", r"\1 | cat >"),
-    Gap("#581-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
-        rf"(\|&?\s*){_COMPOUND}", r"\1cat > /dev/null"),
 )
 # A message swallows no other one, and no line after its own text. A command's
 # name may hold a line end and a colon.
