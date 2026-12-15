@@ -9330,12 +9330,28 @@ def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_to_stderr_is_refu
 
 
 @pytest.mark.parametrize("line", [
+    # What the fed group does with its input isn't read (fourth review of
+    # #581): a print that feeds it stays on the log, failing closed.
+    '{ echo "$VALUE" | { true; cat >&2; }; } > f',
+    '{ echo "$VALUE" | { ( cat ) >&2; }; } > f',
+    '{ echo "$VALUE" | { true && cat >&2; }; } > f',
+    '{ echo "$VALUE" | if true; then true; cat >&2; fi; } > f',
+    '{ echo "$VALUE" | case a in a) true; cat >&2;; esac; } > f',
+    '{ { true; echo "$VALUE" | { true; cat >&2; }; }; } > f',
+    '{ true | { echo "$VALUE" | { true; cat >&2; }; }; } > f',
+])
+def test_issue_581_a_print_feeding_a_group_whose_statements_print_to_stderr_is_refused(line):
+    assert "VALUE" in audit_lines([line])
+
+
+@pytest.mark.parametrize("line", [
+    # Refused although harmless, as before #581: bash writes the value into
+    # `f` or `g`.
     '{ echo "$VALUE" | { cat; } > g; } > f',
     '{ echo "$VALUE" | { cat; }; } > f',
 ])
-def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_into_a_file_passes(line):
-    # bash writes the value into `f` or `g` and prints nothing (#581).
-    assert audit_lines([line]) == []
+def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_is_refused_although_harmless(line):
+    assert "VALUE" in audit_lines([line])
 
 
 def test_issue_581_a_line_of_groups_opened_after_pipes_is_read_in_linear_time():
