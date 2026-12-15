@@ -86,18 +86,30 @@ None. Answered at the plan gate 2026-12-14: requirement artifact written from th
 
 | Member | Specialist | Check | Actual output |
 |---|---|---|---|
+| #582 | no matching specialised agent — lane agent implemented inline (masking guard has no named specialist) | cause measured before edit (6 forms, per `.audits/issue-orchestrate/582/analysis.md`) | (1) continues_line True vs read_apart False; (2) process_substitutions ends at 14 not 23; (3) SHELL_REF stops at `'}'`; (4) heredoc continuation ends at `E`; (5) sink_units read lines singly; (6) backtick `\$` gives [] |
+| #582 | — | red on develop copy aa9ea55 | `21 failed, 12 passed` (b2c7758 tests); d26c146 tests: `10 failed, 10 passed` vs develop, `13 failed, 7 passed` vs b2c7758 |
+| #582 | — | full suite, integration tip ea3ed9a + Not-covered doc | `5939 passed in 280.39s (0:04:40)` |
+| #582 | — | corpus differential seeds 548/5501/5502/5731/5901, 20000 each (verifier diff.py, d26c146 vs aa9ea55) | interpreter diffs 0/0/0/0/0; head-only accepts bash prints 3/4/1/5/2, all 15 excused by existing GAPS after removing the #582 confounder (#581-fd-variable-redirect 7, doc-group-process-substitution 2, doc-inner-shell, doc-environment, doc-select-menu, doc-file-read-back, doc-trap, doc-other-here-string 1 each); develop-only accepts bash prints 63/64/69/58/66 |
+| #582 | — | guard over `.github/workflows/`, integration tip | `Every log line, env-file and step-summary write in . prints only masked or constrained values.` exit 0 (develop identical) |
+| #582 | — | GAPS | six `#582-…` entries and `doc-quoted-paren-in-substitution` removed; all their forms refused (verifier round 2) |
 
 ## Deviations
 
 | Member | Kind | What changed |
 |---|---|---|
+| #582 | local adaptation | inline implementation, no specialist dispatch; `_unquoted` fix also closes the #520 gap `doc-quoted-paren-in-substitution` (same class, same reader); `left_open` removed, heredoc `$(` runs read via `context_scan` with fail-closed to heredoc end on `case` / > JOINED_LINES; harmless refusal pinned (stderr redirect of a heredoc opener, `case` run) |
 
 ## Requirement coverage
 
 | Member | Covered or fallback | Coverage check or the requirement it added |
 |---|---|---|
+| #582 | covered | R1–R6 via `issue_582` tests (refusals, after= tests, reader tests, harmless pins); R1 remainder N1 listed under Not covered; R7 belongs to #586 |
 
 ## Findings
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| #582 V1 BLOCKING (b2c7758): `x=; echo "a ${x:-'}$VALUE'}"` accepted on head, refused on develop, bash prints `a '}SECRETX'` | member-slice verifier r1 | fixed in d26c146 (`DEFAULT_WORD` in `shell_refs`); verifier r2: all 33 bash-printing operator cells refused | reproduced by orchestrator via CLI on scratch wfrepo: head exit 0 → after fix exit 1, develop exit 1 | — |
+| #582 V2 (R4): heredoc `$(` run with `# )`, `$(echo a # )`, `case`, > 50 lines accepted after GAPS entry removal | member-slice verifier r1 | fixed in d26c146; verifier r2: all refused | verifier probes u1–u4 | — |
+| #582 N1 non-blocking, pre-existing (develop identical): heredoc `$(` run ends early on nested heredoc, `${x:-)}`, `$'\')'`; code context refuses the same forms | member-slice verifier r2 | documented under Not covered (#582 bullet); evidence for the structural-cause issue (one shared lexer) | reproduced by orchestrator: `cat > f <<EOF\n$(cat <<X\n)\nX\necho "$VALUE" >&2)\nEOF` head exit 0, develop exit 0, bash prints SECRETX | structural-cause issue (bundle step) |
+| #582 notes, pre-existing (develop identical): `"a $(echo "${x:-'$V'}")"`, `${x[0]:-'$V'}`, `: "${x:?$V}"` on stderr, `tee >(cat >&2) <<< "$V"`, `diff <(echo a) <(echo "$V")`, `{ echo "$V"; } >&2 \| > f cat` | member-slice verifier r1/r2 | out of #582 scope; carried into the structural-cause issue | verifier probes t*.txt, u*.txt | structural-cause issue (bundle step) |

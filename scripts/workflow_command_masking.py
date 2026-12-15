@@ -746,6 +746,14 @@ Not covered (each would need a parser this script doesn't have):
     pattern's `)` from the substitution's close needs reading the `case`'s
     words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
+  * a `$(` run on the lines of an unquoted shell heredoc that ends before
+    bash's close, so the fail-closed reading to the heredoc's end doesn't
+    apply: a heredoc opened inside the run (`$(cat <<X`, then `)`, `X`,
+    `echo "$V" >&2)`), a `)` in a parameter expansion's word (`$(echo
+    ${x:-)} "$V" >&2)`) and a `)` after an escaped quote in `$'...'`
+    (`$(echo $'\\')'`, then `echo "$V" >&2`, `)`) -- the run is read by a
+    lighter reader than a line of code, where the same forms are refused
+    (#582);
   * a leading value the line-start rule can't see: an `echo` whose first word
     is built by a command substitution or a variable holding the whole
     message, and a call site of a helper such as fork-guard's or setup-vale's
