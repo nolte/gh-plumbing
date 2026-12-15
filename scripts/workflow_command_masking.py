@@ -1329,9 +1329,10 @@ of an unquoted shell heredoc err towards a finding, #515):
     fed group does with its input isn't read, so the print stays on the log
     (#581), as it was read before; and a group, loop or subshell whose
     closer pipes into a compound command (`{ echo "$V"; } | { cat > f; }`,
-    `done | if ...`): its statement ends at the compound's first `;`, so
-    where the compound sends the group's output isn't read and its prints
-    stay on the log (#581, fifth review);
+    `done | if ...`): its statement ends at the compound's first `;` or
+    pipe, so where the compound sends the group's output isn't read and its
+    prints stay on the log, on one line or over lines (`{`, `echo "$V"`,
+    `} | { cat > f; }`) (#581, fifth and sixth review);
   * a group's closer that sends the group to `/dev/stdout` or `/dev/fd/1`
     inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
     read as a standard stream, so the enclosing group's file redirect takes
@@ -5645,12 +5646,16 @@ def pipes_into_compound(closer: str, backticks: bool = False) -> bool:
     do for a pipe that ends the statement (`} |` then `( cat )`).
     """
     pipes = list(PIPE.finditer(unquoted(code_of(closer), backticks=backticks)))
-    if not pipes:
-        return False
-    tail = closer[pipes[-1].end():].removeprefix("&").split()
-    while tail and tail[0] in ("!", "time"):
-        tail = tail[1:]
-    return not tail or tail[0] in OPENERS or tail[0].startswith(("{", "("))
+    # Any stage after the closer: the compound's own first statement may
+    # hold a pipe (`} | { true | : > h`).
+    for k, pipe in enumerate(pipes):
+        stop = pipes[k + 1].start() if k + 1 < len(pipes) else len(closer)
+        words = closer[pipe.end():stop].removeprefix("&").split()
+        while words and words[0] in ("!", "time"):
+            words = words[1:]
+        if not words or words[0] in OPENERS or words[0].startswith(("{", "(")):
+            return True
+    return False
 
 
 def last_command(text: str, backticks: bool = False) -> str:
@@ -6332,7 +6337,9 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         # a shell line's print is unread; a Python or Node line's stdout is
         # read as reaching the log all the same.
         piped_closer = PIPE.search(unquoted(unit.text)) is not None
-        logged = pipes_to_log(unit.text) or reaches_log(unit.text)
+        # Into a compound (`} | { : > h; cat; }`): where it sends the
+        # group's output isn't read, failing closed (#581).
+        logged = pipes_to_log(unit.text) or reaches_log(unit.text) or pipes_into_compound(unit.text)
         openers = alone.get(net[k + 1], [])
         at = bisect_right(openers, k) - 1
         if at >= 0 and openers[at] + 1 < k and fed[k] == fed[openers[at] + 1]:

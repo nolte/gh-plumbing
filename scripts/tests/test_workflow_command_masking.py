@@ -9373,6 +9373,20 @@ def test_issue_581_a_print_feeding_a_group_opened_after_a_pipe_is_refused_althou
     ['( echo "$VALUE" ) | { : > h; cat; }'],
     ['{ true | { echo "$VALUE"; } | { : > h; cat >&2; }; } > f'],
     ['{ true | { echo "$VALUE"; } | { : > h; cat; } >&2; } > f'],
+    # Sixth review: the compound's first statement holds a pipe of its own.
+    ['true | { echo "$VALUE"; } | { true | : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | { true |& : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | while true | : > h; do cat; break; done'],
+    ['true | { echo "$VALUE"; } | if true | : > h; then cat; fi'],
+    ['true | { echo "$VALUE"; } | { true | : > h', 'cat; }'],
+    ['true | { echo "$VALUE"; } | { "true" | : > h; cat; }'],
+    ['true | { echo "$VALUE"; } | { true | > h :; cat; }'],
+    ['true | { echo "$VALUE"; } | { true | : > h; cat; } | cat'],
+    ['true | { echo "$VALUE"; } | { true | : > h; cat >&2; }'],
+    ['true | ( echo "$VALUE" ) | { true | : > h; cat; }'],
+    # A `{`-alone group over lines whose closer pipes into a compound.
+    ['{', 'echo "$VALUE"', '} | { : > h; cat; }'],
+    ['{', 'echo "$VALUE"', '} | { true | : > h; cat; }'],
 ])
 def test_issue_581_a_print_a_closer_pipes_into_a_compound_is_refused(lines):
     assert "VALUE" in audit_lines(lines)
@@ -9391,6 +9405,8 @@ def test_issue_581_a_print_a_closer_pipes_into_a_compound_is_refused_although_ha
     ("} | cat > h", False),
     ("} > h", False),
     ('} | grep "{" > h', False),
+    ("} | { true | : > h", True),
+    ("} | cat; { x; }", False),
 ])
 def test_issue_581_a_closer_piped_into_a_compound_is_told(closer, into):
     assert guard.pipes_into_compound(closer) is into
