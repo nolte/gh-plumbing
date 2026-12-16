@@ -1066,11 +1066,13 @@ Not covered (each would need a parser this script doesn't have):
     since `while read ...; done <<< "$V"` reads the same way (#517) -- one
     whose closer's redirect or pipe sends it to stderr is read (`( cat )
     <<< "$V" >&2`, `| { cat; } >&2`, #585), but not one an enclosing group
-    sends there (`{ ( cat ) <<< "$V"; } >&2`), nor where the closer's pipe
-    goes on on the next line (`( cat ) <<< "$V" |`, then `cat >&2`), nor
-    one whose group prints to stderr only from a substitution in it (`{
-    x=$(cat >&2); } <<< "$V" > f`): the closer's statement is read on its
-    line, and a group's commands by their own redirects (#585);
+    sends there (`{ ( cat ) <<< "$V"; } >&2`) or a `cat` prints from a
+    `<(...)` (`cat <( ( cat ) <<< "$V" ) >&2`), nor where the closer's pipe,
+    or a group a later stage opens, goes on on the next line (`( cat ) <<<
+    "$V" |`, then `cat >&2`; `| { cat`, then `} >&2`), nor one whose group
+    prints to stderr only from a substitution in it (`{ x=$(cat >&2); } <<<
+    "$V" > f`): the closer's statement is read on its line, and a group's
+    commands by their own redirects (#585);
   * an env file or the summary named in a spelling ENV_FILE and
     SUMMARY_FILE don't read on a group's closer or a `tee` (`} >>
     ""$GITHUB_STEP_SUMMARY`, `| tee -a ""$GITHUB_STEP_SUMMARY`): read as
@@ -3249,19 +3251,21 @@ def fed_statement_end(text: str, at: int) -> int:
     only up to the input, a redirect after it went unread. A group,
     compound or subshell a later stage opens is read to its closer, its
     `;` inside it (`| ( cat >&2 )`, `| { cat; } >&2`, `| while read l; do
-    ...; done >&2`, review of #585); failing closed, so is a subshell the
-    input stands in (`( ( cat ) <<< "$V" ) >&2`).
+    ...; done >&2`, `| case x in x) cat;; esac >&2`, reviews of #585);
+    failing closed, so is a subshell the input stands in (`( ( cat ) <<< "$V"
+    ) >&2`): a `)` no `(` after the input opened -- that subshell's, or a
+    `case` pattern's -- ends nothing.
     """
     bare = unquoted(text)
-    depth, start = 0, at
+    depth, parens, start = 0, 0, at
     for m in PIPELINE_SPLIT.finditer(bare, at):
         opens, closes = segment_role(bare[start:m.start()])
         depth += opens - closes + sum(count for _, count in piped_openers(bare, start, m.start()))
         if m.group() == "(":
-            depth += 1
+            parens += 1
         elif m.group() == ")":
-            depth -= 1
-        elif depth <= 0:
+            parens = max(parens - 1, 0)
+        elif depth <= 0 and not parens:
             return m.start()
         start = m.end()
     return len(text)

@@ -9627,6 +9627,11 @@ ISSUE_585_REFUSED = [
     ['( cat ) <<< "$VALUE" 2>&1 | (cat >&2)'],
     ['x=$( ( cat ) <<< "$VALUE" | (cat >&2))'],
     ['( ( cat ) <<< "$VALUE" ) >&2'],
+    # ... and a `case` there, whose pattern's `)` ends nothing (third review).
+    ['( cat ) <<< "$VALUE" | case x in x) cat;; esac >&2'],
+    ['{ cat; } <<< "$VALUE" | case x in x) cat;; esac >&2'],
+    ['( cat ) <<< "$VALUE" | { case x in x) cat;; esac; } >&2'],
+    ['( cat ) <<< "$VALUE" | case x in (x) cat;; esac >&2'],
     # A print to stderr in a `<(...)` inside a command substitution.
     ['y=$(cat <(echo "$VALUE" >&2))'],
     ['y=$(cat <(echo "$VALUE" 1>&2))'],
@@ -9740,6 +9745,8 @@ def test_issue_585_the_forms_without_a_value_pass(lines):
     ['( cat ) <<< "$VALUE" | grep q > f'],
     ['( cat ) <<< "$VALUE" > f; echo b >&2'],
     ['( cat ) <<< "$VALUE" | ( cat ) > f; ( echo b >&2 )'],
+    ['( ( cat ) <<< "$VALUE" ) > f; echo b >&2'],
+    ['( cat ) <<< "$VALUE" > f; case x in x) echo b >&2;; esac'],
     # On the pipeline's last stage cat's redirects in their order send its
     # stdout into the file, as a print's do (`echo "$VALUE" >&2 > f`).
     ['cat <(echo "$VALUE") >&2 > f'],
@@ -9813,6 +9820,7 @@ def test_issue_585_a_group_fed_on_its_closer_inside_a_substitution_is_told(text,
     ('( cat ) <<< "$V" | while read l; do echo "$l"; done >&2 && x', '( cat ) <<< "$V" | while read l; do echo "$l"; done >&2'),
     ('( ( cat ) <<< "$V" ) >&2; echo a', '( ( cat ) <<< "$V" ) >&2'),
     ('{ ( cat ) <<< "$V"; } >&2', '{ ( cat ) <<< "$V"'),
+    ('( cat ) <<< "$V" | case x in x) cat;; esac >&2; y', '( cat ) <<< "$V" | case x in x) cat;; esac >&2'),
 ])
 def test_issue_585_a_fed_closer_is_read_to_its_statement_end(text, end):
     assert text[:guard.fed_statement_end(text, guard.closer_fed(text)[-1])].rstrip() == end
