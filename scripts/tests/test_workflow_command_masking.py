@@ -9608,6 +9608,16 @@ ISSUE_585_REFUSED = [
     ['cat <( ( cat >&2 ) <<< "$VALUE")'],
     ['mapfile -t a < <( ( cat >&2 ) <<< "$VALUE")'],
     ["x=$(", "  { cat >&2; } <<< \"$VALUE\"; echo a", ")"],
+    # ... and a group whose closer, after the input, sends it there (review
+    # of #585): the closer's redirects and pipes are read to the statement's end.
+    ['( cat ) <<< "$VALUE" >&2'],
+    ['{ cat; } <<< "$VALUE" >&2; echo a'],
+    ['{ cat; } <<< "$VALUE" > /dev/stderr'],
+    ['( cat ) < <(echo "$VALUE") >&2'],
+    ['( cat ) <<< "$VALUE" | cat >&2'],
+    ['( cat ) <<< "$VALUE" | tee /dev/stderr > f'],
+    ['x=$( ( cat ) <<< "$VALUE" >&2 )'],
+    ['x=$( ( cat ) <<< "$VALUE" | cat >&2 )'],
     # A print to stderr in a `<(...)` inside a command substitution.
     ['y=$(cat <(echo "$VALUE" >&2))'],
     ['y=$(cat <(echo "$VALUE" 1>&2))'],
@@ -9625,12 +9635,24 @@ ISSUE_585_REFUSED = [
     ['y=$(cat <(if true; then echo "$VALUE"; fi >&2))'],
     ['y=$(cat <(cat <<< "$VALUE" >&2))'],
     ['y=$(cat <(echo "$VALUE" >&2)) # c'],
+    ['y=$(cat <(x=$(echo "$VALUE" >&2)))'],
+    ['y=$(true <(x=$(echo "$VALUE" >&2)))'],
     # ... and in a `<(...)` no `cat` reads, by a group's or compound's closer.
     ['true <( { echo "$VALUE"; } >&2)'],
     ['mapfile -t a < <( { echo "$VALUE"; } >&2)'],
     ['mapfile -t a < <( ( echo "$VALUE" ) >&2)'],
     ['mapfile -t a < <(if true; then echo "$VALUE"; fi >&2)'],
     ['x=$(true <( { echo "$VALUE"; } >&2))'],
+    # ... also where a group around the statement sends its stdout into a
+    # file (review of #585).
+    ['{ true <( { echo "$VALUE"; } >&2); } > f'],
+    ['{ mapfile -t a < <( { echo "$VALUE"; } >&2); } > f'],
+    ['{ mapfile -t a < <(exec >&2; echo "$VALUE"); } > f'],
+    ['{ cat <( { echo "$VALUE"; } >&2); } > f'],
+    ['( cat <( { echo "$VALUE"; } >&2) ) > f'],
+    ['for i in 1; do cat <( { echo "$VALUE"; } >&2); done > f'],
+    ['{ cat <(exec >&2; echo "$VALUE"); } > f'],
+    ['{ cat <(cat <(echo "$VALUE") >&2); } > f'],
     # `cat`'s own redirect sends what it prints from a `<(...)`, whatever the
     # group around it or the pipeline's last command does with its stdout.
     ['{ cat <(echo "$VALUE") >&2; } > f'],
@@ -9695,6 +9717,13 @@ def test_issue_585_the_forms_without_a_value_pass(lines):
     ['mapfile -t a < <(echo "$VALUE")'],
     ['x=$( { cat; } <<< "$VALUE")'],
     ['x=$( ( cat ) <<< "$VALUE" > f)'],
+    ['( cat ) <<< "$VALUE" | grep q > f'],
+    ['( cat ) <<< "$VALUE" > f; echo b >&2'],
+    # On the pipeline's last stage cat's redirects in their order send its
+    # stdout into the file, as a print's do (`echo "$VALUE" >&2 > f`).
+    ['cat <(echo "$VALUE") >&2 > f'],
+    ['cat >&2 <(echo "$VALUE") > f; echo a'],
+    ['{ cat <(echo "$VALUE") >&2 > g; } > f'],
 ])
 def test_issue_585_a_print_bash_keeps_off_the_log_passes(lines):
     assert audit_lines(lines) == []
@@ -9707,6 +9736,10 @@ def test_issue_585_a_print_bash_keeps_off_the_log_passes(lines):
     ['mapfile -t a < <(echo "$VALUE"; echo b >&2)'],
     ['y=$(cat <(echo "$VALUE"; echo b >&2))'],
     ['cat <(echo "$VALUE"; echo b >&2) | grep q > f'],
+    ['{ cat <(echo "$VALUE"; echo b >&2); } > f'],
+    # A line holding a group fed on its closer inside a substitution counts
+    # whole, as one holding it outside does.
+    ['x=$(true <( ( cat >&2 ) <<< a)); echo "$VALUE" > f'],
     # ... and `2>&1 >&2` on cat or a print inside one reads as stderr, as it
     # does on a print (`echo "$VALUE" 2>&1 >&2 | grep q > f`).
     ['y=$(cat <(echo "$VALUE" 2>&1 >&2))'],
@@ -9742,6 +9775,9 @@ def test_issue_585_a_captured_body_sending_to_stderr_in_a_process_substitution_i
     ('cat <( { cat >&2; } < <(echo "$V"))', True),
     ('x=$(y=$( ( cat >&2 ) <<< "$V"))', True),
     ('x=$( ( cat ) <<< "$V")', False),
+    ('x=$( ( cat ) <<< "$V" >&2)', True),
+    ('x=$( ( cat ) <<< "$V" | cat >&2)', True),
+    ('x=$( ( cat ) <<< "$V" > f; echo b >&2)', False),
     ('x=$(cat >&2 <<< "$V")', False),
     ('( cat >&2 ) <<< "$V"', False),
     ('echo "$( : ) <<< ( cat >&2 )"', False),
