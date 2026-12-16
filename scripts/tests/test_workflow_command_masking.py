@@ -9618,6 +9618,15 @@ ISSUE_585_REFUSED = [
     ['( cat ) <<< "$VALUE" | tee /dev/stderr > f'],
     ['x=$( ( cat ) <<< "$VALUE" >&2 )'],
     ['x=$( ( cat ) <<< "$VALUE" | cat >&2 )'],
+    # ... a later stage's group, compound or subshell read to its closer
+    # (second review of #585).
+    ['( cat ) <<< "$VALUE" | ( cat >&2 )'],
+    ['( cat ) <<< "$VALUE" | (cat) >&2'],
+    ['{ cat; } <<< "$VALUE" | { cat; } >&2'],
+    ['( cat ) <<< "$VALUE" | if true; then cat; fi >&2'],
+    ['( cat ) <<< "$VALUE" 2>&1 | (cat >&2)'],
+    ['x=$( ( cat ) <<< "$VALUE" | (cat >&2))'],
+    ['( ( cat ) <<< "$VALUE" ) >&2'],
     # A print to stderr in a `<(...)` inside a command substitution.
     ['y=$(cat <(echo "$VALUE" >&2))'],
     ['y=$(cat <(echo "$VALUE" 1>&2))'],
@@ -9637,6 +9646,17 @@ ISSUE_585_REFUSED = [
     ['y=$(cat <(echo "$VALUE" >&2)) # c'],
     ['y=$(cat <(x=$(echo "$VALUE" >&2)))'],
     ['y=$(true <(x=$(echo "$VALUE" >&2)))'],
+    # ... any print a substitution inside a process substitution sends to
+    # stderr, at any depth (second review of #585).
+    ['y=$(true <(x=$(>&2 echo "$VALUE")))'],
+    ['true <(x=$(>&2 echo "$VALUE")) > f'],
+    ['{ cat <(x=$(>&2 echo "$VALUE")); } > f'],
+    ['y=$(cat <(x=$( { echo "$VALUE"; } >&2)))'],
+    ['y=$(cat <(x=$( ( echo "$VALUE" ) >&2)))'],
+    ['y=$(cat <(x=$(if true; then echo "$VALUE"; fi >&2)))'],
+    ['y=$(cat <(x=$(cat <(echo "$VALUE") >&2)))'],
+    ['y=$(cat <(x=$(exec >&2; echo "$VALUE")))'],
+    ['y=$(cat <(cat <(x=$( { echo "$VALUE"; } >&2))))'],
     # ... and in a `<(...)` no `cat` reads, by a group's or compound's closer.
     ['true <( { echo "$VALUE"; } >&2)'],
     ['mapfile -t a < <( { echo "$VALUE"; } >&2)'],
@@ -9719,6 +9739,7 @@ def test_issue_585_the_forms_without_a_value_pass(lines):
     ['x=$( ( cat ) <<< "$VALUE" > f)'],
     ['( cat ) <<< "$VALUE" | grep q > f'],
     ['( cat ) <<< "$VALUE" > f; echo b >&2'],
+    ['( cat ) <<< "$VALUE" | ( cat ) > f; ( echo b >&2 )'],
     # On the pipeline's last stage cat's redirects in their order send its
     # stdout into the file, as a print's do (`echo "$VALUE" >&2 > f`).
     ['cat <(echo "$VALUE") >&2 > f'],
@@ -9784,6 +9805,29 @@ def test_issue_585_a_captured_body_sending_to_stderr_in_a_process_substitution_i
 ])
 def test_issue_585_a_group_fed_on_its_closer_inside_a_substitution_is_told(text, fed):
     assert guard.fed_inside_substitution(text) is fed
+
+
+@pytest.mark.parametrize("text, end", [
+    ('( cat ) <<< "$V" >&2; echo a', '( cat ) <<< "$V" >&2'),
+    ('( cat ) <<< "$V" | { cat; } >&2; echo a', '( cat ) <<< "$V" | { cat; } >&2'),
+    ('( cat ) <<< "$V" | while read l; do echo "$l"; done >&2 && x', '( cat ) <<< "$V" | while read l; do echo "$l"; done >&2'),
+    ('( ( cat ) <<< "$V" ) >&2; echo a', '( ( cat ) <<< "$V" ) >&2'),
+    ('{ ( cat ) <<< "$V"; } >&2', '{ ( cat ) <<< "$V"'),
+])
+def test_issue_585_a_fed_closer_is_read_to_its_statement_end(text, end):
+    assert text[:guard.fed_statement_end(text, guard.closer_fed(text)[-1])].rstrip() == end
+
+
+@pytest.mark.parametrize("lines, seconds", [
+    (['y=$(cat <(x=$(' + 'echo "$VALUE" | ' * 2000 + 'cat >&2)))'], 20),
+    (['( cat ) <<< "$VALUE" ' + '| { cat; } ' * 2000 + '>&2'], 20),
+    (['( cat >&2 ) <<< "$VALUE" > f; echo a; ' * 2000], 20),
+    (['{ ' + 'cat <(echo "$VALUE") >&2; ' * 2000 + '} > f'], 20),
+])
+def test_issue_585_long_lines_are_read_in_linear_time(lines, seconds):
+    start = time.monotonic()
+    assert "VALUE" in audit_lines(lines)
+    assert time.monotonic() - start < seconds
 
 
 def test_issue_585_nested_process_substitutions_are_read_in_bounded_time():

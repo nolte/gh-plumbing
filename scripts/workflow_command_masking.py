@@ -1065,7 +1065,12 @@ Not covered (each would need a parser this script doesn't have):
     } < <(echo "$V")`, `( cat ) <<< "$V"`): read as before #517, unread,
     since `while read ...; done <<< "$V"` reads the same way (#517) -- one
     whose closer's redirect or pipe sends it to stderr is read (`( cat )
-    <<< "$V" >&2`, #585);
+    <<< "$V" >&2`, `| { cat; } >&2`, #585), but not one an enclosing group
+    sends there (`{ ( cat ) <<< "$V"; } >&2`), nor where the closer's pipe
+    goes on on the next line (`( cat ) <<< "$V" |`, then `cat >&2`), nor
+    one whose group prints to stderr only from a substitution in it (`{
+    x=$(cat >&2); } <<< "$V" > f`): the closer's statement is read on its
+    line, and a group's commands by their own redirects (#585);
   * an env file or the summary named in a spelling ENV_FILE and
     SUMMARY_FILE don't read on a group's closer or a `tee` (`} >>
     ""$GITHUB_STEP_SUMMARY`, `| tee -a ""$GITHUB_STEP_SUMMARY`): read as
@@ -3241,10 +3246,25 @@ def fed_statement_end(text: str, at: int) -> int:
 
     The closer's redirects and pipes after the input are the group's too
     (`( cat ) <<< "$V" >&2`, `{ cat; } < <(echo "$V") | cat >&2`): read
-    only up to the input, a redirect after it went unread.
+    only up to the input, a redirect after it went unread. A group,
+    compound or subshell a later stage opens is read to its closer, its
+    `;` inside it (`| ( cat >&2 )`, `| { cat; } >&2`, `| while read l; do
+    ...; done >&2`, review of #585); failing closed, so is a subshell the
+    input stands in (`( ( cat ) <<< "$V" ) >&2`).
     """
-    m = PIPELINE_SPLIT.search(unquoted(text), at)
-    return m.start() if m else len(text)
+    bare = unquoted(text)
+    depth, start = 0, at
+    for m in PIPELINE_SPLIT.finditer(bare, at):
+        opens, closes = segment_role(bare[start:m.start()])
+        depth += opens - closes + sum(count for _, count in piped_openers(bare, start, m.start()))
+        if m.group() == "(":
+            depth += 1
+        elif m.group() == ")":
+            depth -= 1
+        elif depth <= 0:
+            return m.start()
+        start = m.end()
+    return len(text)
 
 
 def fed_inside_substitution(text: str) -> bool:
@@ -6089,6 +6109,28 @@ def _read_nested_std_stream(text: str, heredoc: bool) -> list[bool]:
     return []
 
 
+def processed_log_prints(text: str) -> list[int]:
+    """Offsets of the prints a `$(...)` or backtick substitution inside a process substitution of `text` sends to stderr (#585).
+
+    At any depth of `<(...)` and `>(...)` (`cat <(x=$(echo "$V" >&2))`,
+    `cat <(cat <(x=$( { echo "$V"; } >&2)))`): `substituted_log_prints`
+    reads the substitutions of a line, not those inside its process
+    substitutions. Offsets are the text's.
+    """
+    return _memoised("processed", text, False, _read_processed_log_prints)
+
+
+def _read_processed_log_prints(text: str, heredoc: bool) -> list[int]:
+    """`processed_log_prints` itself, read through `_memoised`."""
+    out: set[int] = set()
+    for kind, start, stop in substitutions(text):
+        if kind in "<>":
+            body = text[start:stop]
+            out.update(start + m.start(1) for m, _ in substituted_log_prints(body))
+            out.update(start + at for at in processed_log_prints(body))
+    return sorted(out)
+
+
 def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWord, int]]:
     """`substituted_log_prints` itself, read through `_memoised`."""
     out: dict[int, tuple[PrintWord, int]] = {}
@@ -6097,16 +6139,12 @@ def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWo
             continue
         body = text[start:stop]
         stderr = captured_to_std_stream(body)
-        deeper = {m.start(1) for m, _ in substituted_log_prints(body)}
-        sent = [m.start() for m in SENT_ELSEWHERE.finditer(body)]
+        # A print a substitution in the body sends to stderr: one directly in
+        # it, or one in a process substitution of it, at any depth (`y=$(cat
+        # <(x=$(echo "$V" >&2)))`, review of #585).
+        deeper = {m.start(1) for m, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
         for m, end in logged_prints(body):
-            # A print whose own statement sends it to stderr counts as well,
-            # wherever it stands in the body: in a `$(...)` inside a
-            # `<(...)` too, which neither reading above enters (`y=$(cat
-            # <(x=$(echo "$V" >&2)))`, #585).
-            i = bisect_left(sent, m.start(1))
-            if stderr or m.start(1) in deeper or i < len(sent) and sent[i] < end \
-                    and to_std_stream(body[m.start(1):end]):
+            if stderr or m.start(1) in deeper:
                 out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
                                                     start + end))
     return [out[i] for i in sorted(out)]
@@ -6367,11 +6405,17 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # whose own statement sends it there (`<(x=$(echo "$V" >&2))`).
             body = text[start:stop]
             captured = None
+            to_stderr: set[int] | None = None
             for m, end in logged_prints(body):
                 if captured is None:
                     captured = captured_to_std_stream(body)
-                if not read and not captured and not (sends(start + m.start(1), start + end)
-                                                      and to_std_stream(body[m.start(1):end])):
+                    # Prints a substitution in the body sends to stderr
+                    # (`<(x=$( { echo "$V"; } >&2))`, review of #585).
+                    to_stderr = {p.start(1) for p, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
+                if m.start(1) in to_stderr:
+                    streamed.add(start + m.start(1))
+                elif not read and not captured and not (sends(start + m.start(1), start + end)
+                                                        and to_std_stream(body[m.start(1):end])):
                     continue
                 at = start + m.start(1)
                 if at not in logged:
