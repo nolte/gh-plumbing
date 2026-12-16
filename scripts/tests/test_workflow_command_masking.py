@@ -9579,3 +9579,180 @@ def test_issue_581_a_group_opened_after_a_pipe_is_read_at_its_stage():
     bare = guard.unquoted("true | { cat | while read x")
     assert guard.segment_role(bare) == (0, 0)
     assert guard.piped_openers(bare, 0, len(bare)) == [(6, 1), (14, 1)]
+
+
+# #585: bash prints the value in each; the guard read none of them.
+ISSUE_585_REFUSED = [
+    # An input fed to a group on its closer counts whatever other print the
+    # line holds: the input is printed by the group's commands.
+    ['( cat >&2 ) <<< "$VALUE" > f; echo a'],
+    ['( cat >&2 ) <<< "$VALUE" > f && echo a'],
+    ['echo a; ( cat >&2 ) <<< "$VALUE" > f'],
+    ['{ cat >&2; } <<< "$VALUE" > f; echo a'],
+    ['if true; then cat >&2; fi <<< "$VALUE" > f; echo a'],
+    ['case a in a) cat >&2;; esac <<< "$VALUE" > f; echo a'],
+    ['( ( cat >&2 ) ) <<< "$VALUE" > f; echo a'],
+    ['( cat > /dev/stderr ) <<< "$VALUE" > f; echo a'],
+    ['{ cat 1>&2; } <<<"$VALUE">f;echo a'],
+    ['( cat >&2 ) > f <<< "$VALUE"; echo a'],
+    ['( cat >&2 ) <<< "$VALUE" > f & echo a'],
+    ['( cat >&2 ) <<< "$VALUE" 2>&1 > f; echo a'],
+    ['( cat >&2 ) <<< "$VALUE" > f; echo a # c'],
+    ["{", "  cat >&2", '} <<< "$VALUE" > f; echo a'],
+    ["{", "  cat >&2", '} < <(echo "$VALUE") > f; echo a'],
+    ['{ cat - <(echo b) >&2; } <<< "$VALUE" > f; echo a'],
+    # ... also inside a substitution, whose body the line's reading blanks.
+    ['x=$( ( cat >&2 ) <<< "$VALUE" > f)'],
+    ['x=$( { cat >&2; } <<< "$VALUE")'],
+    ['x=$( ( cat >&2 ) <<< "$VALUE"; echo a)'],
+    ['cat <( ( cat >&2 ) <<< "$VALUE")'],
+    ['mapfile -t a < <( ( cat >&2 ) <<< "$VALUE")'],
+    ["x=$(", "  { cat >&2; } <<< \"$VALUE\"; echo a", ")"],
+    # A print to stderr in a `<(...)` inside a command substitution.
+    ['y=$(cat <(echo "$VALUE" >&2))'],
+    ['y=$(cat <(echo "$VALUE" 1>&2))'],
+    ['y="$(cat <(echo "$VALUE" >&2))"'],
+    ['y=`cat <(echo "$VALUE" >&2)`'],
+    ['y=$(cat <(cat <(echo "$VALUE" >&2)))'],
+    ['y=$(x=$(cat <(echo "$VALUE" >&2)))'],
+    ['y=$(cat < <(echo "$VALUE" >&2))'],
+    ["y=$(mapfile -t a < <(printf 'v=%s\\n' \"$VALUE\" >&2))"],
+    ['y=$(true <(echo "$VALUE" >&2))'],
+    ['y=$(diff <(echo a) <(echo "$VALUE" >&2))'],
+    ['y=$(cat <( { echo "$VALUE"; } >&2))'],
+    ['y=$(cat <( ( echo "$VALUE" ) >&2))'],
+    ['y=$(cat <(echo "$VALUE" | cat >&2))'],
+    ['y=$(cat <(if true; then echo "$VALUE"; fi >&2))'],
+    ['y=$(cat <(cat <<< "$VALUE" >&2))'],
+    ['y=$(cat <(echo "$VALUE" >&2)) # c'],
+    # ... and in a `<(...)` no `cat` reads, by a group's or compound's closer.
+    ['true <( { echo "$VALUE"; } >&2)'],
+    ['mapfile -t a < <( { echo "$VALUE"; } >&2)'],
+    ['mapfile -t a < <( ( echo "$VALUE" ) >&2)'],
+    ['mapfile -t a < <(if true; then echo "$VALUE"; fi >&2)'],
+    ['x=$(true <( { echo "$VALUE"; } >&2))'],
+    # `cat`'s own redirect sends what it prints from a `<(...)`, whatever the
+    # group around it or the pipeline's last command does with its stdout.
+    ['{ cat <(echo "$VALUE") >&2; } > f'],
+    ['( cat <(echo "$VALUE") >&2 ) > f'],
+    ['{ cat >&2 <(echo "$VALUE"); } > f'],
+    ['{ >&2 cat <(echo "$VALUE"); } > f'],
+    ['{ cat <(echo "$VALUE") > /dev/stderr; } > f'],
+    ['{ cat <(echo "$VALUE") | cat >&2; } > f'],
+    ['{ cat <(echo "$VALUE") | tee /dev/stderr; } > f'],
+    ['if true; then cat <(echo "$VALUE") >&2; fi > f'],
+    ['while true; do cat <(echo "$VALUE") >&2; break; done > f'],
+    ['for i in 1; do cat <(echo "$VALUE") >&2; done > f'],
+    ['{ { cat <(echo "$VALUE") >&2; } > g; } > f'],
+    ['{ cat <(echo "$VALUE") >&2; } > f # c'],
+    ['{ x=1 cat <(echo "$VALUE") >&2; } > f'],
+    ['{ command cat <(echo "$VALUE") >&2; } > f'],
+    ['{ /bin/cat <(echo "$VALUE") >&2; } > f'],
+    ['{ cat <(echo "$VALUE") <(echo a) >&2; } > f'],
+    ['{ cat <(cat <(echo "$VALUE")) >&2; } > f'],
+    ['{ true && cat <(echo "$VALUE") >&2; } > f'],
+    ['{ cat <(echo "$VALUE") >&3; } 3>&2 > f'],
+    ['{ cat <(echo "$VALUE") > >(cat >&2); } > f'],
+    ['true | { cat <(echo "$VALUE") >&2; } > f'],
+    ['x=$({ cat <(echo "$VALUE") >&2; } > f)'],
+    ["cat >&2 <(printf 'v=%s\\n' \"$VALUE\") | grep -v q > f"],
+    ['cat <(echo "$VALUE") >&2 | grep -v q > f'],
+    ['>&2 cat <(echo "$VALUE") | grep -v q > f'],
+    ['cat <(echo "$VALUE") > /dev/stderr | grep q > f'],
+    ['cat <(echo "$VALUE") 1>&2 | wc -l > f'],
+    ['cat <(echo "$VALUE") >&2 |& grep q > f'],
+    ['cat <(echo "$VALUE") >&2 | grep q | sort > f'],
+    ['x=1 cat <(echo "$VALUE") >&2 | grep q > f'],
+    ['cat <(echo "$VALUE") >&2 | grep q > f; echo a'],
+    ['{ cat <(echo "$VALUE") >&2 | grep q; } > f'],
+    ['if cat <(echo "$VALUE") >&2 | grep q > f; then :; fi'],
+]
+
+
+@pytest.mark.parametrize("lines", ISSUE_585_REFUSED)
+def test_issue_585_a_print_bash_sends_to_the_log_is_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [[line.replace("$VALUE", "a") for line in lines] for lines in ISSUE_585_REFUSED])
+def test_issue_585_the_forms_without_a_value_pass(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    # bash prints nothing of the value: it goes into a file, into the
+    # substitution's capture, or into a reader that prints none of it.
+    ['( cat ) <<< "$VALUE" > f; echo a'],
+    ['y=$(cat <(echo "$VALUE"))'],
+    ['y=$(cat <(echo "$VALUE") > f)'],
+    ['y=$(cat <(echo "$VALUE" > f))'],
+    ['y=$(cat <(echo "$VALUE" |& cat))'],
+    ['{ cat <(echo "$VALUE"); } > f'],
+    ['{ cat <(echo "$VALUE") > g; } > f'],
+    ['{ cat <(echo "$VALUE") |& cat; } > f'],
+    ['cat <(echo "$VALUE") | grep q > f'],
+    ['cat <(echo "$VALUE") > g | grep q > f'],
+    ['mapfile -t a < <(echo "$VALUE")'],
+    ['x=$( { cat; } <<< "$VALUE")'],
+    ['x=$( ( cat ) <<< "$VALUE" > f)'],
+])
+def test_issue_585_a_print_bash_keeps_off_the_log_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    # Refused although harmless (#585): a `<(...)` no `cat` reads is read
+    # as a `$(...)` is, every print of it where it sends anything to stderr
+    # (`y=$(echo "$VALUE"; echo b >&2)` is refused the same way) ...
+    ['mapfile -t a < <(echo "$VALUE"; echo b >&2)'],
+    ['y=$(cat <(echo "$VALUE"; echo b >&2))'],
+    ['cat <(echo "$VALUE"; echo b >&2) | grep q > f'],
+    # ... and `2>&1 >&2` on cat or a print inside one reads as stderr, as it
+    # does on a print (`echo "$VALUE" 2>&1 >&2 | grep q > f`).
+    ['y=$(cat <(echo "$VALUE" 2>&1 >&2))'],
+    ['{ cat <(echo "$VALUE") 2>&1 >&2; } > f'],
+    ['cat <(echo "$VALUE") 2>&1 >&2 | grep q > f'],
+    # ... and so do a group's `2>&1` after its file redirect and a
+    # duplication onto a descriptor the guard can't read, as on a print
+    # (`{ echo "$VALUE" >&2; } > f 2>&1`).
+    ['{ cat <(echo "$VALUE") >&2; } > f 2>&1'],
+    ['cat <(echo "$VALUE") >&"$fd" | grep q > f'],
+])
+def test_issue_585_a_print_bash_keeps_off_the_log_is_refused_although_harmless(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("body, sends", [
+    ('cat <(echo "$V" >&2)', True),
+    ('cat <(echo "$V" > /dev/stderr)', True),
+    ('x=$(cat <(echo "$V" >&2))', True),
+    ('cat <(cat <(echo "$V" >&2))', True),
+    ('cat <(echo "$V") >&2', True),
+    ('cat <(echo "$V")', False),
+    ('cat <(echo "$V" > f)', False),
+    ('cat <(echo ")>&2")', False),
+    ('echo "<(echo >&2)"', False),
+])
+def test_issue_585_a_captured_body_sending_to_stderr_in_a_process_substitution_is_told(body, sends):
+    assert guard.captured_to_std_stream(body) is sends
+
+
+@pytest.mark.parametrize("text, fed", [
+    ('x=$( ( cat >&2 ) <<< "$V")', True),
+    ('cat <( { cat >&2; } < <(echo "$V"))', True),
+    ('x=$(y=$( ( cat >&2 ) <<< "$V"))', True),
+    ('x=$( ( cat ) <<< "$V")', False),
+    ('x=$(cat >&2 <<< "$V")', False),
+    ('( cat >&2 ) <<< "$V"', False),
+    ('echo "$( : ) <<< ( cat >&2 )"', False),
+])
+def test_issue_585_a_group_fed_on_its_closer_inside_a_substitution_is_told(text, fed):
+    assert guard.fed_inside_substitution(text) is fed
+
+
+def test_issue_585_nested_process_substitutions_are_read_in_bounded_time():
+    start = time.monotonic()
+    # 150 levels: from about 300 the readers before #585 already exceed
+    # Python's recursion limit.
+    assert "VALUE" in audit_lines(["y=$(" + "cat <(" * 150 + 'echo "$VALUE" >&2' + ")" * 151])
+    assert time.monotonic() - start < 20
