@@ -10004,6 +10004,24 @@ ISSUE_586_REFUSED = [
     # ... and a run's later line holds what its statements after the close
     # need, not what the run's start has.
     (['if [ -n "$c" ]; then', "  x=a", "  y=$(", "true); fi; " + P586], "x"),
+    # Round 3: a pattern with a quote or an escape is no `*` (`'a|*'`,
+    # `\|*`), nor one after an `in` in a quoted subject ...
+    (["case $1 in a) x=a;; 'a|*|b') x=b;; esac", P586], "x"),
+    (['case $1 in a) x=a;; "a | * | b") x=b;; esac', P586], "x"),
+    (["case $1 in a) x=a;; \\|*) x=b;; esac", P586], "x"),
+    (["case $1 in", "  a) x=a;;", "  a\\|*) x=b;;", "esac", P586], "x"),
+    (['case "a in | * |" in q) x=a;; esac', P586], "x"),
+    (["case $1 in a) f=out;; 'b|*') f=out;; esac", F586], "VALUE"),
+    # ... a double quote inside an unquoted `${...}` holds a pattern too ...
+    ([': ${u#"${v#\'}"}', "x=a", ': "\'}"}', P586], "x"),
+    (['z=${u:-"${v#\'}"}', "x=a", ': "\'}"}', P586], "x"),
+    # ... and an append or an element keeps the value from before.
+    (["x+=a", P586], "x"),
+    (["x+=(a)", P586], "x"),
+    (["declare x+=a", P586], "x"),
+    (["x[0]+=a", P586], "x"),
+    (["x[1]=a", P586], "x"),
+    (["f+=out", F586], "VALUE"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),

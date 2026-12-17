@@ -273,8 +273,10 @@ value is a line end, and the mask turns every one into `?`:
     holds for it, one after it or inside another body doesn't. Where the
     blocks can't be attributed nothing holds, but a `$(` or a quote over
     lines is read as one line (`joined_runs`). Text in quotes, in a
-    `$(...)` or in a comment assigns nothing (`echo "; f=a"`, `echo "then
-    x=a"`, #586). A command substitution never is constant, nor a target of `read` (every
+    `$(...)` or in a comment shaped like an assignment (`echo "; f=a"`,
+    `echo "then x=a"`, #586) is no literal and holds nothing: it is read as
+    an assignment of unknown value, so a quote the guard misreads fails
+    closed. A command substitution never is constant, nor a target of `read` (every
     name-shaped word after it, an option's argument too), `mapfile`,
     `readarray`, `getopts`, `let`, `for` or `select`, nor an assignment in a
     `( ... )` subshell (it doesn't reach a print outside it; one after a
@@ -1040,7 +1042,8 @@ Not covered (each would need a parser this script doesn't have):
     function body no longer make a name constant or a file target, nor
     does a function's `local` for a function defined in it, a declaration
     with an option other than plain attributes (`declare -p x=a`, `export
-    -f x=a`), or a compound that is a function's body (`f() if ...`); an
+    -f x=a`), an append or an element (`x+=a`, `x[1]=a`; `x[0]=a` too, fail
+    closed), or a compound that is a function's body (`f() if ...`); an
     `if false` with an `else` that assigns too, or a `case` with a `*` arm,
     holds whichever branch runs. What the guard doesn't read refuses
     although harmless (#586): a constant condition (`if true; then x=a;
@@ -1048,7 +1051,7 @@ Not covered (each would need a parser this script doesn't have):
     group (`{ x=a; }`) or in a `$(...)` for a use inside it, an assignment
     after text `unquoted` misreads (a `'"'` in a backtick in double
     quotes), a pattern the guard can't read (`a|*)`, `(*)`, `"a")`,
-    `$(...)`), a compound in a list (`true &&
+    `$(...)`, `"a"|*)`: any quote, escape or expansion in it), a compound in a list (`true &&
     if ...`), a compound deeper than HOLDING_DEPTH blocks, a function body
     called after an assignment that follows its definition (calls aren't
     followed), any body with a `'` in a `${...}` in double quotes (bash
@@ -8613,26 +8616,32 @@ def quote_in_expansion_pattern(text: str) -> bool:
     """
     if "'" not in text or "${" not in text:
         return False
-    double, braces, at = False, 0, 0
+    stack: list[str] = []  # `"` a double quote, `{` an expansion, innermost last
+    at = 0
     while at < len(text):
         c = text[at]
         if c == "\\":
             at += 2
             continue
-        if not double and not braces and c == "'":
-            end = text.find("'", at + 1)
+        quoted = '"' in stack
+        in_pattern = quoted and stack[-1] == "{"  # an expansion inside a double quote, at any depth
+        if c == "'" and not in_pattern and not (stack and stack[-1] == '"'):
+            end = text.find("'", at + 1)  # a single quote bash and the guard read alike
             if end < 0:
                 return False
             at = end + 1
             continue
-        if c == '"' and not braces:
-            double = not double
+        if c == '"':
+            if stack and stack[-1] == '"':
+                stack.pop()
+            else:
+                stack.append('"')
         elif text.startswith("${", at):
-            braces += 1
+            stack.append("{")
             at += 1
-        elif c == "}" and braces:
-            braces -= 1
-        elif c == "'" and double and braces:
+        elif c == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        elif c == "'" and in_pattern:
             # A quote bash closes in the expansion, holding nothing the guard
             # reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
             ansi = at > 0 and text[at - 1] == "$"
@@ -8748,6 +8757,9 @@ class Holding:
                 chain.append(more)
             single = bool(whole and whole.group(1) == name and whole.end() == len(statement))
             words = bool(chain) and chain[-1].end() == len(statement) and any(c.group(1) == name for c in chain)
+            if re.search(r"(?<![\w$])" + re.escape(name) + r"(\[[^\]]*\]\+?|\+)=", statement):
+                # `x+=a` keeps the value before it, `x[1]=a` sets no `$x`.
+                words = single = False
             declared = statement.split()[:1]
             if declared == ["local"] and not any(block in self.blocks.functions for block in self.blocks.paths[j][i]):
                 runs = False  # `local` outside a function fails, and without `-e` the shell goes on
@@ -8863,12 +8875,20 @@ class Holding:
             if words[:1] == ["esac"]:
                 return None
             if separator == ")":
-                # The pattern as written: in `bare` quotes and escapes are
-                # blanks, so `*"x")` would read as `*`.
-                raw = text.split()
+                # The pattern as written, after the `in` `bare` finds (the
+                # subject's quotes are blanks there): one with a quote, an
+                # escape or an expansion is read as no `*` at all, as `*"x"`,
+                # `'a|*'` or `\|*` aren't `*` to bash.
+                start = 0
                 if words[:1] == ["case"]:
-                    raw = raw[raw.index("in") + 1:] if "in" in raw else []
-                return {w.strip() for w in " ".join(raw).split("|")}
+                    found = re.search(r"\sin(?=\s|$)", bare)
+                    if found is None or len(bare) != len(text):
+                        return {""}
+                    start = found.end()
+                raw = text[start:]
+                if any(c in raw for c in "'\"\\$`"):
+                    return {""}
+                return {w.strip() for w in raw.split("|")}
             if words[:1] != ["case"] and (words or separator not in ("", ";", "&")):
                 break
         return {""}
