@@ -766,6 +766,11 @@ Not covered (each would need a parser this script doesn't have):
     pattern's `)` from the substitution's close needs reading the `case`'s
     words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
+  * a duplication to stderr whose target is quoted or escaped
+    (`>&"2" echo "$V"`, `>&'2'`, `>&\\2`, `1>&"2"`, in `x=$(...)` or a
+    group too): bash removes the quoting before it duplicates, the guard
+    reads the target as written and finds no stderr redirect (review of
+    #585; base identical);
   * a `$(` run on the lines of an unquoted shell heredoc that ends before
     bash's close, so the fail-closed reading to the heredoc's end doesn't
     apply: a heredoc opened inside the run (`$(cat <<X`, then `)`, `X`,
@@ -3271,6 +3276,19 @@ def fed_statement_end(text: str, at: int) -> int:
     return len(text)
 
 
+def fed_heads(text: str, fed: list[int] | set[int]) -> tuple[str, ...]:
+    """The heads of a shell line its closer's group is read on: to the last input, and to its statement's end (#585).
+
+    Each reading ORs both, so none reads narrower than to the input alone:
+    a group a later stage opens and closes on the next line (`} <<< "$V" >
+    f | { cat`, then `}`) balances the closer in the longer head, and the
+    walk back to the opener on an earlier line would stop there (review of
+    #585).
+    """
+    at = max(fed)
+    return text[:at], text[:fed_statement_end(text, at)]
+
+
 def fed_inside_substitution(text: str) -> bool:
     """An input fed to a group on its closer inside a substitution of a shell line, whose group reads (#585).
 
@@ -3284,7 +3302,7 @@ def fed_inside_substitution(text: str) -> bool:
         return False
     for body in substitution_bodies(text):
         fed = closer_fed(body)
-        if fed and any(group_reads(code_of(body[:fed_statement_end(body, max(fed))]))):
+        if fed and any(any(group_reads(code_of(head))) for head in fed_heads(body, fed)):
             return True
     return False
 
@@ -6398,7 +6416,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # whether a statement before the last of them prints to
                     # stderr or a standard stream (failing closed).
                     fed = set(closer_fed(text))
-                    fed_logs = bool(fed) and to_std_stream(code_of(text[:fed_statement_end(text, max(fed))]))
+                    fed_logs = bool(fed) and any(to_std_stream(code_of(head)) for head in fed_heads(text, fed))
                 read = read or (start - 2 in fed and fed_logs)
             # Its own prints, read as on a line of their own and placed back;
             # in a `<(...)` nothing reads to the log, only those that send
@@ -7595,7 +7613,7 @@ def sink_units(units: list[Logical]) -> set[int]:
         if unit.lang == "sh":
             dest = destination(text)
             fed = closer_fed(text)
-            if fed and any(groups.group_reads(k, text[:fed_statement_end(text, max(fed))])) \
+            if fed and any(any(groups.group_reads(k, head)) for head in fed_heads(text, fed)) \
                     or fed_inside_substitution(text):
                 # A here-string or `< <(...)` fed to a group on its closer --
                 # opened on an earlier line too, or inside a substitution,
@@ -9595,7 +9613,7 @@ class Checker:
         if unit.lang != "sh":
             return False
         fed = closer_fed(unit.text)
-        return bool(fed) and any(self.closed.group_reads(k, unit.text[:fed_statement_end(unit.text, max(fed))])) \
+        return bool(fed) and any(any(self.closed.group_reads(k, head)) for head in fed_heads(unit.text, fed)) \
             or fed_inside_substitution(unit.text)
 
     def names_on(self, k: int) -> list[str]:

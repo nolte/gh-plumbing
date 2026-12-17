@@ -9712,7 +9712,40 @@ ISSUE_585_REFUSED = [
     ['x=1 cat <(echo "$VALUE") >&2 | grep q > f'],
     ['cat <(echo "$VALUE") >&2 | grep q > f; echo a'],
     ['{ cat <(echo "$VALUE") >&2 | grep q; } > f'],
-    ['if cat <(echo "$VALUE") >&2 | grep q > f; then :; fi'],
+    ['if cat <(echo "$VALUE") >&2 | grep q > f; then :; fi'],    # A group opened on an earlier line and fed on its closer, beside a later
+    # stage's group closed on the next line (independent verification of #585).
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | { cat', '}'],
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | ( cat', ')'],
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | while read -r l; do', ':; done'],
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | if true; then', 'cat; fi'],
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | {', 'cat', '}'],
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | \\', '{ cat', '}'],
+    ['(', 'cat >&2', ') <<< "$VALUE" > f | { cat', '}'],
+    ['(', 'cat >&2', ') <<< "$VALUE" > f | ( cat', ')'],
+    ['(', 'cat >&2', ') <<< "$VALUE" > f | while read -r l; do', ':; done'],
+    ['(', 'cat >&2', ') <<< "$VALUE" > f | if true; then', 'cat; fi'],
+    ['(', 'cat >&2', ') <<< "$VALUE" > f | {', 'cat', '}'],
+    ['(', 'cat >&2', ') <<< "$VALUE" > f | \\', '{ cat', '}'],
+    ['{', 'cat >&2', '} < <(echo "$VALUE") > f | { cat', '}'],
+    ['{', 'cat >&2', '} < <(echo "$VALUE") > f | ( cat', ')'],
+    ['{', 'cat >&2', '} < <(echo "$VALUE") > f | while read -r l; do', ':; done'],
+    ['{', 'cat >&2', '} < <(echo "$VALUE") > f | if true; then', 'cat; fi'],
+    ['{', 'cat >&2', '} < <(echo "$VALUE") > f | {', 'cat', '}'],
+    ['{', 'cat >&2', '} < <(echo "$VALUE") > f | \\', '{ cat', '}'],
+    ['if true; then', 'cat >&2', 'fi <<< "$VALUE" > f | { cat', '}'],
+    ['if true; then', 'cat >&2', 'fi <<< "$VALUE" > f | ( cat', ')'],
+    ['if true; then', 'cat >&2', 'fi <<< "$VALUE" > f | while read -r l; do', ':; done'],
+    ['if true; then', 'cat >&2', 'fi <<< "$VALUE" > f | if true; then', 'cat; fi'],
+    ['if true; then', 'cat >&2', 'fi <<< "$VALUE" > f | {', 'cat', '}'],
+    ['if true; then', 'cat >&2', 'fi <<< "$VALUE" > f | \\', '{ cat', '}'],
+    ['{ cat >&2', '} <<< "$VALUE" > f | { cat', '}'],
+    ['{ cat >&2', '} <<< "$VALUE" > f | ( cat', ')'],
+    ['{ cat >&2', '} <<< "$VALUE" > f | while read -r l; do', ':; done'],
+    ['{ cat >&2', '} <<< "$VALUE" > f | if true; then', 'cat; fi'],
+    ['{ cat >&2', '} <<< "$VALUE" > f | {', 'cat', '}'],
+    ['{ cat >&2', '} <<< "$VALUE" > f | \\', '{ cat', '}'],
+    ['{', 'cat >&2', '} <<< "$VALUE" > f | { cat', '}; echo a'],
+    ['{', '{', 'cat >&2', '} <<< "$VALUE" > f | { cat', '}', '} > g'],
 ]
 
 
@@ -9844,3 +9877,21 @@ def test_issue_585_nested_process_substitutions_are_read_in_bounded_time():
     # Python's recursion limit.
     assert "VALUE" in audit_lines(["y=$(" + "cat <(" * 150 + 'echo "$VALUE" >&2' + ")" * 151])
     assert time.monotonic() - start < 20
+
+
+@pytest.mark.parametrize("text, heads", [
+    ('( cat ) <<< "$V"', ('( cat ) ', '( cat ) <<< "$V"')),
+    ('( cat ) <<<"$V"; y', ('( cat ) ', '( cat ) <<<"$V"')),
+    ('( cat ) <<< "$V" >&2; y', ('( cat ) ', '( cat ) <<< "$V" >&2')),
+    ('} <<< "$V" > f | { cat', ('} ', '} <<< "$V" > f | { cat')),
+])
+def test_issue_585_a_fed_closer_is_read_on_both_heads(text, heads):
+    assert tuple(h.rstrip() for h in guard.fed_heads(text, guard.closer_fed(text))) == tuple(h.rstrip() for h in heads)
+
+
+@pytest.mark.parametrize("lines", [
+    ["{", 'cat >> "$GITHUB_ENV"', '} <<< "x=$VALUE" | { cat', "}"],
+    ["{", 'cat > "$GITHUB_STEP_SUMMARY"', '} <<< "$VALUE" | { cat', "}"],
+])
+def test_issue_585_a_fed_closer_beside_a_later_open_group_keeps_its_sink(lines):
+    assert "VALUE" in audit_lines(lines)
