@@ -8616,11 +8616,61 @@ def quote_in_expansion_pattern(text: str) -> bool:
     as bash nests it: a `$(...)`, `$((...))` or backtick inside a double
     quote starts quoting anew (a `"` there opens one, a `'` quotes), and
     `$'` starts an ANSI-C quote only after an odd run of unescaped `$`
-    (`$$'` is the PID and a plain quote).
+    (`$$'` is the PID and a plain quote); a backtick substitution ends at
+    its next backtick. The flat readings of earlier rounds count too.
     """
     if "'" not in text or "${" not in text:
         return False
-    stack: list[str] = []  # `"` double quote, `{` expansion, `(` substitution or paren, `` ` `` backtick
+    # Read as bash nests it, and flat as before (`$'` as ANSI-C everywhere,
+    # nowhere, or in the pattern only): any reading that finds one counts,
+    # so no misread of one reader passes the line (fail closed).
+    return _nested_quote_in_pattern(text) or any(
+        _flat_quote_in_pattern(text, plain, pattern) for plain, pattern in ((True, True), (False, False), (False, True)))
+
+
+def _flat_quote_in_pattern(text: str, plain_ansi: bool, pattern_ansi: bool) -> bool:
+    """`quote_in_expansion_pattern` without substitutions: `"` and `${` frames only."""
+    stack: list[str] = []
+    at = 0
+    while at < len(text):
+        c = text[at]
+        if c == "\\":
+            at += 2
+            continue
+        in_pattern = '"' in stack and stack[-1] == "{"
+        ansi = at > 0 and text[at - 1] == "$"
+        if c == "'" and not in_pattern and not (stack and stack[-1] == '"'):
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if plain_ansi and ansi and text[end] == "\\" else 1
+            if end >= len(text):
+                return False
+            at = end + 1
+            continue
+        if c == '"':
+            if stack and stack[-1] == '"':
+                stack.pop()
+            else:
+                stack.append('"')
+        elif text.startswith("${", at):
+            stack.append("{")
+            at += 1
+        elif c == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        elif c == "'" and in_pattern:
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if pattern_ansi and ansi and text[end] == "\\" else 1
+            if end >= len(text) or '"' in text[at + 1:end]:
+                return True
+            at = end
+        at += 1
+    return False
+
+
+def _nested_quote_in_pattern(text: str) -> bool:
+    """`quote_in_expansion_pattern` as bash nests the line."""
+    stack: list[str] = []  # `"` double quote, `{` expansion, `(` substitution or paren
     dollars = 0  # unescaped `$` right before `at`
     at = 0
 
@@ -8673,12 +8723,22 @@ def quote_in_expansion_pattern(text: str) -> bool:
                 while at + dollars < len(text) and text[at + dollars] == "$":
                     dollars += 1
                 at += dollars
+                if dollars % 2 == 1 and dollars > 1 and at < len(text) and text[at] in "{(":
+                    # `$$${`: the PID, then an expansion or a substitution.
+                    stack.append("{" if text[at] == "{" else "(")
+                    dollars = 0
+                    at += 1
                 continue
         elif c == "`":
-            if stack and stack[-1] == "`":
-                stack.pop()
-            else:
-                stack.append("`")
+            # bash ends a backtick substitution at the next unescaped
+            # backtick, whatever quotes stand inside; its text is read again
+            # when it runs, so nothing in it quotes past it.
+            end = at + 1
+            while end < len(text) and text[end] != "`":
+                end += 2 if text[end] == "\\" else 1
+            if end >= len(text):
+                return False
+            at = end
         elif c == "(" and frame == "(":
             stack.append("(")
         elif c == ")" and stack and stack[-1] == "(":

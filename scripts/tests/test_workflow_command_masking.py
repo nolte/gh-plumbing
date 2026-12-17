@@ -10038,6 +10038,12 @@ ISSUE_586_REFUSED = [
     ([': "$( : "${u#\'}")"', "x=a", ': "$( : "\'}")"', P586], "x"),
     ([': "$( : \'"\' )" "${u#\'}"', "x=a", ': "\'}"', P586], "x"),
     (['z="$( : "${u//\'}" )"', "x=a", ': "$( : "\'}" )"', P586], "x"),
+    # Round 7: a run of `$` before `${`, and a backtick substitution ends at
+    # its backtick, whatever quote stands in it.
+    ([': "$$${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    ([': "`: \'`${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    ([": \"`: $'`${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    ([': "${u#`\'`\'}"', "x=a", ': "\'}"', P586], "x"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),
