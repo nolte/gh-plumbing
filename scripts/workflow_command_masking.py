@@ -883,7 +883,12 @@ Not covered (each would need a parser this script doesn't have):
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
-    called elsewhere, `logger`;
+    called elsewhere (an `eval` defining one too; a function's `local` is
+    gone where they run, #586), `logger`;
+  * `exit` redefined from outside the body: an earlier step's `$GITHUB_ENV`
+    setting `BASH_ENV` or an exported function `BASH_FUNC_exit%%`, so that
+    a branch ending in `exit` may go on (#586, `Holding.leaves` reads only
+    the body's own `exit()`, `enable` and aliases);
   * a canonical `shown` that is defined only after its first use (the guard
     checks that the body or heredoc defines it, not where), and one rebound
     in a way that doesn't name it, quotes and backslashes removed: through
@@ -1046,7 +1051,9 @@ Not covered (each would need a parser this script doesn't have):
     `$(...)`), a compound in a list (`true &&
     if ...`), a compound deeper than HOLDING_DEPTH blocks, a function body
     called after an assignment that follows its definition (calls aren't
-    followed), a body whose blocks aren't attributed (`coproc N { ...; }`,
+    followed), any body with a `'` in a `${...}` in double quotes (bash
+    opens a quote there after `#`, `%`, `/`, `^` or `,`, the guard doesn't:
+    `: "${u#'}"`), a body whose blocks aren't attributed (`coproc N { ...; }`,
     `time { ...; }`, `then` right after `]]`), a name a test on a print's
     line reads (every name of the line counts) and a file target one use
     of which stands before its assignment (no file target anywhere in the
@@ -8594,6 +8601,51 @@ DECLARE_OPTIONS = {"declare": "aAgrltux", "typeset": "aAgrltux", "local": "aArlt
 HOLDING_DEPTH = 100
 
 
+def quote_in_expansion_pattern(text: str) -> bool:
+    """A `'` in a `${...}` inside double quotes (#586, independent review).
+
+    bash (not in POSIX mode) opens a single quote there after `#`, `%`, `/`,
+    `^` or `,` (`: "${u#'}"`), which `unquoted` reads as a literal: what
+    follows, over lines too, is quoted text to bash and code to the guard.
+    Read wherever such a quote doesn't close on its line or holds a `"`,
+    whatever the operator (fail closed); one that does is read as bash
+    reads it since #582 (`"${x#'$V'}"`, `"${x:?'}$V'}"`).
+    """
+    if "'" not in text or "${" not in text:
+        return False
+    double, braces, at = False, 0, 0
+    while at < len(text):
+        c = text[at]
+        if c == "\\":
+            at += 2
+            continue
+        if not double and not braces and c == "'":
+            end = text.find("'", at + 1)
+            if end < 0:
+                return False
+            at = end + 1
+            continue
+        if c == '"' and not braces:
+            double = not double
+        elif text.startswith("${", at):
+            braces += 1
+            at += 1
+        elif c == "}" and braces:
+            braces -= 1
+        elif c == "'" and double and braces:
+            # A quote bash closes in the expansion, holding nothing the guard
+            # reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
+            ansi = at > 0 and text[at - 1] == "$"
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if ansi and text[end] == "\\" else 1
+            if end >= len(text) or '"' in text[at + 1:end]:
+                return True
+            at = end
+        at += 1
+    return False
+
+
 class Holding:
     """Where an assignment to a name holds: what `Checker`'s constant rules and `file_target_names` read (#586).
 
@@ -8619,6 +8671,7 @@ class Holding:
         self._sets: dict[tuple[str, int, bool], bool] = {}
         self._events: dict[str, list[tuple[int, int]]] = {}  # the statements that always assign a name, in order
         self._rebound: bool | None = None  # `exit` or `return` may not leave (`leaves`)
+        self._misquoted: bool | None = None  # bash opens a quote the guard doesn't (`quote_in_expansion_pattern`)
         self._carried: dict[int, str] = {}
         self._tree: tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]] | None = None
 
@@ -8805,14 +8858,17 @@ class Holding:
         """
         _, direct, _ = self.tree()
         for j, i in direct.get(arm, []):
-            _, bare, separator = self.blocks.segments[j][i]
+            text, bare, separator = self.blocks.segments[j][i]
             words = bare.split()
             if words[:1] == ["esac"]:
                 return None
             if separator == ")":
+                # The pattern as written: in `bare` quotes and escapes are
+                # blanks, so `*"x")` would read as `*`.
+                raw = text.split()
                 if words[:1] == ["case"]:
-                    words = words[words.index("in") + 1:] if "in" in words else []
-                return {w.strip() for w in " ".join(words).split("|")}
+                    raw = raw[raw.index("in") + 1:] if "in" in raw else []
+                return {w.strip() for w in " ".join(raw).split("|")}
             if words[:1] != ["case"] and (words or separator not in ("", ";", "&")):
                 break
         return {""}
@@ -8852,19 +8908,24 @@ class Holding:
         if key in self._held:
             return self._held[key]
         self._held[key] = False
-        if not self.blocks.ok:
+        if self._misquoted is None:
+            self._misquoted = any(quote_in_expansion_pattern(u.text) for u in self.units if u.lang == "sh")
+        if not self.blocks.ok or self._misquoted:
             return False
         unit = self.units[k]
         heredoc = unit.lang == "sh-heredoc"
         at = unit.origin if heredoc else k
         if at in self.inner:
             at, first = self.inner[at]
-            uses: list[int] = [first]
         else:
             first = -1
         segments = self.blocks.segments.get(at)
         if unit.lang not in ("sh", "sh-heredoc") or segments is None:
             return False
+        if first >= 0:
+            # A run's later line: the run's own statement, or one after it
+            # closes on that line.
+            uses: list[int] = list(range(first, len(segments)))
         if first < 0:
             if heredoc:
                 uses = [i for i, seg in enumerate(segments) if "<<" in seg[1]]
@@ -8877,12 +8938,15 @@ class Holding:
                                          if always})
         events = self._events[name]
         for i in uses:
-            if not self.dominated(name, (at, i), events):
+            # A trap's text runs later, an `eval`'s may define a function:
+            # a function's local around it may be gone by then.
+            deferred = self.statement(at, i).split()[:1] in (["trap"], ["eval"])
+            if not self.dominated(name, (at, i), events, deferred):
                 return False
         self._held[key] = True
         return True
 
-    def dominated(self, name: str, use: tuple[int, int], events: list[tuple[int, int]]) -> bool:
+    def dominated(self, name: str, use: tuple[int, int], events: list[tuple[int, int]], deferred: bool = False) -> bool:
         """An event before the statement `use` holds for it: its blocks all enclose the use, or the compound it is in does and `sets` the name.
 
         Blocks nest, so an event's path and the use's share a prefix; the
@@ -8898,7 +8962,7 @@ class Holding:
             part = next((d for d, block in enumerate(path) if block not in inside), len(path))
             # A function's local ends when it returns: it doesn't hold in
             # the body of a function defined in it, called later (#586).
-            nested = any(block in self.blocks.functions for block in here[part:])
+            nested = deferred or any(block in self.blocks.functions for block in here[part:])
             if part == len(path):
                 if nested and self.scoped(*events[n]):
                     continue

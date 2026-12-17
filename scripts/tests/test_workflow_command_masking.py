@@ -9993,6 +9993,17 @@ ISSUE_586_REFUSED = [
     (["f() {", "  declare -p x=a", "  " + P586, "}", "f || true"], "x"),
     (["set +e", "export -f x=a", P586], "x"),
     (["set +e", "declare -p f=out", F586], "VALUE"),
+    # Round 2: a `*` pattern with quoted or escaped text after it isn't `*` ...
+    (['case "$c" in a) x=a ;; *"x") x=b ;; esac', P586], "x"),
+    (['case "$c" in a) x=a ;; *\\x) x=b ;; esac', P586], "x"),
+    (["case \"$c\" in a) x=a ;; *'x') x=b ;; esac", P586], "x"),
+    (['case "$c" in a) f=out ;; *\\x) f=out ;; esac', F586], "VALUE"),
+    # ... a `'` in a `${...}` in double quotes opens a quote to bash ...
+    ([': "${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    ([': "${u%\'}"; f=out; : "\'}"', F586], "VALUE"),
+    # ... and a run's later line holds what its statements after the close
+    # need, not what the run's start has.
+    (['if [ -n "$c" ]; then', "  x=a", "  y=$(", "true); fi; " + P586], "x"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),
