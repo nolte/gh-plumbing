@@ -766,11 +766,12 @@ Not covered (each would need a parser this script doesn't have):
     pattern's `)` from the substitution's close needs reading the `case`'s
     words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
-  * a duplication to stderr whose target is quoted or escaped
-    (`>&"2" echo "$V"`, `>&'2'`, `>&\\2`, `1>&"2"`, in `x=$(...)` or a
-    group too): bash removes the quoting before it duplicates, the guard
-    reads the target as written and finds no stderr redirect (review of
-    #585; base identical);
+  * a duplication to stderr before the command word whose target is quoted
+    or escaped (`>&"2" echo "$V"`, `>&'2'`, `>&\\2`, `1>&"2"`, in
+    `x=$(...)` or a group too): bash removes the quoting before it
+    duplicates, the reader of a leading redirect takes the target as written
+    and finds no stderr redirect -- the same duplication after the command
+    word (`echo "$V" >&"2"`) is read (review of #585; base identical);
   * a `$(` run on the lines of an unquoted shell heredoc that ends before
     bash's close, so the fail-closed reading to the heredoc's end doesn't
     apply: a heredoc opened inside the run (`$(cat <<X`, then `)`, `X`,
