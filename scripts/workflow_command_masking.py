@@ -8572,6 +8572,11 @@ class Uses:
         return {entry for question, entries in self.freed if question not in self.refused for entry in entries}
 
 
+# `exit` or `return` defined as a function, switched off or open to aliases
+# (#586, `Holding.leaves`): then neither need leave.
+LEAVE_REBIND = re.compile(
+    r"""\bfunction\s+(?:exit|return)(?![^\s({])|(?<![^\s;&|{}()!`])(?:exit|return)\s*\(\s*\)"""
+    r"""|\b(?:expand_aliases|posix|POSIXLY_CORRECT)\b|\benable\b""")
 # How many blocks deep `Holding.sets` reads a compound (#586).
 HOLDING_DEPTH = 100
 
@@ -8600,6 +8605,7 @@ class Holding:
         self._held: dict[tuple[str, int], bool] = {}
         self._sets: dict[tuple[str, int], bool] = {}
         self._events: dict[str, list[tuple[int, int]]] = {}  # the statements that always assign a name, in order
+        self._rebound: bool | None = None  # `exit` or `return` may not leave (`leaves`)
         self._carried: dict[int, str] = {}
         self._tree: tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]] | None = None
 
@@ -8760,8 +8766,13 @@ class Holding:
         A `return` outside a function fails and the shell goes on (without
         `-e`, or where `set +e` is in effect), so it leaves nothing there.
         """
+        if self._rebound is None:
+            # `exit` or `return` defined anew, switched off or aliased (as
+            # CHECK_REBIND reads it for `Checks`): it may return.
+            self._rebound = any(LEAVE_REBIND.search(text) or LEAVE_REBIND.search(dequoted(text))
+                                for text in (u.text for u in self.units if u.lang == "sh" and not is_comment(u.text)))
         word = self.statement(j, i).split()[:1]
-        return self.runs(j, i) and (word == ["exit"] or word == ["return"] and any(
+        return not self._rebound and self.runs(j, i) and (word == ["exit"] or word == ["return"] and any(
             block in self.blocks.functions for block in self.blocks.paths[j][i]))
 
     def pattern(self, arm: int) -> set[str] | None:

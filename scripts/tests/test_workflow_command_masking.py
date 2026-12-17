@@ -8641,7 +8641,9 @@ SUPPRESSES_NOTHING_576 = {
     "after, a check in a quote": ([": '", CHECK_558, "'", *NESTED_576], AFTER_576, [6]),
     "env": (['x="', "VALUE=x$1", '"', PRINT_558], ENV_576, [4]),
     "line": ([": '", PRINT_558, "'", PRINT_558], LINE_576, [2, 4]),
-    "step": (["awk '{", 'x="p$VALUE"', "}' f", "x=1", 'echo "x=$x"'], STEP_576, [5]),
+    # (Since #586 the joined reading reads no assignment in the awk program's
+    # quote, so x is unset there, whatever the entry says.)
+    "step": (["awk '{", 'x="p$VALUE"', "}' f", 'echo "x=$x"'], STEP_576, [4]),
 }
 # Nor does one for one of two names a refused print is built from.
 PART_576 = {
@@ -8658,6 +8660,9 @@ SUPPRESSES_576 = {
         [CHECK_558, PRINT_558, 'x="', "VALUE=x$1", "if ANCHOR", '"', *NESTED_576], AFTER_576, []),
     "a name the print is built from": ([CHECK_558, 'x="$VALUE"', 'echo "v=$x"'], AFTER_576, []),
     "an assignment": (['x="$1"', 'echo "v=$x"'], ASSIGNED_576, []),
+    # Before #586 the joined reading took the awk program's `x=` for an
+    # assignment and refused x whatever the entry said.
+    "a step's name in a quoted assignment": (["awk '{", 'x="p$VALUE"', "}' f", "x=1", 'echo "x=$x"'], STEP_576, []),
 }
 
 
@@ -9960,6 +9965,12 @@ ISSUE_586_REFUSED = [
     # `return` outside a function fails and the step goes on without `-e`.
     (["set +e", 'if [ -n "$c" ]; then x=a; else return 1; fi', P586], "x"),
     (['if [ -n "$c" ]; then x=a; else return 1; fi', P586], "x"),
+    # `exit` or `return` defined anew or switched off may not leave.
+    (["exit() { :; }", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    (["function exit { :; }", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    (["return() { :; }", 'g() { if [ -n "$c" ]; then x=a; else return 1; fi; ' + P586 + "; }", "g"], "x"),
+    (["enable -n exit", "set +e", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),
     (["local x=a", P586], "x"),
