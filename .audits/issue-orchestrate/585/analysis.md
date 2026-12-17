@@ -70,24 +70,28 @@ Not applicable: the guard runs only in this repository's CI.
 ## Results
 
 Commits on aed6cf9: ff76340 (fix), d92d5e7 (review 1), a8cfaa4 (review 2), 42018a9
-(review 3). Red/green, suite, corpus, differential and guard below on the final head
-**42018a9** (identical counts on a8cfaa4); runtime on a8cfaa4. bash oracle in one fixed directory per worker
+(review 3), 7bfb2c6 (independent verification, blocking). Red/green, suite, corpus,
+differential and guard below on the final head **7bfb2c6** (identical corpus and
+differential counts on a8cfaa4 and 42018a9); runtime on a8cfaa4 and in review 4. bash oracle in one fixed directory per worker
 (`scratchpad/585/oracle.py`, `run_corpus.py` patches `masking_corpus.output`); no
 per-case temp dir.
 
-- Red/green `-k issue_585` (289 cases, final tests): develop aa9ea55 `153 failed, 136
-  passed`; base aed6cf9 `154 failed, 135 passed`; head `289 passed`. Every one of the
-  114 refusal bodies fails on base; on develop 113 (`true | { cat <(echo "$VALUE") >&2;
+- Red/green `-k issue_585` (359 cases, final tests): develop aa9ea55 `157 failed, 202
+  passed`; base aed6cf9 `158 failed, 201 passed`; head `359 passed`. Every one of the
+  114 refusal bodies of the issue's family fails on base; on develop 113 (`true | { cat <(echo "$VALUE") >&2;
   } > f` is refused on develop, lost on base by #581, refused again). The passes on
-  develop/base are the 114 "without a value" pins and the 21 bodies bash keeps off the
-  log.
+  develop/base are the "without a value" pins, the bodies bash keeps off the
+  log, and the 32 verification bodies (fed closer on an earlier line beside a later
+  stage's group closed on the next line), which base and develop refuse and 42018a9
+  lost: on 42018a9 the new tests give `37 failed, 321 passed`.
+- `-k "issue_581 or issue_582"`: `374 passed, 5048 deselected in 10.64s`.
 - Full suite (`PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m
-  pytest scripts/tests -q -p no:cacheprovider`): `6552 passed in 481.49s (0:08:01)`.
-  (Earlier: a8cfaa4 `6541 passed in 448.80s`, ff76340 `6453 passed in 487.30s`, d92d5e7 `6499 passed in 582.45s`.)
+  pytest scripts/tests -q -p no:cacheprovider`): `6622 passed in 644.18s (0:10:44)`.
+  (Earlier: 42018a9 `6552 passed in 481.49s`, a8cfaa4 `6541 passed in 448.80s`, ff76340 `6453 passed in 487.30s`, d92d5e7 `6499 passed in 582.45s`.)
 - Corpus (`masking_corpus.main`, 20000 each, head): 548 `6719 accepted / 13281
   refused`, 5501 `6755 / 13245`, 5502 `6720 / 13280`, 5731 `6671 / 13329`, 5901 `6638
   / 13362`; all `EXIT 0`, 0 FALSE ACCEPT, 0 timeouts.
-- Differential head 42018a9 vs base aed6cf9 (`scratchpad/585/diff.py`, 20000 each):
+- Differential head 7bfb2c6 vs base aed6cf9 (`scratchpad/585/diff.py`, 20000 each):
 
   | seed | interpreter diffs | head-only accepts (bash prints) | head-only refusals (bash prints) |
   |---|---|---|---|
@@ -132,6 +136,9 @@ list) name them.
 
 ## Not covered (added to the docstring, base identical)
 
+A duplication to stderr whose target is quoted or escaped (`>&"2" echo "$V"`, `>&'2'`,
+`>&\2`, `1>&"2"`, in `x=$(...)` or a group too; independent verification).
+
 A group fed on its closer whose output an enclosing group sends to stderr (`{ ( cat )
 <<< "$V"; } >&2`) or a `cat` prints from a `<(...)` (`cat <( ( cat ) <<< "$V" ) >&2`),
 whose closer's pipe or a later stage's group goes on on the next line (`( cat ) <<< "$V"
@@ -156,6 +163,9 @@ whose closer's pipe or a later stage's group goes on on the next line (`( cat ) 
 | 2 | d92d5e7 | no BLOCKING (4500 redirect bodies, 1086-body sweep, interpreter identical). Non-blocking: new quadratic path in the per-print read of `_read_substituted_log_prints` (fixed in a8cfaa4 by `processed_log_prints`, which replaces it); `fed_statement_end` stopping at a later stage's `(`/`;` (fixed: depth walk); `$(…)` in `<(…)` with prefix/group/compound redirect (fixed: `processed_log_prints`); enclosing group, next-line pipe, substitution in group body (named under "Not covered") |
 | 3 | a8cfaa4 | no BLOCKING (2342 + 27171 earlier bodies, 2983 fuzz, 1252 targeted on the removed per-print read and `fed_statement_end`; 0 cases head 0 where d92d5e7 or base refused; interpreter identical; `fed_statement_end` and `processed_log_prints` linear). Non-blocking, base identical: a `case` pattern's `)` in a later stage ended the fed closer's statement (fixed in 42018a9: a `)` no `(` after the input opened ends nothing); `cat <( ( cat ) <<< "$V" ) >&2` and a later stage's group continued on the next line (named under "Not covered" in 42018a9); nit: escaped backticks in `<(...)` in backticks (pre-existing, below) |
 
+| verification | 42018a9 | BLOCKING-1 (independent verifier): a group opened on an earlier line and fed on its closer, beside a later stage's group that closes on the next line (`{`, `cat >&2`, `} <<< "$VALUE" > f \| { cat`, `}`; also `(`, `if`, `< <(...)`, env-file and summary sinks): head 0, base/develop 1, bash prints. Cause: `fed_statement_end` returned `len(text)`, the extra `{` in the head balanced the closer in `ClosedGroups.group_reads`, the walk back to the opener stopped. Fixed in 7bfb2c6: `fed_heads` gives every reader (`fed_inside_substitution`, `fed_logs`, `sink_units`, `fed_sink`) base's head and the extended one, ORed: monotone over base |
+| 4 | 7bfb2c6 | no BLOCKING (44 targeted, ~5000 fuzz bodies over 3 seeds: 0 head < base/dev, 0 head < 42018a9; `group_reads` uncached per head; runtime as base). Non-blocking: a missing line break in the test list (fixed); the quoted-dup Not-covered entry |
+
 ## Findings for the structural-cause issue (one shared shell lexer)
 
 - `closer_fed` reads a function definition's `()` as a subshell's closer (`f1 () {
@@ -167,6 +177,8 @@ whose closer's pipe or a later stage's group goes on on the next line (`( cat ) 
 - `substitutions`/`_skip_balanced` close a `$(...)`/`<(...)` at a `case` pattern's `)`
   (`x=$({ cat; } <<< "$V" | ( case x in x) cat;; esac ) >&2)` and the same in a
   `<(...)` stay unread, base identical; `(x)` patterns are read).
+- A dup target that is quoted or escaped (`>&"2"`, `>&'2'`, `>&\2`) is read as written,
+  not after quote removal (base identical).
 - Escaped backticks in a `<(...)` inside backticks (``y=`cat <(x=\`echo "$V" >&2\`)` ``)
   are not read as a substitution (base identical, review 3 nit).
 - RecursionError at about 250 nested substitutions in `substitutions`/`_skip_balanced`

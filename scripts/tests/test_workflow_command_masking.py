@@ -9712,7 +9712,8 @@ ISSUE_585_REFUSED = [
     ['x=1 cat <(echo "$VALUE") >&2 | grep q > f'],
     ['cat <(echo "$VALUE") >&2 | grep q > f; echo a'],
     ['{ cat <(echo "$VALUE") >&2 | grep q; } > f'],
-    ['if cat <(echo "$VALUE") >&2 | grep q > f; then :; fi'],    # A group opened on an earlier line and fed on its closer, beside a later
+    ['if cat <(echo "$VALUE") >&2 | grep q > f; then :; fi'],
+    # A group opened on an earlier line and fed on its closer, beside a later
     # stage's group closed on the next line (independent verification of #585).
     ['{', 'cat >&2', '} <<< "$VALUE" > f | { cat', '}'],
     ['{', 'cat >&2', '} <<< "$VALUE" > f | ( cat', ')'],
