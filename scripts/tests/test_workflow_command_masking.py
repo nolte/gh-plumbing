@@ -371,7 +371,9 @@ def test_a_raw_assignment_in_a_function_body_is_seen_wherever_the_body_opens(tmp
     f'{HELPER}\nf()\n{{\n  local m="$1"\n  m=$(shown "$m")\n  echo "x $m"\n}}\nf "$VALUE"',
     f'{HELPER}\nfunction f {{\n  local m="$1"\n  m=$(shown "$m")\n  echo "x $m"\n}}\nf "$VALUE"',
     # a mask before a one-line function that prints, nothing raw after it
-    f'{HELPER}\nx="$VALUE"\nx=$(shown "$x")\nwhile :; do echo "::error::$x"; [[ -n $z ]] && break; z=1; done',
+    # (`z=` first: a name set later in the loop holds only from the second
+    # pass on, and the guard reads every name of the print's line, #586)
+    f'{HELPER}\nx="$VALUE"\nx=$(shown "$x")\nz=\nwhile :; do echo "::error::$x"; [[ -n $z ]] && break; z=1; done',
     f'{HELPER}\nx=$(shown "$VALUE")\ntrue; if true; then echo "::error::$x"; fi; true',
 ])
 def test_a_dominating_mask_still_covers_a_print_deeper_on_its_line(tmp_path, run):
@@ -379,7 +381,7 @@ def test_a_dominating_mask_still_covers_a_print_deeper_on_its_line(tmp_path, run
 
 
 @pytest.mark.parametrize("loop", [
-    'true; while [[ -z $d ]]; do echo "::error::$x"\n  x="$VALUE"\n  [[ -n $e ]] && d=1; e=1\ndone',
+    'd=; true; while [[ -z $d ]]; do echo "::error::$x"\n  x="$VALUE"\n  [[ -n $e ]] && d=1; e=1\ndone',
     ': ; for i in 1 2; do echo "::error::$x"\nx="$VALUE"; done',
     'f() { :; }; for i in 1 2; do echo "::error::$x"\nx="$VALUE"; done',
     'arr=(a b); while :; do echo "::error::$x"\nx="$VALUE"; [[ -n $z ]] && break; z=1; done',
@@ -8027,19 +8029,20 @@ def test_issue_566_a_harmless_line_passes(lines):
 @pytest.mark.parametrize("lines", [
     ["if true; then x=a; else x=b; fi"],
     ["if ! x=a; then x=b; fi"],
-    ["if [[ a == b ]] then x=a; fi"],
     ["if { true; } then x=a; fi"],
     ["if if true; then true; fi then x=a; fi"],
     ["for y do x=a; done"],
-    ["time { x=a; }"],
     ["true 2>&1; { x=a; }"],
     ["function f { x=a; }; f"],
     ["f() { x=a; }; f"],
-    ["coproc N { x=a; }"],
     ["case a in a) { x=a; };; esac"],
 ])
 def test_issue_566_an_assignment_after_a_reserved_word_stays_a_constant(lines):
-    assert audit_lines([*lines, 'echo "v=$x"']) == []
+    # `x=c` first: since #586 an assignment holds only where it always runs
+    # before the use, and these may not -- the forms without it are
+    # ISSUE_586_REFUSED's and #586's harmless refusals. Read as raw or
+    # unknown, the assignment after the reserved word would still refuse.
+    assert audit_lines(["x=c", *lines, 'echo "v=$x"']) == []
 
 
 @pytest.mark.parametrize("lines, named", [
@@ -9896,3 +9899,331 @@ def test_issue_585_a_fed_closer_is_read_on_both_heads(text, heads):
 ])
 def test_issue_585_a_fed_closer_beside_a_later_open_group_keeps_its_sink(lines):
     assert "VALUE" in audit_lines(lines)
+
+
+# --- #586: an assignment holds where it runs before the use ----------------
+#
+# A name the step's `env:` doesn't set may hold what an earlier step's
+# `$GITHUB_ENV` line set (`f=/dev/stderr`, `x=$VALUE`), so an assignment
+# makes it a constant or a file target only where it always runs before the
+# use; and text in quotes, a `$(...)` or a comment assigns nothing. The
+# corpus generates no name set from outside `env:`, so the forms are pinned
+# here; each was checked against bash with `f=/dev/stderr`, `x` and `y` the
+# value in the environment and `c` unset.
+
+P586 = 'echo "v=$x"'
+F586 = 'echo "$VALUE" > "$f"'
+
+ISSUE_586_REFUSED = [
+    # The issue's forms: an assignment after the use ...
+    ([F586, "f=g"], "VALUE"),
+    ([P586, "x=a"], "x"),
+    ([F586 + "; f=g"], "VALUE"),
+    ([P586 + "; x=a"], "x"),
+    ([P586 + " && x=a"], "x"),
+    ([F586, "f=$(mktemp)"], "VALUE"),
+    (["cat <<EOF > \"$f\"", "$VALUE", "EOF", "f=g"], "VALUE"),
+    (["cat <<EOF", "v=$x", "EOF", "x=a"], "x"),
+    (["cat <<EOF; x=a", "v=$x", "EOF"], "x"),
+    (['x="$y"', "y=a", P586], "x"),
+    (['x="b$y"; y=a', P586], "x"),
+    (['y="$(', '  echo "$x"', ')"', "x=a", 'echo "v=$y"'], "y"),
+    (['eval "echo $x"', "x=a"], "<eval>"),
+    # ... later in a loop body: the first pass reads the value from before ...
+    (["while true; do " + P586 + "; x=a; break; done"], "x"),
+    (["for i in 1 2; do", "  " + P586, "  x=a", "done"], "x"),
+    (["while true; do " + F586 + "; f=g; break; done"], "VALUE"),
+    # ... or one that doesn't always run before it.
+    (["false && x=a", P586], "x"),
+    (["true || x=a", P586], "x"),
+    (["x=a | cat", P586], "x"),
+    (["x=a &", "wait", P586], "x"),
+    (['if [ -n "$c" ]; then x=a; fi', P586], "x"),
+    (['if [ -n "$c" ]; then f=a; fi', F586], "VALUE"),
+    (['if [ -n "$c" ]; then x=a; else :; fi', P586], "x"),
+    (['if [ -n "$c" ]; then x=a; elif [ -n "$c" ]; then x=b; fi', P586], "x"),
+    (['if [ -z "$c" ]; then if [ -n "$c" ]; then x=a; fi; else x=b; fi', P586], "x"),
+    (['if [ -z "$c" ]; then while false; do x=a; done; else x=b; fi', P586], "x"),
+    (['false && if [ -z "$c" ]; then x=a; else x=b; fi', P586], "x"),
+    (['if [ -z "$c" ]; then x=a; else x=b; fi | cat', P586], "x"),
+    (['if [ -z "$c" ]; then x=a; else x=b; fi &', "wait", P586], "x"),
+    (['case "$c" in a) x=a;; esac', P586], "x"),
+    (['case "$c" in a) f=a;; esac', F586], "VALUE"),
+    (['case "$c" in a) x=a;; b) x=b;; esac', P586], "x"),
+    (['case "$c" in a) x=a;; *) :;; esac', P586], "x"),
+    (['case "$c" in "*") x=a;; esac', P586], "x"),
+    (["case \"$c\" in '*') x=a;; esac", P586], "x"),
+    (['case "$c" in \\*) x=a;; esac', P586], "x"),
+    (['case "$c" in a) x=a;& *) ;; esac', P586], "x"),
+    (['case "$c" in *) x=a | cat;; esac', P586], "x"),
+    (["for i in 1; do", '  if [ -z "$c" ]; then break; else x=a; fi', "done", P586], "x"),
+    # `return` outside a function fails and the step goes on without `-e`.
+    (["set +e", 'if [ -n "$c" ]; then x=a; else return 1; fi', P586], "x"),
+    (['if [ -n "$c" ]; then x=a; else return 1; fi', P586], "x"),
+    # `exit` or `return` defined anew or switched off may not leave.
+    (["exit() { :; }", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    (["function exit { :; }", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    (["return() { :; }", 'g() { if [ -n "$c" ]; then x=a; else return 1; fi; ' + P586 + "; }", "g"], "x"),
+    (["enable -n exit", "set +e", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    # Independent review of #586, round 1: a quote the guard misreads (a
+    # `'"'` in a backtick in double quotes) leaves the assignment after it
+    # unknown, not dropped ...
+    (["x=a", "q=\"`echo '\"'`\"; x=$y", P586], "x"),
+    (["f=out", ": \"`: '\"'`\"; f=/dev/stderr", F586], "VALUE"),
+    # ... an arm whose pattern the guard can't read is one that must set ...
+    (['case a in "a") echo;; *) x=a;; esac', P586], "x"),
+    (["case a in $(echo a)) echo;; *) x=a;; esac", P586], "x"),
+    (["case a in (a) ;; b) x=c;; *) x=d;; esac", P586], "x"),
+    (['case a in "a") :;; *) f=out;; esac', F586], "VALUE"),
+    # ... a compound that is a function's body runs where it is called ...
+    (["f() if false; then x=a; else x=b; fi", P586], "x"),
+    (["f() case a in *) x=a;; esac", P586], "x"),
+    (["function f if false; then x=a; else x=b; fi", P586], "x"),
+    (["f()", "if false; then x=a; else x=b; fi", P586], "x"),
+    (["h() case a in *) f=out;; esac", F586], "VALUE"),
+    # ... a function's local ends when it returns, before a function
+    # defined in it is called ...
+    (["g() {", "  local x=a", "  f() { " + P586 + "; }", "}", "g", "f"], "x"),
+    (["g() {", "  declare x=a", "  f() { " + P586 + "; }", "}", "g", "f"], "x"),
+    (["g() { if true; then local x=a; else local x=b; fi; f() { " + P586 + "; }; }", "g", "f"], "x"),
+    (["g() { local f=out; w() { " + F586 + "; }; }", "g", "w"], "VALUE"),
+    # ... and a declaration with an option that assigns otherwise or not at
+    # all may leave the name as it was.
+    (["set +e", "declare -p x=a", P586], "x"),
+    (["f() {", "  declare -p x=a", "  " + P586, "}", "f || true"], "x"),
+    (["set +e", "export -f x=a", P586], "x"),
+    (["set +e", "declare -p f=out", F586], "VALUE"),
+    # Round 2: a `*` pattern with quoted or escaped text after it isn't `*` ...
+    (['case "$c" in a) x=a ;; *"x") x=b ;; esac', P586], "x"),
+    (['case "$c" in a) x=a ;; *\\x) x=b ;; esac', P586], "x"),
+    (["case \"$c\" in a) x=a ;; *'x') x=b ;; esac", P586], "x"),
+    (['case "$c" in a) f=out ;; *\\x) f=out ;; esac', F586], "VALUE"),
+    # ... a `'` in a `${...}` in double quotes opens a quote to bash ...
+    ([': "${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    ([': "${u%\'}"; f=out; : "\'}"', F586], "VALUE"),
+    # ... and a run's later line holds what its statements after the close
+    # need, not what the run's start has.
+    (['if [ -n "$c" ]; then', "  x=a", "  y=$(", "true); fi; " + P586], "x"),
+    # Round 3: a pattern with a quote or an escape is no `*` (`'a|*'`,
+    # `\|*`), nor one after an `in` in a quoted subject ...
+    (["case $1 in a) x=a;; 'a|*|b') x=b;; esac", P586], "x"),
+    (['case $1 in a) x=a;; "a | * | b") x=b;; esac', P586], "x"),
+    (["case $1 in a) x=a;; \\|*) x=b;; esac", P586], "x"),
+    (["case $1 in", "  a) x=a;;", "  a\\|*) x=b;;", "esac", P586], "x"),
+    (['case "a in | * |" in q) x=a;; esac', P586], "x"),
+    (["case $1 in a) f=out;; 'b|*') f=out;; esac", F586], "VALUE"),
+    # ... a double quote inside an unquoted `${...}` holds a pattern too ...
+    ([': ${u#"${v#\'}"}', "x=a", ': "\'}"}', P586], "x"),
+    (['z=${u:-"${v#\'}"}', "x=a", ': "\'}"}', P586], "x"),
+    # ... and an append or an element keeps the value from before.
+    (["x+=a", P586], "x"),
+    (["x+=(a)", P586], "x"),
+    (["declare x+=a", P586], "x"),
+    (["x[0]+=a", P586], "x"),
+    (["x[1]=a", P586], "x"),
+    (["f+=out", F586], "VALUE"),
+    # Round 4: a subscript holding one, and an ANSI-C quote before the
+    # pattern's quote.
+    (["x[1+a[0]]=b", P586], "x"),
+    (["x[a[0]+1]+=b", P586], "x"),
+    (["a=1 x[1+a[0]]=b", P586], "x"),
+    ([": $'\\'' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    # Round 5: an escaped `$` or `$$` before the quote starts no ANSI-C quote.
+    ([": \\$'\\' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    ([": \\$'\\' \"${u%'}\"; f=out; : \"'}\"", F586], "VALUE"),
+    ([": $$'\\' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    # Round 6: `$'` is ANSI-C per place (after an odd run of `$`), and a
+    # `$(...)` in double quotes starts quoting anew.
+    ([": $$'\\'; : \"${u#$'\\'\"}\"", "x=a", "'}\"", P586], "x"),
+    ([': "$( : "${u#\'}")"', "x=a", ': "$( : "\'}")"', P586], "x"),
+    ([': "$( : \'"\' )" "${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    (['z="$( : "${u//\'}" )"', "x=a", ': "$( : "\'}" )"', P586], "x"),
+    # Round 7: a run of `$` before `${`, and a backtick substitution ends at
+    # its backtick, whatever quote stands in it.
+    ([': "$$${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    ([': "`: \'`${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    ([": \"`: $'`${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    ([': "${u#`\'`\'}"', "x=a", ': "\'}"', P586], "x"),
+    (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    # `local` outside a function fails too.
+    (["set +e", "local x=a", P586], "x"),
+    (["local x=a", P586], "x"),
+    (["for i in 1; do", '  case "$c" in a) x=a;; *) break;; esac', "done", P586], "x"),
+    (["(x=a)", P586], "x"),
+    (['y="$(', "  x=a", ')"', P586], "x"),
+    (['y="$(', "  date", ')" || x=a', P586], "x"),
+    (['echo "$(true; x=a)"', P586], "x"),
+    (["echo $(true; f=a)", F586], "VALUE"),
+    # In a function body: one there doesn't hold outside, one below the use
+    # doesn't hold for it.
+    (["g() { local x=a; }", P586], "x"),
+    (["g() {", "  " + P586, "  local x=a", "}", "g"], "x"),
+    # Text in quotes or a comment, read as an assignment before #586.
+    (['echo "; f=a"', F586], "VALUE"),
+    (['echo "then x=a"', P586], "x"),
+    (["echo '; x=a'", P586], "x"),
+    (['echo a # ; x=a', P586], "x"),
+    (['echo "a && x=b"', P586], "x"),
+    (['echo "; f=a" # f=b', F586], "VALUE"),
+    (['export z="a x=g"', P586], "x"),
+    (['declare z="a x=b"', P586], "x"),
+    (['echo "if x=a; then"', P586], "x"),
+    # Forms #566 read as constants: none of them always runs before the use.
+    (["if [[ a == b ]] then x=a; fi", P586], "x"),
+    (["for y in; do x=a; done", P586], "x"),
+    (["coproc N { x=a; }", P586], "x"),
+    (["case a in b) { x=a; };; esac", P586], "x"),
+    # The step summary and `eval` read the same rule.
+    (['echo "v=$x" >> "$GITHUB_STEP_SUMMARY"', "x=a"], "x"),
+]
+
+
+@pytest.mark.parametrize("lines, name", ISSUE_586_REFUSED)
+def test_issue_586_a_name_an_assignment_doesnt_hold_for_is_refused(lines, name):
+    assert name in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    # An assignment that always runs before the use holds ...
+    ["x=a", P586],
+    ["x=a; " + P586],
+    ["x=a && " + P586],
+    ["x=a || " + P586],
+    ["export x=a", P586],
+    ["readonly x=a", P586],
+    ["x=a y=b", P586],
+    ["f=g", F586],
+    ["f=g; " + F586],
+    ["f=$(mktemp)", F586],
+    ["x=a", "cat <<EOF", "v=$x", "EOF"],
+    ["x=a; cat <<EOF", "v=$x", "EOF"],
+    ["y=a", 'x="$y"', P586],
+    ["x=a", 'eval "echo $x"'],
+    ["x=a", 'echo "v=$x" >> "$GITHUB_STEP_SUMMARY"'],
+    # ... in a loop body above the use in it ...
+    ['while [ -z "$c" ]; do x=a; ' + P586 + "; c=1; done"],
+    ["for i in 1 2; do", "  x=a", "  " + P586, "done"],
+    # ... before a function's definition, for its body ...
+    ["x=a", "g() { " + P586 + "; }", "g"],
+    ["g() {", "  x=a", "  " + P586, "}", "g"],
+    ["g() {", "  local x=a", "  " + P586, "}", "g"],
+    # ... and so does an `if` with an `else`, or a `case` with a `*` arm,
+    # that sets the name in every branch, or leaves the step there.
+    ['if [ -n "$c" ]; then x=a; else x=b; fi', P586],
+    ['if [ -n "$c" ]; then f=a; else f=b; fi', F586],
+    ['if [ -n "$c" ]; then x=a; elif [ -z "$c" ]; then x=b; else x=c; fi', P586],
+    ['if [ -n "$c" ]; then x=a; else exit 1; fi', P586],
+    ['if [ -n "$c" ]; then exit 1; else x=a; fi', P586],
+    ['if [ -n "$c" ]; then if [ -z "$c" ]; then x=a; else x=d; fi; else x=b; fi', P586],
+    ["if true; then x=a; else x=b; fi", P586],
+    ['case "$c" in a) x=a;; *) x=b;; esac', P586],
+    ['case "$c" in a) f=a;; *) f=b;; esac', F586],
+    ['case "$c" in *) x=a;; esac', P586],
+    ['case "$c" in [0-9]*) x=a;; *) x=b;; esac', P586],
+    ['case "$c" in', "  a)", "    x=a ;;", "  *)", "    x=b ;;", "esac", P586],
+    ['case "$c" in', "  a)", "    exit 1 ;;", "  *)", "    x=b ;;", "esac", P586],
+    ['g() {', '  case "$c" in a) return 1;; *) x=b;; esac', "  " + P586, "}", "g"],
+    # A `$(...)` over lines: read as one line.
+    ['y="$(', "  date", ')"', "x=a", P586],
+    ["x=a", 'y="$(', "  " + P586, ')"', P586],
+    # Text in quotes before an assignment.
+    ['echo "a"; x=b', P586],
+])
+def test_issue_586_a_name_an_assignment_holds_for_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    # Refused although harmless (#586): the guard doesn't read a constant
+    # condition, an `if`'s condition list, a group, a pattern it splits
+    # (`a|*`, `(*)`) or a compound in a list ...
+    ["if true; then x=a; fi", P586],
+    ["if ! x=a; then x=b; fi", P586],
+    ['if [ -n "$c" ]; then { x=a; }; else x=b; fi', P586],
+    ['case "$c" in a|*) x=a;; esac', P586],
+    ['case "$c" in (*) x=a;; esac', P586],
+    ['true && if [ -z "$c" ]; then x=a; else x=b; fi', P586],
+    # ... nor follows a function call: an assignment after the definition or
+    # in a body called before the use holds for nothing there ...
+    ["g() { " + P586 + "; }", "x=a", "g"],
+    ["g() { x=a; }", "g", P586],
+    # ... nor attributes a `coproc`'s or `time`'s group or a `then` after
+    # `]]`: no assignment holds in the body ...
+    ["x=c", "coproc N { x=a; }", P586],
+    ["x=c", "time { x=a; }", P586],
+    ["x=c", "if [[ a == b ]] then x=a; fi", P586],
+    # ... nor reads an assignment in a `$(...)` for a use there ...
+    ['echo "$(x=a; echo "v=$x")"'],
+    # ... and reads every name of a print's line, a test's too.
+    ["while :; do " + P586 + "; [[ -n $z ]] && break; z=1; done"],
+    # A name one use of which stands before its assignment is no file
+    # target anywhere in the body.
+    ['[ -n "$f" ] || true', "f=g", F586],
+    # Text in quotes, a `$(...)` or a comment shaped like an assignment is
+    # read as an unknown one (independent review of #586) ...
+    ['echo "; f=a"; f=b', F586],
+    ["x=b", 'echo "; x=a"', P586],
+    # A declaration's option the guard doesn't read as plain (`-p`, `-n`,
+    # `-i`, any for `export`/`readonly`) holds nothing.
+    ["declare -i x=1", P586],
+    ["export -n x=a", P586],
+])
+def test_issue_586_a_harmless_use_is_refused(lines):
+    assert audit_lines(lines) != []
+
+
+@pytest.mark.parametrize("text, found", [
+    # Read as unknown, not dropped: where `unquoted` misreads a quote it is
+    # code (independent review of #586).
+    ('echo "; f=a"', [("f", None)]),
+    ('echo "then x=a"', [("x", None)]),
+    ("echo '; f=a'", [("f", None)]),
+    ("echo a # ; f=a", [("f", None)]),
+    ('echo "a && x=b"', [("x", None)]),
+    ("echo $(true; x=a)", [("x", None)]),
+    # A declaration's words are read whole: what its quotes hold is no word.
+    ('export z="a f=g"', [("z", '"a f=g"')]),
+    ('declare z="a # x=b" y=c', [("z", '"a # x=b"'), ("y", "c")]),
+    ("x=a; y=b", [("x", "a"), ("y", "b")]),
+    ("if true; then x=a; fi", [("x", "a")]),
+    ('x="a; y=b" z=c', [("x", '"a; y=b"'), ("z", "c")]),
+])
+def test_issue_586_assignments_reads_only_words_bash_assigns(text, found):
+    assert guard.assignments(guard.Logical(0, text, "sh")) == found
+
+
+@pytest.mark.parametrize("lines, named", [
+    ([F586, "f=g"], frozenset()),
+    (["f=g", F586], frozenset({"f"})),
+    (['if [ -n "$c" ]; then f=a; else f=b; fi', F586], frozenset({"f"})),
+    (['if [ -n "$c" ]; then f=a; fi', F586], frozenset()),
+    (['echo "; f=a"', F586], frozenset()),
+])
+def test_issue_586_a_file_target_is_assigned_before_every_use(lines, named):
+    names, _ = guard.file_target_names(guard.Body(".github/workflows/reusable-w.yaml", "Step", {}, lines, 1))
+    assert names == named
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=a"] + [P586] * 4000,
+    ['case "$c" in'] + [f"  a{i}) x=a{i} ;;" for i in range(2000)] + ["  *) x=z ;;", "esac"] + [P586] * 2000,
+    ['if [ -n "$c" ]; then x=a'] + [f'elif [ -n "$c{i}" ]; then x=b{i}' for i in range(2000)] + ["else x=z", "fi"]
+    + [P586] * 2000,
+    [f'if [ -n "$c{i}" ]; then x=a{i}; fi' for i in range(2000)] + ["x=b"] + [P586] * 2000,
+    sum([[f'y{i}="$(', "  date", ')"'] for i in range(2000)], []) + ["x=a"] + [P586] * 2000,
+    # Nested 40 deep (HOLDING_DEPTH counts blocks: `if` and branch), side by side.
+    (['if [ -n "$c" ]; then x=a; else'] * 40 + ["x=b"] + ["fi"] * 40 + [P586]) * 50,
+])
+def test_issue_586_holding_is_read_in_linear_time(lines):
+    # `Holding` alone: the constant rule around it reads every assignment
+    # per use already (quadratic on base, unchanged).
+    start = time.monotonic()
+    units = guard.logical_lines(lines)
+    places: dict[str, list[tuple[int, str | None]]] = {}
+    for j, unit in enumerate(units):
+        for name, rhs in guard.assignments(unit):
+            places.setdefault(name, []).append((j, rhs))
+    holding = guard.Holding(units, guard.blocks_of(units), places, joins=True)
+    held = [holding.held("x", k) for k, unit in enumerate(units) if unit.text == P586]
+    assert held and all(held)
+    assert time.monotonic() - start < 20

@@ -123,7 +123,9 @@ Predicate: EVERY line of a `run:` body that
     ...)` (options and literal arguments, no command list, and no function
     or alias `mktemp` in the body in the spellings the guard reads, see
     "Not covered") or a literal plain path -- not an env file's or the
-    summary's variable (`f=$GITHUB_OUTPUT`) -- and never empties or rebinds
+    summary's variable (`f=$GITHUB_OUTPUT`), an assignment of which holds
+    for every shell line that expands the name (#586, as for the constant
+    rule) -- and never empties or rebinds
     otherwise in the spellings the guard reads (`unset`, `local x`,
     `declare -n`, `printf -v`, `read` -- quoted, escaped, subscripted, under
     an attribute that changes the value, a quoted binder assignment
@@ -256,7 +258,25 @@ value is a line end, and the mask turns every one into `?`:
   * constant by construction: every assignment in the body, or the step's
     `env:` value, is a literal -- or a string built only from literals and
     names that pass this list themselves (a message assembled from a refused
-    tag); a command substitution never is, nor a target of `read` (every
+    tag) --, and for a name the step's `env:` doesn't set, one of them holds
+    where the name is used (#586, `Holding.held`): an earlier step's
+    `$GITHUB_ENV` line may have set it, so where the body hasn't set it yet
+    it holds that value. An assignment holds where it always runs before
+    the use -- an earlier line or statement, not after `&&`/`||`, in a
+    pipeline or in the background, not a prefix of a command, not in a
+    backtick -- in blocks that all enclose the use; or an `if` with an
+    `else`, or a `case` with a `*` arm, holds before the use, every branch
+    of which sets the name or leaves (`exit`, `return` in a function body).
+    A loop body's assignment holds for its lines below it, not for those
+    above it (the first pass reads the value from before); a function's
+    body is read where it stands, so an assignment before the definition
+    holds for it, one after it or inside another body doesn't. Where the
+    blocks can't be attributed nothing holds, but a `$(` or a quote over
+    lines is read as one line (`joined_runs`). Text in quotes, in a
+    `$(...)` or in a comment shaped like an assignment (`echo "; f=a"`,
+    `echo "then x=a"`, #586) is no literal and holds nothing: it is read as
+    an assignment of unknown value, so a quote the guard misreads fails
+    closed. A command substitution never is constant, nor a target of `read` (every
     name-shaped word after it, an option's argument too), `mapfile`,
     `readarray`, `getopts`, `let`, `for` or `select`, nor an assignment in a
     `( ... )` subshell (it doesn't reach a print outside it; one after a
@@ -638,7 +658,8 @@ only names that are:
     else in it defines, unsets, aliases or rebinds a helper's name;
   * assigned from `$(md_code "$name")`, a constant or such names at EVERY
     assignment in the body -- the last one by line can sit in a branch that
-    doesn't run;
+    doesn't run --, one of which holds where the name is used (#586, as for
+    the constant rule);
   * constant or numeric by construction, as above;
   * on ALLOWED with `sink="summary"`.
 
@@ -864,7 +885,12 @@ Not covered (each would need a parser this script doesn't have):
   * prints the selector doesn't see: `tee` or `cat` reading a file, a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
-    called elsewhere, `logger`;
+    called elsewhere (an `eval` defining one too; a function's `local` is
+    gone where they run, #586), `logger`;
+  * `exit` redefined from outside the body: an earlier step's `$GITHUB_ENV`
+    setting `BASH_ENV` or an exported function `BASH_FUNC_exit%%`, so that
+    a branch ending in `exit` may go on (#586, `Holding.leaves` reads only
+    the body's own `exit()`, `enable` and aliases);
   * a canonical `shown` that is defined only after its first use (the guard
     checks that the body or heredoc defines it, not where), and one rebound
     in a way that doesn't name it, quotes and backslashes removed: through
@@ -1009,11 +1035,32 @@ Not covered (each would need a parser this script doesn't have):
     refused where the heredoc's stdout reaches a sink, see above), and a
     write to a file the heredoc opens that isn't a named print
     (`f = open(...)` then `f.write(p)`), which isn't read at all;
-  * for the constant rule, whether an assignment runs where it stands: a
-    literal assignment in a pipeline (`true | N=1`), in the background
-    (`N=1 &`), in a function that is never called or under `if false` still
-    makes an otherwise unset name constant, though the print sees the name
-    unset (or as the runner set it);
+  * for the constant rule and the file-target trust, which branch runs:
+    since #586 an assignment holds for a use only where it always runs
+    before it (see the constant rule), so a pipeline (`true | N=1`), the
+    background (`N=1 &`), a branch, a loop body below the use and a
+    function body no longer make a name constant or a file target, nor
+    does a function's `local` for a function defined in it, a declaration
+    with an option other than plain attributes (`declare -p x=a`, `export
+    -f x=a`), an append or an element (`x+=a`, `x[1]=a`; `x[0]=a` too, fail
+    closed), or a compound that is a function's body (`f() if ...`); an
+    `if false` with an `else` that assigns too, or a `case` with a `*` arm,
+    holds whichever branch runs. What the guard doesn't read refuses
+    although harmless (#586): a constant condition (`if true; then x=a;
+    fi`), an `if`'s condition list (`if ! x=a; then`), an assignment in a
+    group (`{ x=a; }`) or in a `$(...)` for a use inside it, an assignment
+    after text `unquoted` misreads (a `'"'` in a backtick in double
+    quotes), a pattern the guard can't read (`a|*)`, `(*)`, `"a")`,
+    `$(...)`, `"a"|*)`: any quote, escape or expansion in it), a compound in a list (`true &&
+    if ...`), a compound deeper than HOLDING_DEPTH blocks, a function body
+    called after an assignment that follows its definition (calls aren't
+    followed), any body with a `'` in a `${...}` in double quotes (bash
+    opens a quote there after `#`, `%`, `/`, `^` or `,`, the guard doesn't:
+    `: "${u#'}"`), a body whose blocks aren't attributed (`coproc N { ...; }`,
+    `time { ...; }`, `then` right after `]]`), a name a test on a print's
+    line reads (every name of the line counts) and a file target one use
+    of which stands before its assignment (no file target anywhere in the
+    body);
   * a redirect target that is a standard stream by a route the guard
     doesn't read as one (#517): a relative literal path after a `cd` or
     `pushd` into `/dev`, `/dev/fd` or `/` (`cd /dev; echo "$V" > stderr`), a
@@ -1023,9 +1070,9 @@ Not covered (each would need a parser this script doesn't have):
     `: "${f:=/dev/stderr}"`; `printf -v` and `-vf`, a quoted `read` target,
     a nameref to it, `declare -n r=f` then `r=/dev/stderr`, a quoted
     `declare -g "f=..."`, and the text of an `eval` or a trap are read
-    since #520, see `Bindings`) or only
-    in a branch that doesn't run (`if false; then f=out; fi`), and an
-    env-file or summary variable the body rebinds
+    since #520, see `Bindings`; one assigned only in a branch that doesn't
+    run, `if false; then f=out; fi`, no longer holds since #586, see the
+    constant rule), and an env-file or summary variable the body rebinds
     (`GITHUB_OUTPUT=/dev/stderr`);
   * a trusted name, runner directory or `mktemp` emptied or rebound by
     code the body doesn't hold (#517, #520): a script `source`d from a file
@@ -5140,9 +5187,22 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
         return []
     found: list[tuple[str, str | None]] = []
     text = unit.text.strip()
+    # Where bash reads a word: an assignment's name in quotes, in a `$(...)`
+    # or in a comment is text, not an assignment of this line (#586: `echo
+    # "; f=a"`, `echo "then x=a"`, `echo a # ; f=a`). It is kept as unknown,
+    # not dropped: where `unquoted` reads a quote otherwise than bash (a `'"'`
+    # in a backtick in double quotes) the text is code, and an unknown
+    # assignment there leaves the name no constant and no file target.
+    code = code_of(text)
+    blank = unquoted(code, "\x00")
+
+    def word(at: int) -> bool:
+        return at < len(code) and blank[at] != "\x00"
+
     if DECLARE_LIST.match(text):
         for m in DECLARED.finditer(" " + text):
-            found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)))
+            found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)
+                          if word(m.start(1) - 1) else None))
     else:
         bare = unquoted(text, "x")
         # The line is read in place, not copied per assignment (#567).
@@ -5150,6 +5210,9 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
         ends: list[int] | None = None  # where the line's commands end, and the reserved words of each
         reserved: dict[int, set[int]] = {}
         for m in ASSIGNMENT.finditer(text):
+            if not word(m.start(1)):
+                found.append((m.group(1), None))
+                continue
             opener = m.group(0)[0]
             if opener in "({)!" and bare[m.start()] != opener:
                 continue  # inside quotes or a `$(...)`: no statement starts there
@@ -8528,6 +8591,554 @@ class Uses:
         return {entry for question, entries in self.freed if question not in self.refused for entry in entries}
 
 
+# `exit` or `return` defined as a function, switched off or open to aliases
+# (#586, `Holding.leaves`): then neither need leave.
+LEAVE_REBIND = re.compile(
+    r"""\bfunction\s+(?:exit|return)(?![^\s({])|(?<![^\s;&|{}()!`])(?:exit|return)\s*\(\s*\)"""
+    r"""|\b(?:expand_aliases|posix|POSIXLY_CORRECT)\b|\benable\b""")
+# The options of a declaration builtin that leave its assignment one of the
+# value as written (#586, `Holding.assigning`): not `-n` (a reference),
+# `-i` (arithmetic), `-p`/`-f`/`-F` (no assignment) or `+...`.
+DECLARE_OPTIONS = {"declare": "aAgrltux", "typeset": "aAgrltux", "local": "aArltux", "export": "", "readonly": ""}
+# How many blocks deep `Holding.sets` reads a compound (#586).
+HOLDING_DEPTH = 100
+
+
+def quote_in_expansion_pattern(text: str) -> bool:
+    """A `'` in a `${...}` inside double quotes (#586, independent review).
+
+    bash (not in POSIX mode) opens a single quote there after `#`, `%`, `/`,
+    `^` or `,` (`: "${u#'}"`), which `unquoted` reads as a literal: what
+    follows, over lines too, is quoted text to bash and code to the guard.
+    Read wherever such a quote doesn't close on its line or holds a `"`,
+    whatever the operator (fail closed); one that does is read as bash
+    reads it since #582 (`"${x#'$V'}"`, `"${x:?'}$V'}"`). The line is read
+    as bash nests it: a `$(...)`, `$((...))` or backtick inside a double
+    quote starts quoting anew (a `"` there opens one, a `'` quotes), and
+    `$'` starts an ANSI-C quote only after an odd run of unescaped `$`
+    (`$$'` is the PID and a plain quote); a backtick substitution ends at
+    its next backtick. The flat readings of earlier rounds count too.
+    """
+    if "'" not in text or "${" not in text:
+        return False
+    # Read as bash nests it, and flat as before (`$'` as ANSI-C everywhere,
+    # nowhere, or in the pattern only): any reading that finds one counts,
+    # so no misread of one reader passes the line (fail closed).
+    return _nested_quote_in_pattern(text) or any(
+        _flat_quote_in_pattern(text, plain, pattern) for plain, pattern in ((True, True), (False, False), (False, True)))
+
+
+def _flat_quote_in_pattern(text: str, plain_ansi: bool, pattern_ansi: bool) -> bool:
+    """`quote_in_expansion_pattern` without substitutions: `"` and `${` frames only."""
+    stack: list[str] = []
+    at = 0
+    while at < len(text):
+        c = text[at]
+        if c == "\\":
+            at += 2
+            continue
+        in_pattern = '"' in stack and stack[-1] == "{"
+        ansi = at > 0 and text[at - 1] == "$"
+        if c == "'" and not in_pattern and not (stack and stack[-1] == '"'):
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if plain_ansi and ansi and text[end] == "\\" else 1
+            if end >= len(text):
+                return False
+            at = end + 1
+            continue
+        if c == '"':
+            if stack and stack[-1] == '"':
+                stack.pop()
+            else:
+                stack.append('"')
+        elif text.startswith("${", at):
+            stack.append("{")
+            at += 1
+        elif c == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        elif c == "'" and in_pattern:
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if pattern_ansi and ansi and text[end] == "\\" else 1
+            if end >= len(text) or '"' in text[at + 1:end]:
+                return True
+            at = end
+        at += 1
+    return False
+
+
+def _nested_quote_in_pattern(text: str) -> bool:
+    """`quote_in_expansion_pattern` as bash nests the line."""
+    stack: list[str] = []  # `"` double quote, `{` expansion, `(` substitution or paren
+    dollars = 0  # unescaped `$` right before `at`
+    at = 0
+
+    def quote_end(start: int, ansi: bool) -> int:
+        """Where the single quote opened at `start` closes, len(text) if not on this line."""
+        end = start + 1
+        while end < len(text) and text[end] != "'":
+            end += 2 if ansi and text[end] == "\\" else 1
+        return min(end, len(text))
+
+    while at < len(text):
+        c = text[at]
+        ansi = dollars % 2 == 1
+        dollars = 0
+        if c == "\\":
+            at += 2
+            continue
+        # The frame quoting depends on: the innermost `"` or substitution.
+        frame = next((f for f in reversed(stack) if f != "{"), "")
+        in_pattern = frame == '"' and bool(stack) and stack[-1] == "{"
+        if c == "'":
+            if stack and stack[-1] == '"':
+                pass  # a character in double quotes
+            elif in_pattern:
+                # A quote bash closes in the expansion, holding nothing the
+                # guard reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
+                end = quote_end(at, ansi)
+                if end >= len(text) or '"' in text[at + 1:end]:
+                    return True
+                at = end
+            else:
+                end = quote_end(at, ansi)  # a quote bash and the guard read alike
+                if end >= len(text):
+                    return False
+                at = end
+        elif c == '"':
+            if stack and stack[-1] == '"':
+                stack.pop()
+            else:
+                stack.append('"')
+        elif c == "$":
+            if text.startswith("${", at):
+                stack.append("{")
+                at += 1
+            elif text.startswith("$(", at):
+                stack.append("(")
+                at += 1
+            else:
+                dollars = 1
+                while at + dollars < len(text) and text[at + dollars] == "$":
+                    dollars += 1
+                at += dollars
+                if dollars % 2 == 1 and dollars > 1 and at < len(text) and text[at] in "{(":
+                    # `$$${`: the PID, then an expansion or a substitution.
+                    stack.append("{" if text[at] == "{" else "(")
+                    dollars = 0
+                    at += 1
+                continue
+        elif c == "`":
+            # bash ends a backtick substitution at the next unescaped
+            # backtick, whatever quotes stand inside; its text is read again
+            # when it runs, so nothing in it quotes past it.
+            end = at + 1
+            while end < len(text) and text[end] != "`":
+                end += 2 if text[end] == "\\" else 1
+            if end >= len(text):
+                return False
+            at = end
+        elif c == "(" and frame == "(":
+            stack.append("(")
+        elif c == ")" and stack and stack[-1] == "(":
+            stack.pop()
+        elif c == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        at += 1
+    return False
+
+
+class Holding:
+    """Where an assignment to a name holds: what `Checker`'s constant rules and `file_target_names` read (#586).
+
+    `joins`: where a `$(` (or a quote) left open goes on over lines, so that
+    `blocks_of` attributes no block, the body is read once more with each
+    such run as one line (`joined_runs`): the run's later lines are blank
+    there, and a use on one of them is read where the run starts.
+    """
+
+    def __init__(self, units: list[Logical], blocks: Blocks, assigned: dict[str, list[tuple[int, str | None]]],
+                 joins: bool = False) -> None:
+        self.units = units
+        self.blocks = blocks
+        self.assigned = assigned
+        self.inner: dict[int, tuple[int, int]] = {}  # a run's later line: (the run's unit, its statement there)
+        if joins and not blocks.ok:
+            joined = joined_runs(units)
+            if joined is not None:
+                self.units, self.inner = joined
+                self.blocks = blocks_of(self.units)
+        self._assigning: dict[tuple[str, int], list[tuple[int, list[str | None], bool, bool]]] = {}
+        self._held: dict[tuple[str, int], bool] = {}
+        self._sets: dict[tuple[str, int, bool], bool] = {}
+        self._events: dict[str, list[tuple[int, int]]] = {}  # the statements that always assign a name, in order
+        self._rebound: bool | None = None  # `exit` or `return` may not leave (`leaves`)
+        self._misquoted: bool | None = None  # bash opens a quote the guard doesn't (`quote_in_expansion_pattern`)
+        self._carried: dict[int, str] = {}
+        self._tree: tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]] | None = None
+
+    def carried(self, j: int) -> str:
+        """The list operator the shell line before unit j ends with, which the statement starting j continues."""
+        if j in self._carried:
+            return self._carried[j]
+        carried = ""
+        for p in range(j - 1, -1, -1):
+            previous = self.blocks.segments.get(p)
+            if previous is None or not any(seg[1].strip() or seg[2] for seg in previous):
+                continue  # not a shell statement line (heredoc text, comment, blank)
+            if len(previous) > 1 and not previous[-1][1].strip() and previous[-2][2] in ("&&", "||", "|"):
+                carried = previous[-2][2]  # `cmd &` ends its list: the next line runs anyway
+            elif (len(previous) > 2 and not previous[-1][1].strip() and previous[-2][2] == "&"
+                  and not previous[-2][0].strip() and previous[-3][2] == "|"):
+                carried = "|"  # `cmd |&`, which `statements_of` splits into `|` and `&`: a pipe
+            break
+        self._carried[j] = carried
+        return carried
+
+    def runs(self, j: int, i: int, carried: str | None = None) -> bool:
+        """Statement i of unit j runs whenever the one before it does, in the same shell: no `&&`, `||`, `|` or `&` around it."""
+        segments = self.blocks.segments[j]
+        before = segments[i - 1][2] if i else (self.carried(j) if carried is None else carried)
+        return before not in ("&&", "||", "|", "&") and segments[i][2] not in ("|", "&")
+
+    def assigning(self, name: str, j: int) -> list[tuple[int, list[str | None], bool, bool]]:
+        """(statement, right-hand sides, always, single) of each statement on unit j that assigns `name`, in order.
+
+        `always`: the statement is assignment words alone (`x=a`, `a=1
+        x=2`, `export x=a`), and it runs whenever the statements before it
+        in its blocks do and in the shell they run in (`_mask_statement`);
+        `single`: so, and the assignment to `name` is its one word. One in
+        a backtick substitution is listed with no right-hand side and
+        neither.
+        """
+        key = (name, j)
+        if key in self._assigning:
+            return self._assigning[key]
+        out: list[tuple[int, list[str | None], bool, bool]] = []
+        self._assigning[key] = out
+        segments = self.blocks.segments.get(j)
+        if segments is None:
+            return out
+        carried = self.carried(j)
+        # Where a backtick substitution stands on the line (`quote_joined`
+        # reads one over lines as one unit, #520): a statement in it runs in
+        # a subshell, so an assignment there masks nothing outside.
+        code = code_of(self.units[j].text)
+        inside = [a != b for a, b in zip(unquoted(code, "\x00", backticks=True), unquoted(code, "\x00"))] \
+            if "`" in code else []
+        at = 0
+        for i, (text, _, separator) in enumerate(segments):
+            start, at = at + len(text) - len(text.lstrip()), at + len(text) + len(separator)
+            if start < len(inside) and inside[start]:
+                if any(n == name for n, _ in assignments(Logical(j, text.strip(), "sh"))):
+                    out.append((i, [None], False, False))
+                continue
+            statement = text.strip()
+            while True:
+                words = statement.split(None, 1)
+                if not words or words[0] not in ("then", "else", "elif", "do", "if", "while", "until", "!", "{"):
+                    break
+                statement = words[1] if len(words) > 1 else ""
+            own = [rhs for n, rhs in assignments(Logical(j, statement, "sh")) if n == name]
+            if not own:
+                continue
+            whole = ASSIGNMENT.match(statement)
+            runs = self.runs(j, i, carried)
+            # Assignment words alone (`a=1 x=2`): each sets its name.
+            chain = [whole] if whole else []
+            while chain and (more := CHAINED.match(statement, chain[-1].end())) is not None:
+                chain.append(more)
+            single = bool(whole and whole.group(1) == name and whole.end() == len(statement))
+            words = bool(chain) and chain[-1].end() == len(statement) and any(c.group(1) == name for c in chain)
+            if re.search(r"(?<![\w$])" + re.escape(name) + r"(\[.*?\]\+?|\+)=", statement):
+                # `x+=a` keeps the value before it, `x[1]=a` sets no `$x`
+                # (any subscript, nested ones too: `x[1+a[0]]=b`).
+                words = single = False
+            declared = statement.split()[:1]
+            if declared == ["local"] and not any(block in self.blocks.functions for block in self.blocks.paths[j][i]):
+                runs = False  # `local` outside a function fails, and without `-e` the shell goes on
+            if declared and declared[0] in DECLARE_OPTIONS and any(
+                    option[:1] != "-" or len(option) < 2 or set(option[1:]) - set(DECLARE_OPTIONS[declared[0]])
+                    for option in re.findall(r"(?<=\s)[-+]\S*", statement[:chain[0].start(1)] if chain else statement)):
+                # An option that assigns otherwise (`-n`, `-i`) or not at all
+                # (`-p`, `-f`), or fails: the name may keep its value.
+                runs = False
+            out.append((i, own, runs and words, runs and single))
+        return out
+
+    def tree(self) -> tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]]:
+        """The blocks each block holds, the statements each holds directly, in order, and the blocks around each block."""
+        if self._tree is None:
+            children: dict[int, list[int]] = {}
+            direct: dict[int, list[tuple[int, int]]] = {}
+            around: dict[int, tuple[int, ...]] = {}
+            for j in sorted(self.blocks.paths):
+                for i, path in enumerate(self.blocks.paths[j]):
+                    for depth, block in enumerate(path):
+                        if block not in around:
+                            around[block] = path[:depth]
+                            if depth:
+                                children.setdefault(path[depth - 1], []).append(block)
+                    if path:
+                        direct.setdefault(path[-1], []).append((j, i))
+            self._tree = children, direct, around
+        return self._tree
+
+    def statement(self, j: int, i: int) -> str:
+        """Statement i of unit j, unquoted, its leading reserved words dropped."""
+        words = self.blocks.segments[j][i][1].split()
+        while words and words[0] in ("then", "else", "elif", "do", "if", "while", "until", "!", "{"):
+            words.pop(0)
+        return " ".join(words)
+
+    def sets(self, name: str, block: int, nested: bool = False) -> bool:
+        """An `if` with an `else`, or a `case` with a `*` pattern, that sets `name` in every branch or arm (#586).
+
+        The compound runs whenever the statement before it does and in the
+        same shell (`runs` at its opener and its closer), and each branch
+        or arm -- each arm with a pattern, every one of them, one of which
+        is `*` -- holds, as a statement of its own (not in a group, a loop
+        or another block of it), an assignment that always runs
+        (`assigning`), an `exit` or a `return` that leaves there (`leaves`),
+        or such a compound. Any
+        other compound -- an `if` without `else`, a `case` without `*`, a
+        loop, which may run no pass, a group or a subshell -- sets nothing
+        for the lines after it, nor does one standing deeper than
+        HOLDING_DEPTH blocks (failing closed, in bounded recursion).
+        """
+        key = (name, block, nested)
+        if key in self._sets:
+            return self._sets[key]
+        self._sets[key] = False
+        kind = self.blocks.kinds[block]
+        _, _, around = self.tree()
+        # A function's body runs where the function is called (`f() if ...`).
+        if len(around[block]) > HOLDING_DEPTH or kind not in ("if", "case") or block in self.blocks.functions or block not in self.blocks.opened or block not in self.blocks.closed:
+            return False
+        if not self.runs(*self.blocks.opened[block]) or not self.runs(*self.blocks.closed[block]):
+            return False
+        children, direct, _ = self.tree()
+        parts = [b for b in children.get(block, []) if self.blocks.kinds[b] == ("branch" if kind == "if" else "arm")]
+        if not parts:
+            return False
+        if kind == "if":
+            opener = [self.blocks.segments[j][i][1].split()[:1] for j, i in (self.blocks.opened[b] for b in parts)]
+            if ["else"] not in opener:
+                return False
+        else:
+            patterns = {b: self.pattern(b) for b in parts}
+            parts = [b for b in parts if patterns[b] is not None]
+            if not any("*" in patterns[b] for b in parts):
+                return False
+        for b in parts:
+            own = direct.get(b, [])
+            if not (any(self.leaves(j, i) for j, i in own)
+                    or any(always and s == i and not (nested and self.scoped(j, i))
+                           for j, i in own for s, _, always, _ in self.assigning(name, j))
+                    or any(self.sets(name, c, nested) for c in children.get(b, []))):
+                return False
+        self._sets[key] = True
+        return True
+
+    def leaves(self, j: int, i: int) -> bool:
+        """Statement i of unit j is an `exit`, or a `return` in a function body, that always runs where it stands.
+
+        A `return` outside a function fails and the shell goes on (without
+        `-e`, or where `set +e` is in effect), so it leaves nothing there.
+        """
+        if self._rebound is None:
+            # `exit` or `return` defined anew, switched off or aliased (as
+            # CHECK_REBIND reads it for `Checks`): it may return.
+            self._rebound = any(LEAVE_REBIND.search(text) or LEAVE_REBIND.search(dequoted(text))
+                                for text in (u.text for u in self.units if u.lang == "sh" and not is_comment(u.text)))
+        word = self.statement(j, i).split()[:1]
+        return not self._rebound and self.runs(j, i) and (word == ["exit"] or word == ["return"] and any(
+            block in self.blocks.functions for block in self.blocks.paths[j][i]))
+
+    def pattern(self, arm: int) -> set[str] | None:
+        """The words of the pattern a `case` arm starts with, unquoted, None for the arm `;;` opens before `esac`.
+
+        A pattern the guard can't read -- quoted (its words blank), a
+        `$(...)`, an arm opened by `(` -- is an empty word: no `*`, and the
+        arm counts as one that must set the name.
+        """
+        _, direct, _ = self.tree()
+        for j, i in direct.get(arm, []):
+            text, bare, separator = self.blocks.segments[j][i]
+            words = bare.split()
+            if words[:1] == ["esac"]:
+                return None
+            if separator == ")":
+                # The pattern as written, after the `in` `bare` finds (the
+                # subject's quotes are blanks there): one with a quote, an
+                # escape or an expansion is read as no `*` at all, as `*"x"`,
+                # `'a|*'` or `\|*` aren't `*` to bash.
+                start = 0
+                if words[:1] == ["case"]:
+                    found = re.search(r"\sin(?=\s|$)", bare)
+                    if found is None or len(bare) != len(text):
+                        return {""}
+                    start = found.end()
+                raw = text[start:]
+                if any(c in raw for c in "'\"\\$`"):
+                    return {""}
+                return {w.strip() for w in raw.split("|")}
+            if words[:1] != ["case"] and (words or separator not in ("", ";", "&")):
+                break
+        return {""}
+
+    def held(self, name: str, k: int) -> bool:
+        """An assignment to `name` runs before every use of it on unit k, whenever that use runs (#586).
+
+        A name the step's `env:` doesn't set may hold any value where the body
+        hasn't set it yet: an earlier step's `$GITHUB_ENV` line sets it for
+        this step (`f=/dev/stderr`). So the constant rule and the file-target
+        trust need an assignment that holds where the name is used, not one
+        anywhere in the body: one before the use -- an earlier line, or an
+        earlier statement of the line --, that always runs (`assigning`: no
+        `cond && x=a`, `cond || x=a`, pipeline element, background job, a
+        prefix of a command or a backtick), in blocks that all enclose the
+        use (`Blocks`); or an `if` with an `else` or a `case` with a `*` arm
+        before the use, in blocks that all enclose it, that sets the name in
+        every branch (`sets`). So it holds:
+
+          * not after the use, in a loop either: a loop body's assignment
+            holds for its lines below it, not for those above it, which the
+            first pass reads before it runs;
+          * not from a branch, a case arm, a loop body, a group or a subshell
+            the use is outside of, but from a compound every branch of which
+            sets it;
+          * for a function body's lines where it stands before the
+            definition, in blocks around it: the body runs where it is
+            called, after its definition. One after the definition doesn't
+            hold for the body, even where every call follows it -- the guard
+            doesn't follow calls (fail closed); nor does one in a function
+            body for a use outside it.
+
+        A heredoc's lines are a use by the statement of their opening line
+        that holds a `<<`. Where the blocks can't be attributed nothing holds.
+        """
+        key = (name, k)
+        if key in self._held:
+            return self._held[key]
+        self._held[key] = False
+        if self._misquoted is None:
+            self._misquoted = any(quote_in_expansion_pattern(u.text) for u in self.units if u.lang == "sh")
+        if not self.blocks.ok or self._misquoted:
+            return False
+        unit = self.units[k]
+        heredoc = unit.lang == "sh-heredoc"
+        at = unit.origin if heredoc else k
+        if at in self.inner:
+            at, first = self.inner[at]
+        else:
+            first = -1
+        segments = self.blocks.segments.get(at)
+        if unit.lang not in ("sh", "sh-heredoc") or segments is None:
+            return False
+        if first >= 0:
+            # A run's later line: the run's own statement, or one after it
+            # closes on that line.
+            uses: list[int] = list(range(first, len(segments)))
+        if first < 0:
+            if heredoc:
+                uses = [i for i, seg in enumerate(segments) if "<<" in seg[1]]
+            else:
+                uses = [i for i, seg in enumerate(segments) if any(ref == name for ref, _, _ in shell_refs(seg[0]))]
+            uses = uses or list(range(len(segments)))
+        if name not in self._events:
+            self._events[name] = sorted({(self.inner.get(j, (j,))[0], s) for j, _ in self.assigned.get(name, [])
+                                         for s, _, always, _ in self.assigning(name, self.inner.get(j, (j,))[0])
+                                         if always})
+        events = self._events[name]
+        for i in uses:
+            # A trap's text runs later, an `eval`'s may define a function:
+            # a function's local around it may be gone by then.
+            deferred = self.statement(at, i).split()[:1] in (["trap"], ["eval"])
+            if not self.dominated(name, (at, i), events, deferred):
+                return False
+        self._held[key] = True
+        return True
+
+    def dominated(self, name: str, use: tuple[int, int], events: list[tuple[int, int]], deferred: bool = False) -> bool:
+        """An event before the statement `use` holds for it: its blocks all enclose the use, or the compound it is in does and `sets` the name.
+
+        Blocks nest, so an event's path and the use's share a prefix; the
+        one compound that can hold for the use is the block where they part
+        -- an outer one encloses the use, an inner one isn't enclosed by
+        the use's blocks.
+        """
+        here = self.blocks.paths[use[0]][use[1]]
+        inside = set(here)
+        seen: set[tuple[int, bool]] = set()
+        for n in range(bisect_left(events, use) - 1, -1, -1):  # the events before the use, nearest first
+            path = self.blocks.paths[events[n][0]][events[n][1]]
+            part = next((d for d, block in enumerate(path) if block not in inside), len(path))
+            # A function's local ends when it returns: it doesn't hold in
+            # the body of a function defined in it, called later (#586).
+            nested = deferred or any(block in self.blocks.functions for block in here[part:])
+            if part == len(path):
+                if nested and self.scoped(*events[n]):
+                    continue
+                return True  # every block around the event encloses the use
+            block = path[part]
+            if (block, nested) in seen:
+                continue
+            seen.add((block, nested))
+            if self.blocks.kinds[block] in ("if", "case") and self.blocks.closed.get(block, use) < use \
+                    and self.sets(name, block, nested):
+                return True
+        return False
+
+    def scoped(self, j: int, i: int) -> bool:
+        """Statement i of unit j declares a function's local: `local`, or `declare`/`typeset` without `-g`, in a function body."""
+        words = self.statement(j, i).split()
+        return bool(words) and words[0] in ("local", "declare", "typeset") \
+            and not any(w.startswith("-") and "g" in w for w in words[1:] if "=" not in w) \
+            and any(block in self.blocks.functions for block in self.blocks.paths[j][i])
+
+
+def joined_runs(units: list[Logical]) -> tuple[list[Logical], dict[int, tuple[int, int]]] | None:
+    """The units with each run of shell lines a quote or a `$(` goes on over joined into its first (`Holding`).
+
+    The run's later lines are blank, each mapped to (the run's first unit,
+    its statement there that the open quote or `$(` is in). None where a
+    run doesn't close, or holds a line that isn't shell code.
+    """
+    out = list(units)
+    inner: dict[int, tuple[int, int]] = {}
+    k = 0
+    while k < len(units):
+        unit = units[k]
+        if unit.lang != "sh" or is_comment(unit.text) or not open_contexts(unit.text):
+            k += 1
+            continue
+        stack = open_contexts(unit.text)
+        texts = [unit.text]
+        end = k
+        while stack:
+            end += 1
+            if end >= len(units) or units[end].lang != "sh":
+                return None
+            texts.append(units[end].text)
+            stack = open_contexts(units[end].text, stack)
+        joined = "\n".join(texts)
+        out[k] = Logical(unit.index, joined, "sh")
+        segments = statements_of(code_of(joined))
+        offset, at, first = len(unit.text), 0, len(segments) - 1
+        for i, (text, _, separator) in enumerate(segments):
+            at += len(text) + len(separator)
+            if at > offset:
+                first = i
+                break
+        for j in range(k + 1, end + 1):
+            out[j] = Logical(units[j].index, "", "sh")
+            inner[j] = (k, first)
+        k = end + 1
+    return out, inner
+
+
 class Checker:
     """Decides, for one run body, whether a name on a sink line is clean."""
 
@@ -8598,6 +9209,7 @@ class Checker:
                         and rebinds(u.text, SHELL_SHOWN_REBIND) for u in self.units)
         self.blocks = blocks_of(self.units)
         self._mask_paths: dict[tuple[str, int], tuple[int, ...] | None] = {}
+        self.holding = Holding(self.units, self.blocks, self.assigned, joins=True)
         self._events: dict[str, tuple[list[tuple[int, bool]], set[int]]] = {}
         # The function bodies each unit stands in, by their spans.
         self.function_lines: dict[int, set[int]] = {}
@@ -8930,50 +9542,9 @@ class Checker:
         a line after one is conditional too (after a pipe it runs in a
         subshell); one ending in `&` doesn't.
         """
-        segments = self.blocks.segments.get(j)
-        if segments is None:
-            return None
-        carried = ""
-        for p in range(j - 1, -1, -1):
-            previous = self.blocks.segments.get(p)
-            if previous is None or not any(seg[1].strip() or seg[2] for seg in previous):
-                continue  # not a shell statement line (heredoc text, comment, blank)
-            if len(previous) > 1 and not previous[-1][1].strip() and previous[-2][2] in ("&&", "||", "|"):
-                carried = previous[-2][2]  # `cmd &` ends its list: the next line runs anyway
-            elif (len(previous) > 2 and not previous[-1][1].strip() and previous[-2][2] == "&"
-                  and not previous[-2][0].strip() and previous[-3][2] == "|"):
-                carried = "|"  # `cmd |&`, which `statements_of` splits into `|` and `&`: a pipe
-            break
         found: tuple[int, ...] | None = None
-        # Where a backtick substitution stands on the line (`quote_joined`
-        # reads one over lines as one unit, #520): a statement in it runs in
-        # a subshell, so an assignment there masks nothing outside.
-        code = code_of(self.units[j].text)
-        inside = [a != b for a, b in zip(unquoted(code, "\x00", backticks=True), unquoted(code, "\x00"))] \
-            if "`" in code else []
-        at = 0
-        for i, (text, _, separator) in enumerate(segments):
-            start, at = at + len(text) - len(text.lstrip()), at + len(text) + len(separator)
-            if start < len(inside) and inside[start]:
-                if any(n == name for n, _ in assignments(Logical(j, text.strip(), "sh"))):
-                    found = None
-                continue
-            statement = text.strip()
-            while True:
-                words = statement.split(None, 1)
-                if not words or words[0] not in ("then", "else", "elif", "do", "if", "while", "until", "!", "{"):
-                    break
-                statement = words[1] if len(words) > 1 else ""
-            own = [rhs for n, rhs in assignments(Logical(j, statement, "sh")) if n == name]
-            if not own:
-                continue
-            found = None
-            whole = ASSIGNMENT.match(statement)
-            before = segments[i - 1][2] if i else carried
-            if (len(own) == 1 and self._is_mask(own[0]) and whole and whole.group(1) == name
-                    and whole.end() == len(statement) and before not in ("&&", "||", "|", "&")
-                    and separator not in ("|", "&")):
-                found = self.blocks.paths[j][i]
+        for i, own, _, single in self.holding.assigning(name, j):
+            found = self.blocks.paths[j][i] if single and len(own) == 1 and self._is_mask(own[0]) else None
         return found
 
     def masked_before(self, name: str, k: int) -> bool:
@@ -9073,8 +9644,8 @@ class Checker:
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
-        if not everywhere or depth > 5:
-            return False
+        if not everywhere or depth > 5 or not self.holding.held(name, k):
+            return False  # where it isn't set yet, it holds what an earlier step set (#586)
         # Constant, or built only from clean names: every assignment is a
         # literal or a string whose expansions are all clean where it stands,
         # and none is made in a subshell (it doesn't reach the print).
@@ -9101,8 +9672,8 @@ class Checker:
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
-        if not everywhere or depth > 5:
-            return False
+        if not everywhere or depth > 5 or not self.holding.held(name, k):
+            return False  # where it isn't set yet, it holds what an earlier step set (#586)
         for j, rhs in everywhere:
             if rhs is None or "$(" in rhs or re.search(r"(?<!\\)`", rhs) or self.in_subshell(name, j):
                 return False
@@ -9141,7 +9712,8 @@ class Checker:
 
         Every assignment of it in the body -- not just the last one by line,
         which control flow can skip -- is `$(md_code "$x")`, a constant or
-        built only from such names; or it is on ALLOWED for the summary. No
+        built only from such names, and one of them holds where the name is
+        used (#586, `Holding.held`); or it is on ALLOWED for the summary. No
         refusal and no log mask counts: neither touches Markdown.
         """
         if self.allowed(name, k, shell=True, sink="summary"):
@@ -9151,8 +9723,8 @@ class Checker:
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
-        if not everywhere or depth > 5:
-            return False
+        if not everywhere or depth > 5 or not self.holding.held(name, k):
+            return False  # where it isn't set yet, it holds what an earlier step set (#586)
         for j, rhs in everywhere:
             if rhs is None or self.in_subshell(name, j):
                 return False
@@ -10851,7 +11423,9 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     body's own: a literal, or one of those directories with a literal rest.
     An assignment the guard reads as unknown (`read`, `for`, an append, an
     element), an array (`f=(...)`) or any other expansion leaves the name
-    out, failing closed. Since #520 the words that set a name are read with
+    out, failing closed, and so does one used on a shell line where no
+    assignment of it holds (#586, `Holding.held`: `echo "$V" > "$f"`, then
+    `f=g`). Since #520 the words that set a name are read with
     their quotes and backslashes removed (`\\unset`, `un""set`), a
     subscripted target counts for its name (`unset "RUNNER_TEMP[0]"`), an
     attribute that changes the value (`declare -l f=/DEV/STDERR`) leaves the
@@ -10861,7 +11435,8 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     it in any word, `hash -p`, an `eval` of text naming it, or an
     assignment to `BASH_CMDS` or `PATH`.
     """
-    found = bindings(logical_lines(body.lines))
+    units = logical_lines(body.lines)
+    found = bindings(units)
     # A search path from the step's `env:` picks what `mktemp` runs too.
     found.mktemp = found.mktemp or "PATH" in body.env
     if found.unknown:
@@ -10875,7 +11450,22 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
             and ((MKTEMP.match(rhs) is not None and not found.mktemp)
                  or ("(" not in rhs and not unreadable_target(rhs, frozenset(), dirs, runner_files=False)))
             for rhs in values))
-    return names, dirs
+    if not names:
+        return names, dirs
+    # Where the body hasn't set it yet the name holds what an earlier step
+    # set (#586: `echo "$V" > "$f"`, then `f=g`): every shell line that
+    # expands it must stand where an assignment holds (`Holding.held`).
+    places: dict[str, list[tuple[int, str | None]]] = {}
+    for j, unit in enumerate(units):
+        for name, rhs in assignments(unit):
+            places.setdefault(name, []).append((j, rhs))
+    holding = Holding(units, blocks_of(units), places, joins=True)
+    uses: dict[str, list[int]] = {}
+    for k, unit in enumerate(units):
+        if unit.lang == "sh" and not is_comment(unit.text):
+            for name in {ref for ref, _, _ in shell_refs(unit.text)} & names:
+                uses.setdefault(name, []).append(k)
+    return frozenset(name for name in names if all(holding.held(name, k) for k in uses.get(name, []))), dirs
 
 
 def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Allowed, ...] = ALLOWED,
