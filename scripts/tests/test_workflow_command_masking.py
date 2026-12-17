@@ -10028,6 +10028,10 @@ ISSUE_586_REFUSED = [
     (["x[a[0]+1]+=b", P586], "x"),
     (["a=1 x[1+a[0]]=b", P586], "x"),
     ([": $'\\'' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    # Round 5: an escaped `$` or `$$` before the quote starts no ANSI-C quote.
+    ([": \\$'\\' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    ([": \\$'\\' \"${u%'}\"; f=out; : \"'}\"", F586], "VALUE"),
+    ([": $$'\\' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),

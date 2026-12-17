@@ -8616,6 +8616,13 @@ def quote_in_expansion_pattern(text: str) -> bool:
     """
     if "'" not in text or "${" not in text:
         return False
+    # Whether a `$` before a `'` starts an ANSI-C quote (`$'\''`) or not
+    # (`\$'`, `$$'`): read both ways, either finding one counts.
+    return _quote_in_expansion_pattern(text, True) or _quote_in_expansion_pattern(text, False)
+
+
+def _quote_in_expansion_pattern(text: str, ansi_c: bool) -> bool:
+    """`quote_in_expansion_pattern`, reading `$'` as an ANSI-C quote or not."""
     stack: list[str] = []  # `"` a double quote, `{` an expansion, innermost last
     at = 0
     while at < len(text):
@@ -8630,7 +8637,7 @@ def quote_in_expansion_pattern(text: str) -> bool:
             # a quote no backslash escapes.
             end = at + 1
             while end < len(text) and text[end] != "'":
-                end += 2 if at > 0 and text[at - 1] == "$" and text[end] == "\\" else 1
+                end += 2 if ansi_c and at > 0 and text[at - 1] == "$" and text[end] == "\\" else 1
             if end >= len(text):
                 return False
             at = end + 1
@@ -8648,7 +8655,7 @@ def quote_in_expansion_pattern(text: str) -> bool:
         elif c == "'" and in_pattern:
             # A quote bash closes in the expansion, holding nothing the guard
             # reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
-            ansi = at > 0 and text[at - 1] == "$"
+            ansi = ansi_c and at > 0 and text[at - 1] == "$"
             end = at + 1
             while end < len(text) and text[end] != "'":
                 end += 2 if ansi and text[end] == "\\" else 1
