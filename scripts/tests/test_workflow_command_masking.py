@@ -8641,9 +8641,7 @@ SUPPRESSES_NOTHING_576 = {
     "after, a check in a quote": ([": '", CHECK_558, "'", *NESTED_576], AFTER_576, [6]),
     "env": (['x="', "VALUE=x$1", '"', PRINT_558], ENV_576, [4]),
     "line": ([": '", PRINT_558, "'", PRINT_558], LINE_576, [2, 4]),
-    # (Since #586 the joined reading reads no assignment in the awk program's
-    # quote, so x is unset there, whatever the entry says.)
-    "step": (["awk '{", 'x="p$VALUE"', "}' f", 'echo "x=$x"'], STEP_576, [4]),
+    "step": (["awk '{", 'x="p$VALUE"', "}' f", "x=1", 'echo "x=$x"'], STEP_576, [5]),
 }
 # Nor does one for one of two names a refused print is built from.
 PART_576 = {
@@ -8660,9 +8658,6 @@ SUPPRESSES_576 = {
         [CHECK_558, PRINT_558, 'x="', "VALUE=x$1", "if ANCHOR", '"', *NESTED_576], AFTER_576, []),
     "a name the print is built from": ([CHECK_558, 'x="$VALUE"', 'echo "v=$x"'], AFTER_576, []),
     "an assignment": (['x="$1"', 'echo "v=$x"'], ASSIGNED_576, []),
-    # Before #586 the joined reading took the awk program's `x=` for an
-    # assignment and refused x whatever the entry said.
-    "a step's name in a quoted assignment": (["awk '{", 'x="p$VALUE"', "}' f", "x=1", 'echo "x=$x"'], STEP_576, []),
 }
 
 
@@ -9970,6 +9965,34 @@ ISSUE_586_REFUSED = [
     (["function exit { :; }", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     (["return() { :; }", 'g() { if [ -n "$c" ]; then x=a; else return 1; fi; ' + P586 + "; }", "g"], "x"),
     (["enable -n exit", "set +e", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
+    # Independent review of #586, round 1: a quote the guard misreads (a
+    # `'"'` in a backtick in double quotes) leaves the assignment after it
+    # unknown, not dropped ...
+    (["x=a", "q=\"`echo '\"'`\"; x=$y", P586], "x"),
+    (["f=out", ": \"`: '\"'`\"; f=/dev/stderr", F586], "VALUE"),
+    # ... an arm whose pattern the guard can't read is one that must set ...
+    (['case a in "a") echo;; *) x=a;; esac', P586], "x"),
+    (["case a in $(echo a)) echo;; *) x=a;; esac", P586], "x"),
+    (["case a in (a) ;; b) x=c;; *) x=d;; esac", P586], "x"),
+    (['case a in "a") :;; *) f=out;; esac', F586], "VALUE"),
+    # ... a compound that is a function's body runs where it is called ...
+    (["f() if false; then x=a; else x=b; fi", P586], "x"),
+    (["f() case a in *) x=a;; esac", P586], "x"),
+    (["function f if false; then x=a; else x=b; fi", P586], "x"),
+    (["f()", "if false; then x=a; else x=b; fi", P586], "x"),
+    (["h() case a in *) f=out;; esac", F586], "VALUE"),
+    # ... a function's local ends when it returns, before a function
+    # defined in it is called ...
+    (["g() {", "  local x=a", "  f() { " + P586 + "; }", "}", "g", "f"], "x"),
+    (["g() {", "  declare x=a", "  f() { " + P586 + "; }", "}", "g", "f"], "x"),
+    (["g() { if true; then local x=a; else local x=b; fi; f() { " + P586 + "; }; }", "g", "f"], "x"),
+    (["g() { local f=out; w() { " + F586 + "; }; }", "g", "w"], "VALUE"),
+    # ... and a declaration with an option that assigns otherwise or not at
+    # all may leave the name as it was.
+    (["set +e", "declare -p x=a", P586], "x"),
+    (["f() {", "  declare -p x=a", "  " + P586, "}", "f || true"], "x"),
+    (["set +e", "export -f x=a", P586], "x"),
+    (["set +e", "declare -p f=out", F586], "VALUE"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),
@@ -10052,9 +10075,8 @@ def test_issue_586_a_name_an_assignment_doesnt_hold_for_is_refused(lines, name):
     # A `$(...)` over lines: read as one line.
     ['y="$(', "  date", ')"', "x=a", P586],
     ["x=a", 'y="$(', "  " + P586, ')"', P586],
-    # Text in quotes assigns nothing, an assignment after them does.
+    # Text in quotes before an assignment.
     ['echo "a"; x=b', P586],
-    ['echo "; f=a"; f=b', F586],
 ])
 def test_issue_586_a_name_an_assignment_holds_for_passes(lines):
     assert audit_lines(lines) == []
@@ -10086,18 +10108,29 @@ def test_issue_586_a_name_an_assignment_holds_for_passes(lines):
     # A name one use of which stands before its assignment is no file
     # target anywhere in the body.
     ['[ -n "$f" ] || true', "f=g", F586],
+    # Text in quotes, a `$(...)` or a comment shaped like an assignment is
+    # read as an unknown one (independent review of #586) ...
+    ['echo "; f=a"; f=b', F586],
+    ["x=b", 'echo "; x=a"', P586],
+    # A declaration's option the guard doesn't read as plain (`-p`, `-n`,
+    # `-i`, any for `export`/`readonly`) holds nothing.
+    ["declare -i x=1", P586],
+    ["export -n x=a", P586],
 ])
 def test_issue_586_a_harmless_use_is_refused(lines):
     assert audit_lines(lines) != []
 
 
 @pytest.mark.parametrize("text, found", [
-    ('echo "; f=a"', []),
-    ('echo "then x=a"', []),
-    ("echo '; f=a'", []),
-    ("echo a # ; f=a", []),
-    ('echo "a && x=b"', []),
-    ("echo $(true; x=a)", []),
+    # Read as unknown, not dropped: where `unquoted` misreads a quote it is
+    # code (independent review of #586).
+    ('echo "; f=a"', [("f", None)]),
+    ('echo "then x=a"', [("x", None)]),
+    ("echo '; f=a'", [("f", None)]),
+    ("echo a # ; f=a", [("f", None)]),
+    ('echo "a && x=b"', [("x", None)]),
+    ("echo $(true; x=a)", [("x", None)]),
+    # A declaration's words are read whole: what its quotes hold is no word.
     ('export z="a f=g"', [("z", '"a f=g"')]),
     ('declare z="a # x=b" y=c', [("z", '"a # x=b"'), ("y", "c")]),
     ("x=a; y=b", [("x", "a"), ("y", "b")]),

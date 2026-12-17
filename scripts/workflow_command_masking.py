@@ -1032,13 +1032,18 @@ Not covered (each would need a parser this script doesn't have):
     since #586 an assignment holds for a use only where it always runs
     before it (see the constant rule), so a pipeline (`true | N=1`), the
     background (`N=1 &`), a branch, a loop body below the use and a
-    function body no longer make a name constant or a file target; an `if
-    false` with an `else` that assigns too, or a `case` with a `*` arm, holds
-    whichever branch runs. What the guard doesn't read refuses although
-    harmless (#586): a constant condition (`if true; then x=a; fi`), an
-    `if`'s condition list (`if ! x=a; then`), an assignment in a group
-    (`{ x=a; }`) or in a `$(...)` for a use inside it, a pattern
-    `statements_of` splits (`a|*)`, `(*)`), a compound in a list (`true &&
+    function body no longer make a name constant or a file target, nor
+    does a function's `local` for a function defined in it, a declaration
+    with an option other than plain attributes (`declare -p x=a`, `export
+    -f x=a`), or a compound that is a function's body (`f() if ...`); an
+    `if false` with an `else` that assigns too, or a `case` with a `*` arm,
+    holds whichever branch runs. What the guard doesn't read refuses
+    although harmless (#586): a constant condition (`if true; then x=a;
+    fi`), an `if`'s condition list (`if ! x=a; then`), an assignment in a
+    group (`{ x=a; }`) or in a `$(...)` for a use inside it, an assignment
+    after text `unquoted` misreads (a `'"'` in a backtick in double
+    quotes), a pattern the guard can't read (`a|*)`, `(*)`, `"a")`,
+    `$(...)`), a compound in a list (`true &&
     if ...`), a compound deeper than HOLDING_DEPTH blocks, a function body
     called after an assignment that follows its definition (calls aren't
     followed), a body whose blocks aren't attributed (`coproc N { ...; }`,
@@ -5174,7 +5179,10 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
     text = unit.text.strip()
     # Where bash reads a word: an assignment's name in quotes, in a `$(...)`
     # or in a comment is text, not an assignment of this line (#586: `echo
-    # "; f=a"`, `echo "then x=a"`, `echo a # ; f=a`).
+    # "; f=a"`, `echo "then x=a"`, `echo a # ; f=a`). It is kept as unknown,
+    # not dropped: where `unquoted` reads a quote otherwise than bash (a `'"'`
+    # in a backtick in double quotes) the text is code, and an unknown
+    # assignment there leaves the name no constant and no file target.
     code = code_of(text)
     blank = unquoted(code, "\x00")
 
@@ -5183,8 +5191,8 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
 
     if DECLARE_LIST.match(text):
         for m in DECLARED.finditer(" " + text):
-            if word(m.start(1) - 1):
-                found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)))
+            found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)
+                          if word(m.start(1) - 1) else None))
     else:
         bare = unquoted(text, "x")
         # The line is read in place, not copied per assignment (#567).
@@ -5193,6 +5201,7 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
         reserved: dict[int, set[int]] = {}
         for m in ASSIGNMENT.finditer(text):
             if not word(m.start(1)):
+                found.append((m.group(1), None))
                 continue
             opener = m.group(0)[0]
             if opener in "({)!" and bare[m.start()] != opener:
@@ -8577,6 +8586,10 @@ class Uses:
 LEAVE_REBIND = re.compile(
     r"""\bfunction\s+(?:exit|return)(?![^\s({])|(?<![^\s;&|{}()!`])(?:exit|return)\s*\(\s*\)"""
     r"""|\b(?:expand_aliases|posix|POSIXLY_CORRECT)\b|\benable\b""")
+# The options of a declaration builtin that leave its assignment one of the
+# value as written (#586, `Holding.assigning`): not `-n` (a reference),
+# `-i` (arithmetic), `-p`/`-f`/`-F` (no assignment) or `+...`.
+DECLARE_OPTIONS = {"declare": "aAgrltux", "typeset": "aAgrltux", "local": "aArltux", "export": "", "readonly": ""}
 # How many blocks deep `Holding.sets` reads a compound (#586).
 HOLDING_DEPTH = 100
 
@@ -8603,7 +8616,7 @@ class Holding:
                 self.blocks = blocks_of(self.units)
         self._assigning: dict[tuple[str, int], list[tuple[int, list[str | None], bool, bool]]] = {}
         self._held: dict[tuple[str, int], bool] = {}
-        self._sets: dict[tuple[str, int], bool] = {}
+        self._sets: dict[tuple[str, int, bool], bool] = {}
         self._events: dict[str, list[tuple[int, int]]] = {}  # the statements that always assign a name, in order
         self._rebound: bool | None = None  # `exit` or `return` may not leave (`leaves`)
         self._carried: dict[int, str] = {}
@@ -8682,9 +8695,15 @@ class Holding:
                 chain.append(more)
             single = bool(whole and whole.group(1) == name and whole.end() == len(statement))
             words = bool(chain) and chain[-1].end() == len(statement) and any(c.group(1) == name for c in chain)
-            if statement.split()[:1] == ["local"] and not any(
-                    block in self.blocks.functions for block in self.blocks.paths[j][i]):
+            declared = statement.split()[:1]
+            if declared == ["local"] and not any(block in self.blocks.functions for block in self.blocks.paths[j][i]):
                 runs = False  # `local` outside a function fails, and without `-e` the shell goes on
+            if declared and declared[0] in DECLARE_OPTIONS and any(
+                    option[:1] != "-" or len(option) < 2 or set(option[1:]) - set(DECLARE_OPTIONS[declared[0]])
+                    for option in re.findall(r"(?<=\s)[-+]\S*", statement[:chain[0].start(1)] if chain else statement)):
+                # An option that assigns otherwise (`-n`, `-i`) or not at all
+                # (`-p`, `-f`), or fails: the name may keep its value.
+                runs = False
             out.append((i, own, runs and words, runs and single))
         return out
 
@@ -8713,7 +8732,7 @@ class Holding:
             words.pop(0)
         return " ".join(words)
 
-    def sets(self, name: str, block: int) -> bool:
+    def sets(self, name: str, block: int, nested: bool = False) -> bool:
         """An `if` with an `else`, or a `case` with a `*` pattern, that sets `name` in every branch or arm (#586).
 
         The compound runs whenever the statement before it does and in the
@@ -8728,13 +8747,14 @@ class Holding:
         for the lines after it, nor does one standing deeper than
         HOLDING_DEPTH blocks (failing closed, in bounded recursion).
         """
-        key = (name, block)
+        key = (name, block, nested)
         if key in self._sets:
             return self._sets[key]
         self._sets[key] = False
         kind = self.blocks.kinds[block]
         _, _, around = self.tree()
-        if len(around[block]) > HOLDING_DEPTH or kind not in ("if", "case") or block not in self.blocks.opened or block not in self.blocks.closed:
+        # A function's body runs where the function is called (`f() if ...`).
+        if len(around[block]) > HOLDING_DEPTH or kind not in ("if", "case") or block in self.blocks.functions or block not in self.blocks.opened or block not in self.blocks.closed:
             return False
         if not self.runs(*self.blocks.opened[block]) or not self.runs(*self.blocks.closed[block]):
             return False
@@ -8754,8 +8774,9 @@ class Holding:
         for b in parts:
             own = direct.get(b, [])
             if not (any(self.leaves(j, i) for j, i in own)
-                    or any(always and s == i for j, i in own for s, _, always, _ in self.assigning(name, j))
-                    or any(self.sets(name, c) for c in children.get(b, []))):
+                    or any(always and s == i and not (nested and self.scoped(j, i))
+                           for j, i in own for s, _, always, _ in self.assigning(name, j))
+                    or any(self.sets(name, c, nested) for c in children.get(b, []))):
                 return False
         self._sets[key] = True
         return True
@@ -8776,21 +8797,25 @@ class Holding:
             block in self.blocks.functions for block in self.blocks.paths[j][i]))
 
     def pattern(self, arm: int) -> set[str] | None:
-        """The words of the pattern a `case` arm starts with, quotes kept, None where it has none."""
+        """The words of the pattern a `case` arm starts with, unquoted, None for the arm `;;` opens before `esac`.
+
+        A pattern the guard can't read -- quoted (its words blank), a
+        `$(...)`, an arm opened by `(` -- is an empty word: no `*`, and the
+        arm counts as one that must set the name.
+        """
         _, direct, _ = self.tree()
         for j, i in direct.get(arm, []):
-            text, bare, separator = self.blocks.segments[j][i]
+            _, bare, separator = self.blocks.segments[j][i]
+            words = bare.split()
+            if words[:1] == ["esac"]:
+                return None
             if separator == ")":
-                words = bare.split()
                 if words[:1] == ["case"]:
                     words = words[words.index("in") + 1:] if "in" in words else []
-                elif words[:1] in (["esac"], [";;"]):
-                    return None
-                alternatives = " ".join(words).split("|")
-                return {w.strip().lstrip("(").strip() for w in alternatives} if words else None
-            if bare.strip() and bare.split()[0] == "esac":
-                return None
-        return None
+                return {w.strip() for w in " ".join(words).split("|")}
+            if words[:1] != ["case"] and (words or separator not in ("", ";", "&")):
+                break
+        return {""}
 
     def held(self, name: str, k: int) -> bool:
         """An assignment to `name` runs before every use of it on unit k, whenever that use runs (#586).
@@ -8865,21 +8890,34 @@ class Holding:
         -- an outer one encloses the use, an inner one isn't enclosed by
         the use's blocks.
         """
-        inside = set(self.blocks.paths[use[0]][use[1]])
-        seen: set[int] = set()
+        here = self.blocks.paths[use[0]][use[1]]
+        inside = set(here)
+        seen: set[tuple[int, bool]] = set()
         for n in range(bisect_left(events, use) - 1, -1, -1):  # the events before the use, nearest first
             path = self.blocks.paths[events[n][0]][events[n][1]]
             part = next((d for d, block in enumerate(path) if block not in inside), len(path))
+            # A function's local ends when it returns: it doesn't hold in
+            # the body of a function defined in it, called later (#586).
+            nested = any(block in self.blocks.functions for block in here[part:])
             if part == len(path):
+                if nested and self.scoped(*events[n]):
+                    continue
                 return True  # every block around the event encloses the use
             block = path[part]
-            if block in seen:
+            if (block, nested) in seen:
                 continue
-            seen.add(block)
+            seen.add((block, nested))
             if self.blocks.kinds[block] in ("if", "case") and self.blocks.closed.get(block, use) < use \
-                    and self.sets(name, block):
+                    and self.sets(name, block, nested):
                 return True
         return False
+
+    def scoped(self, j: int, i: int) -> bool:
+        """Statement i of unit j declares a function's local: `local`, or `declare`/`typeset` without `-g`, in a function body."""
+        words = self.statement(j, i).split()
+        return bool(words) and words[0] in ("local", "declare", "typeset") \
+            and not any(w.startswith("-") and "g" in w for w in words[1:] if "=" not in w) \
+            and any(block in self.blocks.functions for block in self.blocks.paths[j][i])
 
 
 def joined_runs(units: list[Logical]) -> tuple[list[Logical], dict[int, tuple[int, int]]] | None:
