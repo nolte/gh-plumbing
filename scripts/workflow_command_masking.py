@@ -8599,6 +8599,7 @@ class Holding:
         self._assigning: dict[tuple[str, int], list[tuple[int, list[str | None], bool, bool]]] = {}
         self._held: dict[tuple[str, int], bool] = {}
         self._sets: dict[tuple[str, int], bool] = {}
+        self._events: dict[str, list[tuple[int, int]]] = {}  # the statements that always assign a name, in order
         self._carried: dict[int, str] = {}
         self._tree: tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]] | None = None
 
@@ -8834,9 +8835,11 @@ class Holding:
             else:
                 uses = [i for i, seg in enumerate(segments) if any(ref == name for ref, _, _ in shell_refs(seg[0]))]
             uses = uses or list(range(len(segments)))
-        events = sorted({(self.inner.get(j, (j,))[0], s) for j, _ in self.assigned.get(name, [])
-                         for s, _, always, _ in self.assigning(name, self.inner.get(j, (j,))[0]) if always},
-                        reverse=True)
+        if name not in self._events:
+            self._events[name] = sorted({(self.inner.get(j, (j,))[0], s) for j, _ in self.assigned.get(name, [])
+                                         for s, _, always, _ in self.assigning(name, self.inner.get(j, (j,))[0])
+                                         if always})
+        events = self._events[name]
         for i in uses:
             if not self.dominated(name, (at, i), events):
                 return False
@@ -8853,11 +8856,9 @@ class Holding:
         """
         inside = set(self.blocks.paths[use[0]][use[1]])
         seen: set[int] = set()
-        for event in events:
-            if event >= use:
-                continue
-            path = self.blocks.paths[event[0]][event[1]]
-            part = next((n for n, block in enumerate(path) if block not in inside), len(path))
+        for n in range(bisect_left(events, use) - 1, -1, -1):  # the events before the use, nearest first
+            path = self.blocks.paths[events[n][0]][events[n][1]]
+            part = next((d for d, block in enumerate(path) if block not in inside), len(path))
             if part == len(path):
                 return True  # every block around the event encloses the use
             block = path[part]

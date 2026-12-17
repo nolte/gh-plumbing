@@ -10109,13 +10109,26 @@ def test_issue_586_a_file_target_is_assigned_before_every_use(lines, named):
     assert names == named
 
 
-@pytest.mark.parametrize("lines, seconds", [
-    ([f'x{i}=a; echo "v=$x{i}"' for i in range(800)], 10),
-    (["x=a"] + [P586] * 1600, 10),
-    (['case "$c" in'] + [f"  a{i}) x=a{i} ;;" for i in range(400)] + ["  *) x=z ;;", "esac"] + [P586] * 400, 20),
-    (sum([[f'y{i}="$(', "  date", ')"'] for i in range(400)], []) + ["x=a"] + [P586] * 400, 20),
+@pytest.mark.parametrize("lines", [
+    ["x=a"] + [P586] * 4000,
+    ['case "$c" in'] + [f"  a{i}) x=a{i} ;;" for i in range(2000)] + ["  *) x=z ;;", "esac"] + [P586] * 2000,
+    ['if [ -n "$c" ]; then x=a'] + [f'elif [ -n "$c{i}" ]; then x=b{i}' for i in range(2000)] + ["else x=z", "fi"]
+    + [P586] * 2000,
+    [f'if [ -n "$c{i}" ]; then x=a{i}; fi' for i in range(2000)] + ["x=b"] + [P586] * 2000,
+    sum([[f'y{i}="$(', "  date", ')"'] for i in range(2000)], []) + ["x=a"] + [P586] * 2000,
+    # Nested 40 deep (HOLDING_DEPTH counts blocks: `if` and branch), side by side.
+    (['if [ -n "$c" ]; then x=a; else'] * 40 + ["x=b"] + ["fi"] * 40 + [P586]) * 50,
 ])
-def test_issue_586_holding_is_read_in_linear_time(lines, seconds):
+def test_issue_586_holding_is_read_in_linear_time(lines):
+    # `Holding` alone: the constant rule around it reads every assignment
+    # per use already (quadratic on base, unchanged).
     start = time.monotonic()
-    assert audit_lines(lines) == []
-    assert time.monotonic() - start < seconds
+    units = guard.logical_lines(lines)
+    places: dict[str, list[tuple[int, str | None]]] = {}
+    for j, unit in enumerate(units):
+        for name, rhs in guard.assignments(unit):
+            places.setdefault(name, []).append((j, rhs))
+    holding = guard.Holding(units, guard.blocks_of(units), places, joins=True)
+    held = [holding.held("x", k) for k, unit in enumerate(units) if unit.text == P586]
+    assert held and all(held)
+    assert time.monotonic() - start < 20
