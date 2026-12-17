@@ -39,7 +39,12 @@ Predicate: EVERY line of a `run:` body that
     inside a process substitution -- a `>(...)`, or a `<(...)` read by `cat`
     (`cat <(echo "$V")`, #515, whatever stands before the `cat` or the
     substitution: `2>&1 cat <(...)`, `< <(...) cat`, `if cat <(...)`, `env
-    cat <(...)`, #566) -- or next to a backtick substitution, the
+    cat <(...)`, #566; read by cat's own redirect, as a print's, inside a
+    group into a file and before a pipe into one, `{ cat <(echo "$V") >&2;
+    } > f`, `cat >&2 <(echo "$V") | grep q > f`, #585), and in a `<(...)`
+    no `cat` reads every print where its body sends anything to stderr, as
+    in a `$(...)` below (`mapfile -t a < <( { echo "$V"; } >&2)`, #585) --
+    or next to a backtick substitution, the
     line read both with it blanked like a `$(...)` (`` echo `true | tee f`
     "$V" ``) and with its text as the line's own, as before (#515) -- one after a
     prefix, by its path or with its word quoted or escaped too (`time echo`,
@@ -85,7 +90,11 @@ Predicate: EVERY line of a `run:` body that
     here-string or a `< <(...)` fed to a closer -- after `}`, `done`, `fi`,
     `esac` or a subshell's `)` and its redirects, `( cat >&2 ) > f <<<
     "$V"` -- of a group that does any of these is a log line, read whole by
-    the log rule, every input of the line counting, #517) --,
+    the log rule, every input of the line counting, #517, whatever other
+    print the line holds, `( cat >&2 ) <<< "$V" > f; echo a`, inside a
+    substitution too, `x=$( ( cat >&2 ) <<< "$V")`, and where the closer's
+    own redirects or pipes after the input send its output to stderr, `(
+    cat ) <<< "$V" >&2`, `{ cat; } <<< "$V" | cat >&2`, #585) --,
     a Python
     `print(...)`, `raise SystemExit(...)` or `sys.stdout/stderr.write(...)`, a
     Node `console.*(...)` or `process.stdout/stderr.write(...)` -- stdout
@@ -330,7 +339,8 @@ Four rules hold per line, whatever its names:
 A substitution runs where its line does (#515). A print inside a `$(...)`
 or backtick substitution whose body sends anything to stderr, another
 descriptor or a standard stream (`x=$(echo "$V" >&2)`, ``x=`printf '%s' "$V"
-> /dev/stderr` ``, `x=$(echo "$V" | cat >&2)`) is a log print, with the
+> /dev/stderr` ``, `x=$(echo "$V" | cat >&2)`), also inside a process
+substitution of the body (`x=$(cat <(echo "$V" >&2))`, #585), is a log print, with the
 line-start rule, also inside a group redirected into a file and beside a
 redirect of the command it stands in, which bash applies only after the
 substitution ran (`x=$(echo "$V" >&2) 2> f`, `true "$(...)" 2> f`); a summary
@@ -756,6 +766,11 @@ Not covered (each would need a parser this script doesn't have):
     pattern's `)` from the substitution's close needs reading the `case`'s
     words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
+  * a duplication to stderr whose target is quoted or escaped
+    (`>&"2" echo "$V"`, `>&'2'`, `>&\\2`, `1>&"2"`, in `x=$(...)` or a
+    group too): bash removes the quoting before it duplicates, the guard
+    reads the target as written and finds no stderr redirect (review of
+    #585; base identical);
   * a `$(` run on the lines of an unquoted shell heredoc that ends before
     bash's close, so the fail-closed reading to the heredoc's end doesn't
     apply: a heredoc opened inside the run (`$(cat <<X`, then `)`, `X`,
@@ -1053,7 +1068,16 @@ Not covered (each would need a parser this script doesn't have):
     encoding rule is applied to it; and one fed to a group without any
     redirect, whose output goes to the log (`{ cat; } <<< "$V"`, `{ cat;
     } < <(echo "$V")`, `( cat ) <<< "$V"`): read as before #517, unread,
-    since `while read ...; done <<< "$V"` reads the same way (#517);
+    since `while read ...; done <<< "$V"` reads the same way (#517) -- one
+    whose closer's redirect or pipe sends it to stderr is read (`( cat )
+    <<< "$V" >&2`, `| { cat; } >&2`, #585), but not one an enclosing group
+    sends there (`{ ( cat ) <<< "$V"; } >&2`) or a `cat` prints from a
+    `<(...)` (`cat <( ( cat ) <<< "$V" ) >&2`), nor where the closer's pipe,
+    or a group a later stage opens, goes on on the next line (`( cat ) <<<
+    "$V" |`, then `cat >&2`; `| { cat`, then `} >&2`), nor one whose group
+    prints to stderr only from a substitution in it (`{ x=$(cat >&2); } <<<
+    "$V" > f`): the closer's statement is read on its line, and a group's
+    commands by their own redirects (#585);
   * an env file or the summary named in a spelling ENV_FILE and
     SUMMARY_FILE don't read on a group's closer or a `tee` (`} >>
     ""$GITHUB_STEP_SUMMARY`, `| tee -a ""$GITHUB_STEP_SUMMARY`): read as
@@ -1376,7 +1400,9 @@ of an unquoted shell heredoc err towards a finding, #515):
   * a print inside a group, compound or subshell redirected into a file
     that sends its own stdout to stderr, another descriptor or a standard
     stream, where the group's redirect takes that off the log as well (`{
-    echo "$V" >&2; } 2>> f`, `{ echo "$V" >&2; } > f 2>&1`, `} &> f`),
+    echo "$V" >&2; } 2>> f`, `{ echo "$V" >&2; } > f 2>&1`, `} &> f`; a
+    `cat` that prints a `<(...)` likewise, `{ cat <(echo "$V") >&2; } > f
+    2>&1`, #585),
     duplicates onto a descriptor that isn't open (`>&3`) or prints to the
     group's stdout after all (`> /dev/stdout`, `> >(cat)` under `} > f`):
     every such print is read as a log print -- write the file directly
@@ -1480,8 +1506,10 @@ err towards a finding, #517):
   * a print in a pipeline stage before the last, or a group a heredoc is
     fed to on its closer, that sends its own stdout to stderr, another
     descriptor or a standard stream and then into a file after all (`echo
-    "$V" >&2 > g | grep q > f`, `{ cat >&2 > g; } <<EOF > f`): every such
-    print is read as a log print, as one in a group always was.
+    "$V" >&2 > g | grep q > f`, `{ cat >&2 > g; } <<EOF > f`), and so a
+    `cat` that prints a `<(...)` (`cat <(echo "$V") 2>&1 >&2 | grep q > f`,
+    #585): every such print is read as a log print, as one in a group
+    always was.
 
 Refused although harmless (the env-file line-start and the escape rules
 err towards a finding, #515):
@@ -1516,8 +1544,12 @@ rebinding rules err towards a finding, #515):
     sends anything to stderr, another descriptor or a standard stream, also
     one that only captures (`x=$(echo "$V"; echo done >&2)`, `x=$(echo "$V"
     > /dev/stdout)`, `$(echo "$V" >&1)`), or that a group around it sends
-    into a file after all (`{ x=$(echo "$V" >&2); } 2> f`) -- print the
-    message outside the substitution;
+    into a file after all (`{ x=$(echo "$V" >&2); } 2> f`) -- and so every
+    print inside a `<(...)` no `cat` reads, or inside one in such a body,
+    where it sends anything there, whatever a group around the line's
+    statement does with its stdout (`mapfile -t a < <(echo "$V"; echo b
+    >&2)`, `x=$(cat <(echo "$V"; echo b >&2))`, `{ cat <(echo "$V"; echo
+    b >&2); } > f`, #585) -- print the message outside the substitution;
   * a summary write inside a substitution read as a summary line of its own
     -- a pipeline into `tee` there is `<command output>`, as on a line of its
     own -- and a line of an unquoted shell heredoc whose substitution prints
@@ -1592,11 +1624,13 @@ that reads a process substitution errs towards a finding, #566):
     an unknown value, so it is no constant and no file target (`echo do
     x=a`, then `x=b`, `echo "$x"`) -- quote the argument;
   * a name outside every print on a line that leaves a quote open after a
-    print (`true | echo a; y="$V`, then `b"`), or that feeds an input to a
-    group on its closer whose commands print to stderr (`( cat >&2 ) <<< a;
-    cat <(echo a); y="$V"`), where the line's only log prints stand in a
-    process substitution or at a pipeline's end: the line counts whole, as
-    one without a log print does -- put the statement on a line of its own.
+    print (`true | echo a; y="$V`, then `b"`), where the line's only log
+    prints stand in a process substitution or at a pipeline's end, or that
+    feeds an input to a group on its closer whose commands print to stderr,
+    whatever print it holds, inside a substitution too (`( cat >&2 ) <<< a;
+    echo b; y="$V"`, `x=$(true <( ( cat >&2 ) <<< a)); echo "$V" > f`, #585):
+    the line counts whole, as one without a log print does -- put the
+    statement on a line of its own.
 
 Refused although harmless (the redirect target trust errs towards a
 finding, #520):
@@ -3212,6 +3246,65 @@ def closer_fed(text: str, inputs: list[int] | None = None) -> list[int]:
         if sep == ")" or FIRST_WORD.match(bare, start, at).group(1) in CLOSERS:
             out.append(at)
     return out
+
+
+def fed_statement_end(text: str, at: int) -> int:
+    """Where the statement of an input fed to a closer at offset `at` ends: its group is read to there (#585).
+
+    The closer's redirects and pipes after the input are the group's too
+    (`( cat ) <<< "$V" >&2`, `{ cat; } < <(echo "$V") | cat >&2`): read
+    only up to the input, a redirect after it went unread. A group,
+    compound or subshell a later stage opens is read to its closer, its
+    `;` inside it (`| ( cat >&2 )`, `| { cat; } >&2`, `| while read l; do
+    ...; done >&2`, `| case x in x) cat;; esac >&2`, reviews of #585);
+    failing closed, so is a subshell the input stands in (`( ( cat ) <<< "$V"
+    ) >&2`): a `)` no `(` after the input opened -- that subshell's, or a
+    `case` pattern's -- ends nothing.
+    """
+    bare = unquoted(text)
+    depth, parens, start = 0, 0, at
+    for m in PIPELINE_SPLIT.finditer(bare, at):
+        opens, closes = segment_role(bare[start:m.start()])
+        depth += opens - closes + sum(count for _, count in piped_openers(bare, start, m.start()))
+        if m.group() == "(":
+            parens += 1
+        elif m.group() == ")":
+            parens = max(parens - 1, 0)
+        elif depth <= 0 and not parens:
+            return m.start()
+        start = m.end()
+    return len(text)
+
+
+def fed_heads(text: str, fed: list[int] | set[int]) -> tuple[str, ...]:
+    """The heads of a shell line its closer's group is read on: to the last input, and to its statement's end (#585).
+
+    Each reading ORs both, so none reads narrower than to the input alone:
+    a group a later stage opens and closes on the next line (`} <<< "$V" >
+    f | { cat`, then `}`) balances the closer in the longer head, and the
+    walk back to the opener on an earlier line would stop there (review of
+    #585).
+    """
+    at = max(fed)
+    return text[:at], text[:fed_statement_end(text, at)]
+
+
+def fed_inside_substitution(text: str) -> bool:
+    """An input fed to a group on its closer inside a substitution of a shell line, whose group reads (#585).
+
+    `x=$( ( cat >&2 ) <<< "$V")`, `cat <( { cat >&2; } <<< "$V")`: the
+    line's own reading blanks the substitution, so its closer and input are
+    read in its body -- each body, nested ones too, by `closer_fed`, and its
+    group by `group_reads` on the body's code before the input, failing
+    closed: the whole body before it, not only the group.
+    """
+    if "<<<" not in text and "<(" not in text:
+        return False
+    for body in substitution_bodies(text):
+        fed = closer_fed(body)
+        if fed and any(any(group_reads(code_of(head))) for head in fed_heads(body, fed)):
+            return True
+    return False
 
 
 def closed_group(units: list[Logical], head: str) -> str:
@@ -5876,8 +5969,12 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     pipeline that reaches the log it is what cat prints (`cat <(echo "$V")`),
     the `cat` any word of the pipeline's stage (`cat_stages`, #566); a
     `<(...)` read by another command (`mapfile -t a < <(printf ...)`) is
-    that command's input, not read -- but for a print in it that sends its
-    own stdout to stderr or a standard stream (`<(echo "$V" >&2)`).
+    that command's input, not read -- but for every print in it where its
+    body sends anything to stderr or a standard stream, as in a `$(...)`
+    (`<(echo "$V" >&2)`, `<( { echo "$V"; } >&2)`, `captured_to_std_stream`,
+    #585). A print cat prints is read with cat's stage and its redirects,
+    in a group as on a pipeline whose last command writes a file (`{ cat
+    <(echo "$V") >&2; } > f`, `cat >&2 <(...) | grep q > f`, #585).
 
     The line is read twice, failing closed (#515): with a backtick
     substitution's text as the line's own, as before, and with it blanked
@@ -6007,6 +6104,55 @@ def substituted_log_prints(text: str, heredoc: bool = False) -> list[tuple[Print
     return _memoised("substituted", text, heredoc, _read_substituted_log_prints)
 
 
+def captured_to_std_stream(body: str) -> bool:
+    """A substitution's body whose stdout is captured sends anything to stderr or a standard stream (#515, #585).
+
+    `to_std_stream` anywhere in it, or in a process substitution nested in
+    it (`x=$(cat <(echo "$V" >&2))`, `x=$(cat <( { echo "$V"; } >&2))`,
+    #585): the line's own reading blanks a `<(...)` or `>(...)`, whose
+    print to stderr reaches the log all the same. Failing closed, as for
+    the body itself: every print the body reads as reaching its stdout
+    counts then.
+    """
+    return to_std_stream(body) or bool(_memoised("nested-std", body, False, _read_nested_std_stream))
+
+
+def _read_nested_std_stream(text: str, heredoc: bool) -> list[bool]:
+    """[True] where a process substitution nested anywhere in `text` sends anything to stderr or a standard stream.
+
+    Read once per body through `_memoised`, each level from its own
+    `substitutions`: a line of N nested `<(` stays quadratic, as reading
+    each level's prints does, not cubic.
+    """
+    for kind, start, stop in substitutions(text):
+        body = text[start:stop]
+        if kind in "<>" and to_std_stream(body) or _memoised("nested-std", body, False, _read_nested_std_stream):
+            return [True]
+    return []
+
+
+def processed_log_prints(text: str) -> list[int]:
+    """Offsets of the prints a `$(...)` or backtick substitution inside a process substitution of `text` sends to stderr (#585).
+
+    At any depth of `<(...)` and `>(...)` (`cat <(x=$(echo "$V" >&2))`,
+    `cat <(cat <(x=$( { echo "$V"; } >&2)))`): `substituted_log_prints`
+    reads the substitutions of a line, not those inside its process
+    substitutions. Offsets are the text's.
+    """
+    return _memoised("processed", text, False, _read_processed_log_prints)
+
+
+def _read_processed_log_prints(text: str, heredoc: bool) -> list[int]:
+    """`processed_log_prints` itself, read through `_memoised`."""
+    out: set[int] = set()
+    for kind, start, stop in substitutions(text):
+        if kind in "<>":
+            body = text[start:stop]
+            out.update(start + m.start(1) for m, _ in substituted_log_prints(body))
+            out.update(start + at for at in processed_log_prints(body))
+    return sorted(out)
+
+
 def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWord, int]]:
     """`substituted_log_prints` itself, read through `_memoised`."""
     out: dict[int, tuple[PrintWord, int]] = {}
@@ -6014,8 +6160,11 @@ def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWo
         if kind not in "$`":
             continue
         body = text[start:stop]
-        stderr = to_std_stream(body)
-        deeper = {m.start(1) for m, _ in substituted_log_prints(body)}
+        stderr = captured_to_std_stream(body)
+        # A print a substitution in the body sends to stderr: one directly in
+        # it, or one in a process substitution of it, at any depth (`y=$(cat
+        # <(x=$(echo "$V" >&2)))`, review of #585).
+        deeper = {m.start(1) for m, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
         for m, end in logged_prints(body):
             if stderr or m.start(1) in deeper:
                 out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
@@ -6105,8 +6254,15 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
         return i < len(sent) and sent[i] < stop
 
     # Where each logged print's command starts: its redirects before the
-    # print word are its own (`{ >&2 echo "$V"; } > f`, #581).
+    # print word are its own (`{ >&2 echo "$V"; } > f`, #581). A print in a
+    # `<(...)` that a `cat` prints is sent by that cat's redirect as well,
+    # read from cat's stage to its pipeline's end (`{ cat <(echo "$V") >&2;
+    # } > f`, #585).
     commands: dict[int, int] = {}
+    readers: dict[int, tuple[int, int]] = {}  # print: (start, end) of the cat that prints it
+
+    def sends_to_std_stream(start: int, stop: int) -> bool:
+        return sends(start, stop) and to_std_stream(text[start:stop])
     # Prints a group's closer sent to stderr or a standard stream: no
     # enclosing group's file redirect takes them off the log again (`{ {
     # echo "$V"; } >&2; } > f`, #581).
@@ -6139,8 +6295,10 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # stays a log print: the group's file redirect doesn't reach it
             # (`{ echo "$V" >&2; } > f`, #515) -- nor one whose command sends
             # it there before the print word (`{ >&2 echo "$V"; } > f`, #581).
-            if i in streamed or i in logged and sends(commands.get(i, i), logged[i][1]) \
-                    and to_std_stream(text[commands.get(i, i):logged[i][1]]):
+            # A print a `cat` prints from a `<(...)` stays one by its own
+            # statement's redirect or by cat's (#585).
+            if i in streamed or i in logged and (sends_to_std_stream(commands.get(i, i), logged[i][1]) or (
+                    i in readers and sends_to_std_stream(*readers[i]))):
                 holder.append(i)
             else:
                 logged.pop(i, None)
@@ -6150,7 +6308,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     fed_logs = False
     for n, (a, b, sep) in enumerate(pieces):
         opens, closes = segment_role(bare[a:b])
-        readers: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
+        cats: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
         ends: list[int] | None = None
         reach = a
         # (where, print) of every print the pipeline holds or passes on: a
@@ -6233,12 +6391,23 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 here.append((at, at))
         for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
+            reader: int | None = None  # where the `cat` that prints a `<(...)` starts its stage
             if kind == "<":
                 read = False
-                if logs:
-                    if readers is None:
-                        readers = cat_stages(text, bare, a, b)
-                    read = readers[bisect_right(readers, start, key=lambda stage: stage[0]) - 1][1]
+                if cats is None:
+                    cats = cat_stages(text, bare, a, b)
+                stage = bisect_right(cats, start, key=lambda stage: stage[0]) - 1
+                if cats[stage][1]:
+                    reader = cats[stage][0]
+                    # On a pipeline whose last command writes a file, what
+                    # the cat prints reaches the log where its own stage
+                    # sends its stdout to stderr or a standard stream (`cat
+                    # >&2 <(echo "$V") | grep q > f`, #585), as a print's
+                    # does (#517).
+                    # Only before a pipe: on the last stage, cat's redirects
+                    # in their order are the pipeline's (`cat >&2 <(...) >
+                    # f`, as `echo "$V" >&2 > f`).
+                    read = logs or stage + 1 < len(cats) and sends_to_std_stream(reader, cats[stage + 1][0])
                 # Fed to a group on its closer whose commands print to stderr
                 # or a standard stream, whatever the closer's redirect (`{
                 # cat >&2; } < <(echo "$V") > f`, #517).
@@ -6247,21 +6416,42 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # whether a statement before the last of them prints to
                     # stderr or a standard stream (failing closed).
                     fed = set(closer_fed(text))
-                    fed_logs = bool(fed) and to_std_stream(code_of(text[:max(fed)]))
+                    fed_logs = bool(fed) and any(to_std_stream(code_of(head)) for head in fed_heads(text, fed))
                 read = read or (start - 2 in fed and fed_logs)
             # Its own prints, read as on a line of their own and placed back;
             # in a `<(...)` nothing reads to the log, only those that send
-            # their own stdout to stderr or a standard stream.
+            # their own stdout to stderr or a standard stream -- read as in a
+            # `$(...)`, whose stdout is captured as well: every print of the
+            # body where it sends anything there (`captured_to_std_stream`,
+            # `true <( { echo "$V"; } >&2)`, #585) -- and, as before, one
+            # whose own statement sends it there (`<(x=$(echo "$V" >&2))`).
             body = text[start:stop]
+            captured = None
+            to_stderr: set[int] | None = None
             for m, end in logged_prints(body):
-                if not read and not (sends(start + m.start(1), start + end)
-                                     and to_std_stream(body[m.start(1):end])):
+                if captured is None:
+                    captured = captured_to_std_stream(body)
+                    # Prints a substitution in the body sends to stderr
+                    # (`<(x=$( { echo "$V"; } >&2))`, review of #585).
+                    to_stderr = {p.start(1) for p, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
+                if m.start(1) in to_stderr:
+                    streamed.add(start + m.start(1))
+                elif not read and not captured and not (sends(start + m.start(1), start + end)
+                                                        and to_std_stream(body[m.start(1):end])):
                     continue
                 at = start + m.start(1)
                 if at not in logged:
                     logged[at] = (PrintWord(m.group(1), at, start + m.end()), start + end)
                     holder(start).append(at)
                     here.append((start, at))
+                    if read and reader is not None:
+                        readers[at] = (reader, b)
+                if captured:
+                    # Sent to stderr in the body, failing closed for every
+                    # print of it: no group's redirect around the line's
+                    # statement takes it off the log (`{ mapfile -t a < <( {
+                    # echo "$V"; } >&2); } > f`, review of #585).
+                    streamed.add(at)
         # A group opened after a pipe is fed by every print of the stages
         # before its own: where its closer sends its output to stderr or a
         # standard stream, so does it theirs (#581).
@@ -7423,12 +7613,14 @@ def sink_units(units: list[Logical]) -> set[int]:
         if unit.lang == "sh":
             dest = destination(text)
             fed = closer_fed(text)
-            if fed and any(groups.group_reads(k, text[:max(fed)])):
+            if fed and any(any(groups.group_reads(k, head)) for head in fed_heads(text, fed)) \
+                    or fed_inside_substitution(text):
                 # A here-string or `< <(...)` fed to a group on its closer --
-                # opened on an earlier line too -- whose commands print to
-                # stderr or a standard stream, write an env file or the
-                # summary (`{ cat >&2; } <<< "$V" > f`, #517): read by the log
-                # rule, failing closed for every input of the line.
+                # opened on an earlier line too, or inside a substitution,
+                # #585 -- whose commands print to stderr or a standard
+                # stream, write an env file or the summary (`{ cat >&2; } <<<
+                # "$V" > f`, #517): read by the log rule, failing closed for
+                # every input of the line.
                 sinks.add(k)
             if dest == "envfile":
                 sinks.add(k)
@@ -9406,15 +9598,33 @@ class Checker:
         unit = self.units[k]
         if unit.lang != "sh" or k in self.continued:
             return unit.lang == "sh"
+        return self.fed_sink(k)
+
+    def fed_sink(self, k: int) -> bool:
+        """A shell line feeds an input to a group on its closer whose commands print to stderr or a standard stream, or write an env file or the summary (#517).
+
+        Such a line counts whole, whatever other print it holds (#585): the
+        input's text is printed by the group's commands, not by a print of
+        the line, so a print beside it (`( cat >&2 ) <<< "$V" > f; echo
+        a`) must not narrow the line to that print's statement. So does one
+        whose substitution holds such a group (`fed_inside_substitution`).
+        """
+        unit = self.units[k]
+        if unit.lang != "sh":
+            return False
         fed = closer_fed(unit.text)
-        return bool(fed) and any(self.closed.group_reads(k, unit.text[:max(fed)]))
+        return bool(fed) and any(any(self.closed.group_reads(k, head)) for head in fed_heads(unit.text, fed)) \
+            or fed_inside_substitution(unit.text)
 
     def names_on(self, k: int) -> list[str]:
         unit = self.units[k]
         names = []
         if unit.lang in ("sh", "sh-heredoc"):
-            grouped = k in self.envfile_groups or self.sunk_whole(k)
-            texts = [(self.printed_segment(unit, grouped), unit.lang == "sh-heredoc")]
+            if self.fed_sink(k):
+                segment = unit.text
+            else:
+                segment = self.printed_segment(unit, k in self.envfile_groups or self.sunk_whole(k))
+            texts = [(segment, unit.lang == "sh-heredoc")]
             continued = self.continuation_of.get(k)
             printed = continued.printed(k, unit.text) if continued is not None and unit.lang == "sh" else None
             if printed is not None:
