@@ -8612,56 +8612,79 @@ def quote_in_expansion_pattern(text: str) -> bool:
     follows, over lines too, is quoted text to bash and code to the guard.
     Read wherever such a quote doesn't close on its line or holds a `"`,
     whatever the operator (fail closed); one that does is read as bash
-    reads it since #582 (`"${x#'$V'}"`, `"${x:?'}$V'}"`).
+    reads it since #582 (`"${x#'$V'}"`, `"${x:?'}$V'}"`). The line is read
+    as bash nests it: a `$(...)`, `$((...))` or backtick inside a double
+    quote starts quoting anew (a `"` there opens one, a `'` quotes), and
+    `$'` starts an ANSI-C quote only after an odd run of unescaped `$`
+    (`$$'` is the PID and a plain quote).
     """
     if "'" not in text or "${" not in text:
         return False
-    # Whether a `$` before a `'` starts an ANSI-C quote (`$'\''`) or not
-    # (`\$'`, `$$'`): read both ways, either finding one counts.
-    return _quote_in_expansion_pattern(text, True) or _quote_in_expansion_pattern(text, False)
-
-
-def _quote_in_expansion_pattern(text: str, ansi_c: bool) -> bool:
-    """`quote_in_expansion_pattern`, reading `$'` as an ANSI-C quote or not."""
-    stack: list[str] = []  # `"` a double quote, `{` an expansion, innermost last
+    stack: list[str] = []  # `"` double quote, `{` expansion, `(` substitution or paren, `` ` `` backtick
+    dollars = 0  # unescaped `$` right before `at`
     at = 0
+
+    def quote_end(start: int, ansi: bool) -> int:
+        """Where the single quote opened at `start` closes, len(text) if not on this line."""
+        end = start + 1
+        while end < len(text) and text[end] != "'":
+            end += 2 if ansi and text[end] == "\\" else 1
+        return min(end, len(text))
+
     while at < len(text):
         c = text[at]
+        ansi = dollars % 2 == 1
+        dollars = 0
         if c == "\\":
             at += 2
             continue
-        quoted = '"' in stack
-        in_pattern = quoted and stack[-1] == "{"  # an expansion inside a double quote, at any depth
-        if c == "'" and not in_pattern and not (stack and stack[-1] == '"'):
-            # A single quote bash and the guard read alike; `$'...'` ends at
-            # a quote no backslash escapes.
-            end = at + 1
-            while end < len(text) and text[end] != "'":
-                end += 2 if ansi_c and at > 0 and text[at - 1] == "$" and text[end] == "\\" else 1
-            if end >= len(text):
-                return False
-            at = end + 1
-            continue
-        if c == '"':
+        # The frame quoting depends on: the innermost `"` or substitution.
+        frame = next((f for f in reversed(stack) if f != "{"), "")
+        in_pattern = frame == '"' and bool(stack) and stack[-1] == "{"
+        if c == "'":
+            if stack and stack[-1] == '"':
+                pass  # a character in double quotes
+            elif in_pattern:
+                # A quote bash closes in the expansion, holding nothing the
+                # guard reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
+                end = quote_end(at, ansi)
+                if end >= len(text) or '"' in text[at + 1:end]:
+                    return True
+                at = end
+            else:
+                end = quote_end(at, ansi)  # a quote bash and the guard read alike
+                if end >= len(text):
+                    return False
+                at = end
+        elif c == '"':
             if stack and stack[-1] == '"':
                 stack.pop()
             else:
                 stack.append('"')
-        elif text.startswith("${", at):
-            stack.append("{")
-            at += 1
+        elif c == "$":
+            if text.startswith("${", at):
+                stack.append("{")
+                at += 1
+            elif text.startswith("$(", at):
+                stack.append("(")
+                at += 1
+            else:
+                dollars = 1
+                while at + dollars < len(text) and text[at + dollars] == "$":
+                    dollars += 1
+                at += dollars
+                continue
+        elif c == "`":
+            if stack and stack[-1] == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+        elif c == "(" and frame == "(":
+            stack.append("(")
+        elif c == ")" and stack and stack[-1] == "(":
+            stack.pop()
         elif c == "}" and stack and stack[-1] == "{":
             stack.pop()
-        elif c == "'" and in_pattern:
-            # A quote bash closes in the expansion, holding nothing the guard
-            # reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
-            ansi = ansi_c and at > 0 and text[at - 1] == "$"
-            end = at + 1
-            while end < len(text) and text[end] != "'":
-                end += 2 if ansi and text[end] == "\\" else 1
-            if end >= len(text) or '"' in text[at + 1:end]:
-                return True
-            at = end
         at += 1
     return False
 

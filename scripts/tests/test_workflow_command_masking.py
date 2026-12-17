@@ -10032,6 +10032,12 @@ ISSUE_586_REFUSED = [
     ([": \\$'\\' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
     ([": \\$'\\' \"${u%'}\"; f=out; : \"'}\"", F586], "VALUE"),
     ([": $$'\\' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
+    # Round 6: `$'` is ANSI-C per place (after an odd run of `$`), and a
+    # `$(...)` in double quotes starts quoting anew.
+    ([": $$'\\'; : \"${u#$'\\'\"}\"", "x=a", "'}\"", P586], "x"),
+    ([': "$( : "${u#\'}")"', "x=a", ': "$( : "\'}")"', P586], "x"),
+    ([': "$( : \'"\' )" "${u#\'}"', "x=a", ': "\'}"', P586], "x"),
+    (['z="$( : "${u//\'}" )"', "x=a", ': "$( : "\'}" )"', P586], "x"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),
