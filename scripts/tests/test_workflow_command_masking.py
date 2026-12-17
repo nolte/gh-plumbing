@@ -10022,6 +10022,12 @@ ISSUE_586_REFUSED = [
     (["x[0]+=a", P586], "x"),
     (["x[1]=a", P586], "x"),
     (["f+=out", F586], "VALUE"),
+    # Round 4: a subscript holding one, and an ANSI-C quote before the
+    # pattern's quote.
+    (["x[1+a[0]]=b", P586], "x"),
+    (["x[a[0]+1]+=b", P586], "x"),
+    (["a=1 x[1+a[0]]=b", P586], "x"),
+    ([": $'\\'' \"${u#'}\"", "x=a", ': "\'}"', P586], "x"),
     (["shopt -s expand_aliases", "alias exit=:", 'if [ -n "$c" ]; then x=a; else exit 1; fi', P586], "x"),
     # `local` outside a function fails too.
     (["set +e", "local x=a", P586], "x"),

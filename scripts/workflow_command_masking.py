@@ -8626,8 +8626,12 @@ def quote_in_expansion_pattern(text: str) -> bool:
         quoted = '"' in stack
         in_pattern = quoted and stack[-1] == "{"  # an expansion inside a double quote, at any depth
         if c == "'" and not in_pattern and not (stack and stack[-1] == '"'):
-            end = text.find("'", at + 1)  # a single quote bash and the guard read alike
-            if end < 0:
+            # A single quote bash and the guard read alike; `$'...'` ends at
+            # a quote no backslash escapes.
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if at > 0 and text[at - 1] == "$" and text[end] == "\\" else 1
+            if end >= len(text):
                 return False
             at = end + 1
             continue
@@ -8757,8 +8761,9 @@ class Holding:
                 chain.append(more)
             single = bool(whole and whole.group(1) == name and whole.end() == len(statement))
             words = bool(chain) and chain[-1].end() == len(statement) and any(c.group(1) == name for c in chain)
-            if re.search(r"(?<![\w$])" + re.escape(name) + r"(\[[^\]]*\]\+?|\+)=", statement):
-                # `x+=a` keeps the value before it, `x[1]=a` sets no `$x`.
+            if re.search(r"(?<![\w$])" + re.escape(name) + r"(\[.*?\]\+?|\+)=", statement):
+                # `x+=a` keeps the value before it, `x[1]=a` sets no `$x`
+                # (any subscript, nested ones too: `x[1+a[0]]=b`).
                 words = single = False
             declared = statement.split()[:1]
             if declared == ["local"] and not any(block in self.blocks.functions for block in self.blocks.paths[j][i]):
