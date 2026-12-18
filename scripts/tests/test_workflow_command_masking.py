@@ -10856,3 +10856,18 @@ def test_issue_588_a_regex_ends_where_the_pattern_ends_it():
                 continue  # a comment, no regex
             m = regex.match(line)
             assert guard._regex_ends(line)[1] == (m.end() if m else 0), line
+
+
+def test_issue_597_deep_command_substitution_is_refused_not_recursed():
+    line = "echo $(" * 328 + "true" + ")" * 328
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    deep = [f for f in found if f["message"].startswith("`<deep substitution>`")]
+    assert [f["line"] for f in deep] == [1]
+
+
+def test_issue_597_shallow_command_substitution_is_not_refused():
+    line = "echo $(" * 5 + "true" + ")" * 5
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
