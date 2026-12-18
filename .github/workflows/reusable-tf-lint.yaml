@@ -153,7 +153,7 @@ jobs:
         path: ~/.tflint.d/plugins
         key: ${{ steps.cache-key.outputs.key }}
 
-    - uses: terraform-linters/setup-tflint@6e1e0642c0289bd619021bf6b34e3c08ed1e005a # v6.3.0
+    - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
       name: Setup TFLint
       with:
         tflint_version: ${{ inputs.tflint_version }}
