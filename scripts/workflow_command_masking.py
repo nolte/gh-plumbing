@@ -4930,6 +4930,7 @@ def check_text(unit: Logical) -> str:
 
 
 COMMENT_CODE_NAME = "<comment marker>"
+DEEP_SUBSTITUTION_NAME = "<deep substitution>"
 
 # The readings of a Node heredoc's text up to a line's start that the lexer
 # keeps apart; past this, its later comment lines are refused (#556).
@@ -4938,6 +4939,10 @@ LEX_STATES = 32
 # f-strings -- may be the program's, but the lexer doesn't follow it: the
 # later comment lines are refused, whatever the other readings say (#556).
 LEX_DEPTH = 64
+# Command substitutions nested deeper than this are not followed by the
+# print readings; a line beyond it is refused instead of recursing to a
+# RecursionError (#597).
+SUBSTITUTION_DEPTH = 64
 # What bash rewrites in a heredoc whose delimiter is unquoted before the
 # interpreter reads it: an escaped backslash, `$` or backtick, and a
 # backslash at the line end, which joins the next line (#556).
@@ -5529,6 +5534,7 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
 # `audit_body` sets for the body (`FILE_TARGETS`, `TRUSTED_DIRS`), which the
 # reading depends on: nothing read for one body is reused for another.
 PRINTS_MEMO: ContextVar[dict | None] = ContextVar("PRINTS_MEMO", default=None)
+PRINTS_DEPTH: ContextVar[int] = ContextVar("PRINTS_DEPTH", default=0)
 
 
 def _memoised(kind: str, text: str, heredoc: bool, read: Callable[[str, bool], list]) -> list:
@@ -5576,6 +5582,8 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     stdout to stderr or a standard stream counts as well
     (`substituted_log_prints`, #515).
     """
+    if PRINTS_DEPTH.get() >= SUBSTITUTION_DEPTH:
+        return []
     return _memoised("log", text, False, _read_logged_prints)
 
 
@@ -5630,14 +5638,33 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
     return out
 
 
+def substitution_depth(text: str, heredoc: bool = False) -> int:
+    """How deep command substitutions nest in `text`, counted to SUBSTITUTION_DEPTH + 1 (#597)."""
+    depth = 0
+    parts = [text]
+    while parts and depth <= SUBSTITUTION_DEPTH:
+        inner = []
+        for part in parts:
+            for kind, start, stop in substitutions(part, heredoc):
+                if kind in "$`":
+                    inner.append(part[start:stop])
+        if not inner:
+            break
+        depth += 1
+        parts = inner
+    return depth
+
+
 def substitution_bodies(text: str, heredoc: bool = False, kinds: str = "$`<>") -> list[str]:
     """The body of every substitution of a shell line of `kinds`, nested ones included, outermost first (#515)."""
     out = []
-    for kind, start, stop in substitutions(text, heredoc):
-        body = text[start:stop]
-        if kind in kinds:
-            out.append(body)
-        out += substitution_bodies(body, kinds=kinds)
+    stack: list[tuple[str | None, str, bool]] = [(None, text, heredoc)]
+    while stack:
+        kind, part, heredoc = stack.pop()
+        if kind is not None and kind in kinds:
+            out.append(part)
+        for inner, start, stop in reversed(substitutions(part, heredoc)):
+            stack.append((inner, part[start:stop], False))
     return out
 
 
@@ -5651,12 +5678,15 @@ def summary_substitutions(text: str, heredoc: bool = False) -> list[str]:
     with it; only what follows the `tee` in it is the body's.
     """
     out = []
-    for kind, start, stop in substitutions(text, heredoc):
-        body = text[start:stop]
-        own = re.sub(r"^\s*tee\b[^;&|]*", " ", body) if kind == ">" else body
-        if writes_summary(own):
-            out.append(own)
-        out += summary_substitutions(body)
+    stack: list[tuple[str | None, str, bool]] = [(None, text, heredoc)]
+    while stack:
+        kind, part, heredoc = stack.pop()
+        if kind is not None:
+            own = re.sub(r"^\s*tee\b[^;&|]*", " ", part) if kind == ">" else part
+            if writes_summary(own):
+                out.append(own)
+        for inner, start, stop in reversed(substitutions(part, heredoc)):
+            stack.append((inner, part[start:stop], False))
     return out
 
 
@@ -5671,23 +5701,29 @@ def substituted_log_prints(text: str, heredoc: bool = False) -> list[tuple[Print
     anywhere in it: `x=$(echo "$V"; true >&2)`), and so does one found that
     way in a substitution nested in it. Offsets are the line's.
     """
+    if PRINTS_DEPTH.get() >= SUBSTITUTION_DEPTH:
+        return []
     return _memoised("substituted", text, heredoc, _read_substituted_log_prints)
 
 
 def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWord, int]]:
     """`substituted_log_prints` itself, read through `_memoised`."""
-    out: dict[int, tuple[PrintWord, int]] = {}
-    for kind, start, stop in substitutions(text, heredoc):
-        if kind not in "$`":
-            continue
-        body = text[start:stop]
-        stderr = to_std_stream(body)
-        deeper = {m.start(1) for m, _ in substituted_log_prints(body)}
-        for m, end in logged_prints(body):
-            if stderr or m.start(1) in deeper:
-                out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
-                                                    start + end))
-    return [out[i] for i in sorted(out)]
+    token = PRINTS_DEPTH.set(PRINTS_DEPTH.get() + 1)
+    try:
+        out: dict[int, tuple[PrintWord, int]] = {}
+        for kind, start, stop in substitutions(text, heredoc):
+            if kind not in "$`":
+                continue
+            body = text[start:stop]
+            stderr = to_std_stream(body)
+            deeper = {m.start(1) for m, _ in substituted_log_prints(body)}
+            for m, end in logged_prints(body):
+                if stderr or m.start(1) in deeper:
+                    out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
+                                                        start + end))
+        return [out[i] for i in sorted(out)]
+    finally:
+        PRINTS_DEPTH.reset(token)
 
 
 def statement_ends(text: str, bare: str, a: int, b: int) -> list[int]:
@@ -10399,6 +10435,17 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 uses: Uses) -> list[dict]:
     checker = Checker(body, siblings if siblings is not None else [body], entries, set())
     findings = []
+    deep = sorted({
+        unit.index
+        for unit in checker.units
+        if unit.lang in ("sh", "sh-heredoc") and substitution_depth(unit.text, unit.lang == "sh-heredoc") > SUBSTITUTION_DEPTH
+    })
+    for index in deep:
+        findings.append(finding(
+            body.path, body.first_line + index, body.step,
+            f"`{DEEP_SUBSTITUTION_NAME}`: this line nests command substitutions more than {SUBSTITUTION_DEPTH} deep, "
+            "deeper than the guard reads. Flatten the line or split it so substitutions nest fewer than "
+            f"{SUBSTITUTION_DEPTH} deep."))
     redirected, envfile, _, _ = checker.groups
     for k in sorted(sink_units(checker.units)):
         line = body.first_line + checker.units[k].index
