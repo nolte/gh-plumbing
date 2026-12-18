@@ -10520,6 +10520,10 @@ def test_bundle_command_targets_reads_a_tee_and_dd_s_files(text, targets):
     'true | { echo "$VALUE"; } > g; : ' + ",a" * 20000,
     'true | { echo "$VALUE"; } > g; : ' + "=tee" * 20000,
     'true | { echo "$VALUE"; } > g; : ' + "}a" * 20000,
+    # Bundle verification: a run of quotes or backslashes, read once.
+    'true | { echo "$VALUE"; } > g ' + "''" * 20000,
+    '{ echo "$VALUE"; } > g; : ' + "\\\\" * 20000,
+    '{ echo "$VALUE"; } > g; : "' + '\\"' * 20000 + '"',
 ])
 def test_bundle_a_line_of_many_words_is_read_in_time(line):
     start = time.monotonic()

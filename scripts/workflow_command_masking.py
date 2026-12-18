@@ -5692,8 +5692,10 @@ STREAM_PATH = re.compile(r"/dev/std(?:out|err)\b|/dev/fd/[0-9]|/proc/self/fd/[0-
 # backslashes (`tee`, `\\tee`, `t""ee`, `'dd'`, `/usr/bin/tee`) -- a word of
 # its own, not one inside another (`add`, `committee`), so that a line of
 # many such words isn't read once per print (bundle review): what
-# `command_targets` starts at, and SENT_ELSEWHERE looks for.
-TEE_OR_DD = r"""(?<![\w.-])["'\\]*(?:t["'\\\n]*e["'\\\n]*e|d["'\\\n]*d)["'\\]*(?![\w.-])"""
+# `command_targets` starts at, and SENT_ELSEWHERE looks for. A match starts
+# at the letters, never inside a run of quotes before them, so such a run
+# is read once, not once per character (bundle verification).
+TEE_OR_DD = r"""(?:(?<=["'\\])|(?<![\w.-]))(?:t["'\\\n]*e["'\\\n]*e|d["'\\\n]*d)["'\\]*(?![\w.-])"""
 # What a text `redirects_to_std_stream` says yes to, or `destination` calls
 # a file's, holds (#574).
 REDIRECTED = re.compile(r">|/dev/|/proc/")
