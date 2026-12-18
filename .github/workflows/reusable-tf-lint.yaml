@@ -8,7 +8,7 @@ on:
         required: false
         type: string
         # renovate: datasource=github-releases depName=terraform-linters/tflint
-        default: v0.44.1
+        default: v0.66.0
       config_path:
         description: |
           Path to the TFLint config that determines which plugins get
