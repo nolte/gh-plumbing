@@ -49,4 +49,11 @@ Verification: actionlint on the workflow, `scripts/tests/test_renovate_annotatio
 
 | Source | Head SHA | Finding | Triage |
 |---|---|---|---|
-| — | — | — | — |
+| nolte-shared:renovate-config-author | e5836df | design held; validator `Config validated successfully`, extract dry-run finds the three labels at the input default (line 34), lookup with older labels proposes `renovate/<os>-<ver>.x` | — |
+| review lane (general-purpose, read-only) | 79fffdf | docs hard-code the default labels and the example label; Renovate's manager reads only `.github/workflows/`, so they go stale | reproduced (`grep` found 4 lines) → fixed in lane (1579b16) |
+| review lane | 79fffdf | "named after the OS family" true only for `ubuntu-*`/`macos-*`; any other label falls through to `tflint (windows-latest)` | confirmed by reading the name expression → documented (1579b16) |
+| review lane | 79fffdf | empty array `'[]'` not covered by the docs | documented as "leaves no leg to run" (1579b16); GitHub's exact error not asserted (unestablished) |
+| review lane | 79fffdf | regex boundaries only pinned on the real file (blank line in the description, double-quoted default) | accepted: the test fails on any break of the real file; YAML comment warns |
+| confirm review | 1579b16 | findings closed; nits: "leaves no leg to run" may read as a pass, "therefore" reads awkwardly | accepted: wording, behaviour unverified without a GitHub run |
+
+**Checks on 1579b16:** `actionlint .github/workflows/reusable-tf-lint.yaml` exit 0; `test_renovate_annotations.py` + `test_required_check_triggers.py` + `test_docs_freshness.py` → 1 failed (pre-existing `test_every_annotated_pin_is_read`, python 3.14 vs 3.15 since #610), 111 passed; non-masking `scripts/tests` 1097 passed (on e5836df); `required_check_triggers.py` → `No findings`; masking guard clean; `mkdocs build --strict` exit 0; Vale EN 0 errors.
