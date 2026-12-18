@@ -24,7 +24,6 @@ EXPECTED_ANNOTATIONS = sorted([
     (".github/workflows/reusable-release-archive.yml", "go-task/task", "3.52.0"),
     (".github/workflows/reusable-shellcheck.yaml", "koalaman/shellcheck", "0.11.0"),
     (".github/workflows/reusable-spelling-vale.yaml", "vale-cli/vale", "3.15.2"),
-    (".github/workflows/reusable-sphinx.yaml", "python", "3.8"),
     (".github/workflows/reusable-tf-lint.yaml", "terraform-linters/tflint", "v0.44.1"),
     ("docs/de/workflows/pr-lint.md", "python", "3.14"),
     ("docs/de/workflows/release-archive.md", "go-task/task", "3.52.0"),
