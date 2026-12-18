@@ -63,13 +63,14 @@
       "groupSlug": "python-tooling-non-major"
     },
     {
-      "description": "Group every update of the pre-commit hook repositories into one pull request, majors included (nolte/gh-plumbing#603). The preset turns the pre-commit manager on itself (:enablePreCommit), so it also decides how its updates arrive; the hooks are lint tooling one lint job exercises together, and a breaking hook major fails only that job, which then holds the group until it is fixed or split out. The hook repositories resolve through git tags, so neither the pre-commit group nor the PyPI group below reaches them. The additional_dependencies a hook names are read by the pre-commit manager too, so their updates join this group rather than the PyPI one. groupName differs from the pre-commit group on purpose: one name would put the PyPI pin and the hooks on one branch. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for matchManagers: [pre-commit] in its own renovate.json.",
+      "description": "Group every update of the pre-commit hook repositories into one pull request, majors included (nolte/gh-plumbing#603). The preset turns the pre-commit manager on itself (:enablePreCommit), so it also decides how its updates arrive; the hooks are lint tooling one lint job exercises together, and a breaking hook major fails only that job, which then holds the group until it is fixed or split out. separateMajorMinor: false keeps the majors on this branch; Renovate's default would move them to renovate/major-pre-commit-hooks. The hook repositories resolve through git tags, so neither the PyPI group above nor the pre-commit group below reaches them. The additional_dependencies of a hook that sets language: python, node or golang are read by the pre-commit manager too, so their updates join this group rather than the PyPI one. groupName differs from the pre-commit group on purpose: one name would put the PyPI pin and the hooks on one branch. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for matchManagers: [pre-commit] in its own renovate.json.",
       "matchManagers": ["pre-commit"],
       "groupName": "pre-commit hooks",
-      "groupSlug": "pre-commit-hooks"
+      "groupSlug": "pre-commit-hooks",
+      "separateMajorMinor": false
     },
     {
-      "description": "Group the minor and patch updates of npm packages into one pull request (nolte/gh-plumbing#603). Most are lock-file bumps that one build verifies together; one pull request per package or monorepo used most of the open pull request budget that prConcurrentLimit caps. A major update stays its own pull request. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "description": "Group the minor and patch updates of everything the npm manager reads into one pull request (nolte/gh-plumbing#603): packages, overrides and resolutions, and the Node, pnpm or yarn version in engines, packageManager or volta. A minor or patch of a monorepo joins this group too; its majors keep the monorepo group of config:recommended. Most are lock-file bumps that one build verifies together; one pull request per package or monorepo used most of the open pull request budget that prConcurrentLimit caps. A major update stays its own pull request. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
       "matchManagers": ["npm"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "npm (non-major)",
@@ -91,7 +92,8 @@
       "description": "Keep every pre-commit pin in lockstep. A repository typically pins the pre-commit package twice: once in a requirements file, read by the pip_requirements manager, and once inline in a workflow run: line, read by the inline pip pin manager below. Two managers propose two pull requests, and merging one leaves the pins apart. One group puts both bumps on a single branch (nolte/gh-plumbing#467). matchDatasources keeps the hook repositories of the pre-commit manager out: those resolve through git tags, not PyPI.",
       "matchDatasources": ["pypi"],
       "matchPackageNames": ["pre-commit"],
-      "groupName": "pre-commit"
+      "groupName": "pre-commit",
+      "groupSlug": "pre-commit"
     }
   ],
   "customManagers": [
