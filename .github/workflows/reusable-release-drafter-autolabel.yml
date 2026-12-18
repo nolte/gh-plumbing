@@ -69,7 +69,7 @@ jobs:
       # `pull-requests: write` for a pull request, so no `issues:` scope is
       # needed -- a new scope would break every caller (#422).
       pull-requests: write
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # A started run is never cancelled by a newer one (see `concurrency`), so
     # a hung run would hold the pull request's group until the default
     # six-hour job timeout. Both steps are a handful of API calls.

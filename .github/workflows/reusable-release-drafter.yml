@@ -52,7 +52,7 @@ jobs:
       contents: write # a release draft is a contents-scope object
       pull-requests: read # release-drafter categorises merged PRs into the changelog
     name: Update Release Draft
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       # Mint an App installation token only when the caller has set
       # inputs.app-id. The output token (when present) replaces

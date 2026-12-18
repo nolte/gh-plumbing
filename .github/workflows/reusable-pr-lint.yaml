@@ -27,6 +27,7 @@ on:
         description: Python version for the checker.
         required: false
         type: string
+        # renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
         default: "3.14"
       audit-label:
         description: |
@@ -52,7 +53,7 @@ permissions:
 jobs:
   pr-lint:
     name: PR Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # pull-requests: read lists the changed files for the spec-anchor rule;
     # issues: read reads the labels of linked issues for the traceability rule.
     permissions:

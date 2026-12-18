@@ -59,7 +59,7 @@ concurrency:
 jobs:
   audit:
     name: Branch Protection Audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # A second bound beside the script's 30 s request timeout, which alone still allows hours over a portfolio (#539).
     timeout-minutes: 30
     permissions:

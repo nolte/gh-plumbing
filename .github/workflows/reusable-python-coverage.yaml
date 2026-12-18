@@ -10,6 +10,7 @@ on:
         # Concrete rather than "3.x": a floating interpreter means the same
         # commit can resolve differently over time, and .tool-versions already
         # pins 3.14 for local work. Consumers override via this input.
+        # renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
         default: "3.14"
       working-directory:
         description: Directory the install and test commands run in.
@@ -46,7 +47,7 @@ on:
 jobs:
   coverage:
     name: Python Coverage
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     defaults:

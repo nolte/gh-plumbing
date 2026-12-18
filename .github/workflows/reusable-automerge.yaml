@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   automerge:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write # squash-merges the pull request
       pull-requests: write # reads and updates pull-request state
