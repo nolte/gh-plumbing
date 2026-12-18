@@ -63,6 +63,7 @@ on:
         description: Exact Task release used to run the target.
         required: false
         type: string
+        # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
         default: "3.52.0"
       dry-run:
         description: When true, build and attest, but upload nothing.
@@ -88,7 +89,7 @@ permissions:
 jobs:
   resolve:
     name: Resolve draft
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Draft releases are visible only to a token with push access. This job
     # runs no consumer code.
     permissions:
@@ -195,7 +196,7 @@ jobs:
   build:
     name: Build archive
     needs: resolve
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # The consumer's build code runs here, so this job holds no write scope
     # and no OIDC token.
     permissions:
@@ -298,7 +299,7 @@ jobs:
   attest-attach:
     name: Attest and attach
     needs: [resolve, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Two runs attaching to the same draft would interleave their uploads.
     concurrency:
       group: release-archive-${{ github.repository }}-${{ needs.resolve.outputs.tag }}

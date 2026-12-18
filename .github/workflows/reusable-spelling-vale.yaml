@@ -12,7 +12,7 @@ permissions:
 jobs:
   vale:
     name: runner / vale
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -27,8 +27,11 @@ jobs:
           # is not hypothetical: #432 was clean locally at error level and red in
           # CI on the same files minutes later (#433).
           #
-          # Pinned in lock-step with `.tool-versions`. Bump both together, and
-          # the release-notes gate in reusable-release-publish.yml with them.
+          # Pinned in lock-step with `.vale-version` and `.tool-versions`.
+          # Renovate raises this pin and `.vale-version` on one branch, because
+          # both name the dependency `vale-cli/vale`; `.tool-versions` and the
+          # checksum line of `.vale-version` still move by hand.
+          # renovate: datasource=github-releases depName=vale-cli/vale versioning=semver extractVersion=^v(?<version>.+)$
           version: "3.15.2"
           # The action defaults to `fail_on_error: false`, so this check was
           # green by construction: #403 introduced three errors on added lines

@@ -67,7 +67,7 @@ jobs:
     permissions:
       contents: write # fast-forwards the presentation branch
     name: "Publish the the Release to Master"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       # Mint an App installation token only when the caller has set
       # inputs.app-id. The output token replaces secrets.token for the

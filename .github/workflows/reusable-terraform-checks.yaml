@@ -43,7 +43,7 @@ permissions:
 jobs:
   terraform:
     name: Terraform Checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     # `init` downloads providers from a registry. A registry that stops

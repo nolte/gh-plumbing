@@ -36,7 +36,7 @@ permissions:
 jobs:
   actionlint:
     name: Workflow Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # No `checks: write`: findings are reported as workflow-command
     # annotations, which need no API scope.
     permissions:

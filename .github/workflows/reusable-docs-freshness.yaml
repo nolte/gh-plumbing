@@ -19,6 +19,7 @@ on:
         description: Python version for the checker.
         required: false
         type: string
+        # renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
         default: "3.14"
       root:
         description: |
@@ -50,7 +51,7 @@ permissions:
 jobs:
   docs-freshness:
     name: Docs Freshness
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:

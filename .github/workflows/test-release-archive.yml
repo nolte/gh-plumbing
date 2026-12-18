@@ -58,7 +58,7 @@ jobs:
     name: Create throwaway drafts
     # A fork's token can't create releases.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     outputs:
@@ -134,7 +134,7 @@ jobs:
   record-first:
     name: Record first upload
     needs: [setup, archive-first]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Draft releases are visible only to a token with push access.
     permissions:
       contents: write
@@ -214,7 +214,7 @@ jobs:
     name: Verify (${{ needs.setup.outputs.scenario }})
     needs: [setup, record-first, archive-again, archive-dry, archive-empty-glob, archive-published]
     if: always() && needs.setup.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Draft releases are visible only to a token with push access.
     permissions:
       contents: write
@@ -280,7 +280,7 @@ jobs:
     name: Delete throwaway drafts
     needs: [setup, verify]
     if: always() && needs.setup.outputs.tag != ''
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:

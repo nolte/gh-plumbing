@@ -1,0 +1,109 @@
+"""Guard the renovate: comment manager and the runner-matrix manager of renovate.json.
+
+Renovate reports no error for a regex manager that matches nothing, and none
+for a comment it can't read: a typo in an annotation or a reformatted matrix
+line makes the pin age silently again, which is the drift the managers exist
+to end. A `-latest` runner label carries no version, so nothing ages it either.
+"""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+# Every pin the comment manager must see, as (file, depName, currentValue).
+EXPECTED_ANNOTATIONS = sorted([
+    (".github/workflows/reusable-docs-freshness.yaml", "python", "3.14"),
+    (".github/workflows/reusable-mkdocs-build.yaml", "python", "3.14"),
+    (".github/workflows/reusable-mkdocs.yaml", "python", "3.14"),
+    (".github/workflows/reusable-nodejs-coverage.yaml", "node", "24"),
+    (".github/workflows/reusable-pr-lint.yaml", "python", "3.14"),
+    (".github/workflows/reusable-python-coverage.yaml", "python", "3.14"),
+    (".github/workflows/reusable-release-archive.yml", "go-task/task", "3.52.0"),
+    (".github/workflows/reusable-shellcheck.yaml", "koalaman/shellcheck", "0.11.0"),
+    (".github/workflows/reusable-spelling-vale.yaml", "vale-cli/vale", "3.15.2"),
+    (".github/workflows/reusable-sphinx.yaml", "python", "3.8"),
+    (".github/workflows/reusable-tf-lint.yaml", "terraform-linters/tflint", "v0.44.1"),
+    ("docs/de/workflows/pr-lint.md", "python", "3.14"),
+    ("docs/de/workflows/release-archive.md", "go-task/task", "3.52.0"),
+    ("docs/en/workflows/pr-lint.md", "python", "3.14"),
+    ("docs/en/workflows/release-archive.md", "go-task/task", "3.52.0"),
+])
+
+
+def _managers():
+    return json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))["customManagers"]
+
+
+def _manager(dep_type):
+    found = [m for m in _managers() if m.get("depTypeTemplate") == dep_type]
+    assert len(found) == 1
+    return found[0]
+
+
+def _py(js_pattern):
+    # Renovate's patterns are JavaScript: (?<name>...) is (?P<name>...) here.
+    return re.compile(re.sub(r"\(\?<(?![=!])", "(?P<", js_pattern))
+
+
+def _files(manager):
+    file_res = [re.compile(p[1:-1]) for p in manager["managerFilePatterns"]]
+    tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, check=True,
+                             capture_output=True, text=True).stdout.splitlines()
+    return sorted(f for f in tracked if any(r.search(f) for r in file_res))
+
+
+def _annotation_hits():
+    manager = _manager("renovate-annotation")
+    hits = []
+    for name in _files(manager):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for pattern in manager["matchStrings"]:
+            hits += [(name, m) for m in _py(pattern).finditer(text)]
+    return hits
+
+
+def test_every_annotated_pin_is_read():
+    hits = _annotation_hits()
+    found = sorted((name, m["depName"], m["currentValue"]) for name, m in hits)
+    assert found == EXPECTED_ANNOTATIONS
+
+
+def test_no_renovate_comment_goes_unread():
+    # A comment the manager can't parse, an option out of order for example,
+    # would match nothing. Count the comments against the hits.
+    manager = _manager("renovate-annotation")
+    comments = sum((ROOT / name).read_text(encoding="utf-8").count("renovate:")
+                   for name in _files(manager))
+    assert comments == len(_annotation_hits())
+
+
+def test_a_pin_and_its_docs_row_carry_the_same_options():
+    # One branch per depName only holds if every place resolves alike.
+    options = {}
+    for _, m in _annotation_hits():
+        key = (m["datasource"], m["packageName"], m["versioning"], m["extractVersion"])
+        options.setdefault(m["depName"], set()).add(key)
+    assert all(len(v) == 1 for v in options.values()), options
+
+
+def test_the_runner_matrix_labels_are_read():
+    manager = _manager("github-runner-matrix")
+    outer, inner = (_py(p) for p in manager["matchStrings"])
+    text = (WORKFLOWS / "reusable-tf-lint.yaml").read_text(encoding="utf-8")
+    lists = outer.findall(text)
+    assert len(lists) == 1
+    labels = [(m["depName"], m["currentValue"]) for m in inner.finditer(lists[0])]
+    assert sorted(labels) == [("macos", "26"), ("ubuntu", "26.04"), ("windows", "2025")]
+
+
+def test_no_workflow_runs_on_a_latest_label():
+    found = []
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if re.search(r"\b(ubuntu|macos|windows)-latest\b", code):
+                found.append(f"{path.name}:{number}")
+    assert not found
