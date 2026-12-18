@@ -37,7 +37,7 @@ The caller has to grant `pull-requests: read` and `issues: read`: a called workf
 
 | Input | Default | Effect |
 |---|---|---|
-| `python-version` | `3.14` | Python for the checker <!-- renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$ --> |
+| `python-version` | `3.15` | Python for the checker <!-- renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$ --> |
 | `audit-label` | `audit` | Label that marks an audit tracking issue; empty disables the traceability rule |
 | `spec-anchor` | `false` | Require a `Refs spec/…` line when paths outside `spec/` change |
 

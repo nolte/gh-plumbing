@@ -37,7 +37,7 @@ Der Aufrufer muss `pull-requests: read` und `issues: read` gewähren, denn ein a
 
 | Input | Default | Wirkung |
 |---|---|---|
-| `python-version` | `3.14` | Python-Version für den Checker <!-- renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$ --> |
+| `python-version` | `3.15` | Python-Version für den Checker <!-- renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$ --> |
 | `audit-label` | `audit` | Label, das ein Audit-Tracking-Issue markiert; leer schaltet die Traceability-Regel ab |
 | `spec-anchor` | `false` | Verlangt eine Zeile `Refs spec/…`, wenn sich Pfade außerhalb von `spec/` ändern |
 
