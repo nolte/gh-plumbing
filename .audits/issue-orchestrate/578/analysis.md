@@ -47,4 +47,16 @@ Class: *a declaration reader takes a value of the wrong shape as "nothing declar
 
 | Source | Head SHA | Finding | Triage |
 |---|---|---|---|
-| — | — | — | — |
+| fullstack-developer (sweep) | cb2c5c2 | non-mapping `protection` (`0`, `""`, `false`, `[]`) passes `is_settings_mapping` | reproduced, same class → fixed in lane (3a53024) |
+| review lane 1 (general-purpose, read-only) | 3a53024 | non-string branch `name` (`1.0`, `5`, `true`) makes required contexts vanish in the trigger guard, rc=0 | reproduced (`--root` probe: "No findings", rc=0) → fixed in lane (af1151a) |
+| review lane 1 | 3a53024 | invalid YAML in settings/commons ends the trigger guard on a traceback | reproduced → fixed in lane (af1151a) |
+| review lane 1 | 3a53024 | `contexts: [""]` now a shape refusal instead of a no-producer finding | accepted: still fails, consistent with #563 |
+| review lane 2 (re-review) | af1151a | commons without `_extends` refused on a parse error but not on a shape error | accepted: fails loud, not fail-open |
+| review lane 2 | af1151a | an unreadable file (`chmod 000`) reports "does not parse as YAML" | accepted: fails loud; wording only |
+| re-review | af1151a | no blocking finding; 821 passed | — |
+
+**WP3 (AC3):** `branch_protection_audit.py` against the live portfolio, develop `d9945e2` vs `cb2c5c2`, `3a53024` and `af1151a`: `diff` empty each time, exit 0 (95 lines). `required_check_triggers.py` on this repository: `No findings`, exit 0.
+
+**Class sweep:** `grep -nE 'get\("[a-z_]+"\) or (\[\]|\{\})' scripts/branch_protection_audit.py scripts/required_check_triggers.py` → 14 hits: `branches`/`protection` reads now behind `is_settings_mapping`; `contexts`/`checks` behind `is_status_checks_mapping`; live-API reads behind `is_protection_mapping`; `jobs`/`steps` read workflows, not declarations.
+
+**Out of scope, seen on the way:** `scripts/tests/test_renovate_annotations.py::test_every_annotated_pin_is_read` fails on develop `d9945e2` (expects python `3.14` for `reusable-docs-freshness.yaml`, file has `3.15` since #610); the file isn't in `build-static-tests.yaml`'s test list, so CI stays green. Candidate for its own issue.
