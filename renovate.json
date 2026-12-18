@@ -65,12 +65,13 @@
       "automerge": false
     },
     {
-      "description": "Drop the second home-assistant/actions proposal. The github-actions manager now resolves the hassfest digest by its master comment itself (branch renovate/digests), so the git-refs custom manager of the shared preset proposes the same digest on a second branch, and the two pull requests conflict on one line. Local until the preset drops that manager.",
+      "description": "Drop the git-refs proposals for hassfest and hacs/action. The github-actions manager now resolves a digest pinned with a branch comment (# master, # main) through the github-digest datasource itself (hassfest's bump lands on renovate/digests), so the git-refs custom managers of the shared preset propose the same digest on a second branch, and the two pull requests conflict on one line. hacs/action has no update today, but would split the same way once main moves. Local until the preset drops both managers (#603).",
       "matchManagers": [
         "custom.regex"
       ],
       "matchDepNames": [
-        "home-assistant/actions"
+        "home-assistant/actions",
+        "hacs/action"
       ],
       "enabled": false
     },
