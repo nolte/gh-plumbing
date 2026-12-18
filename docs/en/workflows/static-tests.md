@@ -164,7 +164,7 @@ jobs:
 3. `terraform validate` checks the configuration.
 4. `terraform test` runs the module's `*.tftest.hcl` files.
 
-The job passes no credentials to Terraform. A test that uses `mock_provider` runs without them; a test that calls a real provider fails. The workflow needs `contents: read` only. `reusable-tf-lint.yaml` runs `tflint` and doesn't cover these checks.
+The job passes no credentials to Terraform. A test that uses `mock_provider` runs without them; a test that calls a real provider fails. The workflow needs `contents: read` only. `reusable-tf-lint.yaml` runs `tflint` (see [Terraform lint](#terraform-lint)) and doesn't cover these checks.
 
 ```yaml title=".github/workflows/build-static-tests.yaml"
 jobs:
@@ -185,6 +185,40 @@ jobs:
     `terraform test` with a `mock_provider` block needs Terraform 1.7 or later, and so do `init` and `validate` in a directory that holds such a test. If you set `terraform_version`, pick 1.7 or later. The module's own `required_version` can stay lower: it applies to the module's consumers, who don't run its tests.
 
 In this repository the job checks `terraform/portfolio-app` when a pull request is opened, updated or reopened, on every push to `develop` and `master`, and on a manual run. It isn't a required check. A registry outage during `init` turns it red, but doesn't block a merge.
+
+---
+
+## Terraform lint
+
+`reusable-tf-lint.yaml` lints Terraform sources with [`tflint`](https://github.com/terraform-linters/tflint). By default it runs on three runners, one Ubuntu, one macOS, and one Windows runner. Each leg installs a fixed `tflint` release with [terraform-linters/setup-tflint](https://github.com/terraform-linters/setup-tflint), runs `tflint --init` to install the plugins that the `tflint` config names, and then runs `tflint -f compact` in the repository root. A finding fails the leg.
+
+`tflint --init` downloads the plugins with the `token` secret, which keeps the GitHub API rate limit at bay. The plugin directory goes into a cache whose key holds the runner's OS, architecture and OS release, the `tflint` version, and a hash of the config file. Only a `pull_request` run saves the cache, and only on a miss; every other run restores at most. The workflow needs `contents: read` only.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  tflint:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-tf-lint.yaml@<tag>
+    secrets:
+      token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `tflint_version` | see the workflow | `tflint` release to install, and part of the cache key. The default is a fixed version. Renovate proposes a raise as a pull request in this repository. A caller pinned to a tag gets a new default only with a new tag. |
+| `config_path` | `.tflint.hcl` | Path to the `tflint` config. Its hash is part of the cache key, so set it when your config lives elsewhere; otherwise the key stops telling configs apart. |
+| `os` | `'["ubuntu-26.04", "macos-26", "windows-2025"]'` | JSON array of runner labels, one leg per label. The default's labels are pinned. Renovate proposes a raise as a pull request in this repository. A caller pinned to a tag gets new labels only with a new tag. |
+
+To lint on Ubuntu alone and drop the macOS and Windows legs, pass one label:
+
+```yaml
+    with:
+      os: '["ubuntu-26.04"]'
+```
+
+!!! warning "Check names follow the OS family"
+    Each leg is named after the OS family of its label, not after the label itself. The check names stay `tflint (ubuntu-latest)`, `tflint (macos-latest)`, and `tflint (windows-latest)` whatever version a label pins. If you drop a leg, remove its check from your branch protection's required checks, or every pull request waits for a check that never comes. Two labels of one family produce two checks of one name. A value that isn't a JSON array fails the run when the matrix expands.
 
 ---
 

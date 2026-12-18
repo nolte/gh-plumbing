@@ -164,7 +164,7 @@ jobs:
 3. `terraform validate` prüft die Konfiguration.
 4. `terraform test` führt die `*.tftest.hcl`-Dateien des Moduls aus.
 
-Der Job gibt Terraform keine Zugangsdaten. Ein Test mit `mock_provider` läuft ohne sie; ein Test, der einen echten Provider aufruft, schlägt fehl. Der Workflow braucht nur `contents: read`. `reusable-tf-lint.yaml` führt `tflint` aus und deckt diese Prüfungen nicht ab.
+Der Job gibt Terraform keine Zugangsdaten. Ein Test mit `mock_provider` läuft ohne sie; ein Test, der einen echten Provider aufruft, schlägt fehl. Der Workflow braucht nur `contents: read`. `reusable-tf-lint.yaml` führt `tflint` aus (siehe [Terraform-Lint](#terraform-lint)) und deckt diese Prüfungen nicht ab.
 
 ```yaml title=".github/workflows/build-static-tests.yaml"
 jobs:
@@ -185,6 +185,40 @@ jobs:
     `terraform test` mit einem `mock_provider`-Block braucht Terraform 1.7 oder neuer, ebenso `init` und `validate` in einem Verzeichnis, das einen solchen Test enthält. Wer `terraform_version` setzt, wählt 1.7 oder neuer. Das `required_version` des Moduls selbst darf niedriger bleiben: Es gilt für die Nutzer des Moduls, die seine Tests nicht ausführen.
 
 In diesem Repository prüft der Job `terraform/portfolio-app` beim Öffnen, Aktualisieren und Wiedereröffnen eines Pull-Requests, bei jedem Push auf `develop` und `master` und bei einem manuellen Lauf. Er ist kein Required Check. Ein Ausfall der Registry während `init` färbt ihn rot, blockiert aber keinen Merge.
+
+---
+
+## Terraform-Lint
+
+`reusable-tf-lint.yaml` prüft Terraform-Quellen mit [`tflint`](https://github.com/terraform-linters/tflint). Standardmäßig läuft der Workflow auf drei Runnern, je einem Ubuntu-, macOS- und Windows-Runner. Jeder Zweig installiert ein festgelegtes `tflint`-Release mit [terraform-linters/setup-tflint](https://github.com/terraform-linters/setup-tflint), führt `tflint --init` aus, um die Plugins zu installieren, die die `tflint`-Konfiguration nennt, und dann `tflint -f compact` in der Wurzel des Repositorys. Ein Befund lässt den Zweig fehlschlagen.
+
+`tflint --init` lädt die Plugins mit dem Secret `token` herunter, das hält das Rate-Limit der GitHub-API fern. Das Plugin-Verzeichnis landet in einem Cache, dessen Schlüssel das Betriebssystem, die Architektur und das OS-Release des Runners, die `tflint`-Version und einen Hash der Konfigurationsdatei enthält. Nur ein `pull_request`-Lauf speichert den Cache, und nur bei einem Fehltreffer; jeder andere Lauf stellt höchstens wieder her. Der Workflow braucht nur `contents: read`.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  tflint:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-tf-lint.yaml@<tag>
+    secrets:
+      token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+| Input | Standard | Zweck |
+| --- | --- | --- |
+| `tflint_version` | siehe Workflow | Zu installierendes `tflint`-Release und Teil des Cache-Schlüssels. Der Standard ist eine feste Version. Renovate schlägt eine Anhebung als Pull Request in diesem Repository vor. Wer auf einen Tag pinnt, bekommt einen neuen Standard erst mit einem neuen Tag. |
+| `config_path` | `.tflint.hcl` | Pfad zur `tflint`-Konfiguration. Ihr Hash ist Teil des Cache-Schlüssels; wer die Konfiguration woanders ablegt, setzt den Input, sonst unterscheidet der Schlüssel keine Konfigurationen mehr. |
+| `os` | `'["ubuntu-26.04", "macos-26", "windows-2025"]'` | JSON-Array von Runner-Labels, ein Zweig pro Label. Die Labels des Standards sind fest gepinnt. Renovate schlägt eine Anhebung als Pull Request in diesem Repository vor. Wer auf einen Tag pinnt, bekommt neue Labels erst mit einem neuen Tag. |
+
+Wer nur auf Ubuntu prüfen und die Zweige für macOS und Windows weglassen will, übergibt ein einziges Label:
+
+```yaml
+    with:
+      os: '["ubuntu-26.04"]'
+```
+
+!!! warning "Check-Namen folgen der OS-Familie"
+    Jeder Zweig heißt nach der OS-Familie seines Labels, nicht nach dem Label selbst. Die Check-Namen bleiben `tflint (ubuntu-latest)`, `tflint (macos-latest)` und `tflint (windows-latest)`, gleich welche Version ein Label pinnt. Wer einen Zweig weglässt, entfernt dessen Check aus den Required Checks seines Branch-Schutzes, sonst wartet jeder Pull Request auf einen Check, der nie kommt. Zwei Labels einer Familie erzeugen zwei Checks mit demselben Namen. Ein Wert, der kein JSON-Array ist, lässt den Lauf beim Aufklappen der Matrix fehlschlagen.
 
 ---
 
