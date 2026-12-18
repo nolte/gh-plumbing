@@ -105,7 +105,7 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts/pr-lint
-      install-command: pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: check_pr_body
       pytest-args: tests
   # The branch-protection audit is Python too, and its verdicts are the kind
@@ -118,7 +118,7 @@ jobs:
       working-directory: scripts
       # PyYAML comes from the audit's own hash-pinned requirements: the tests
       # of an unparsable settings file run the real parser (#537).
-      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: branch_protection_audit
       # Named explicitly rather than `tests`, which would run every suite in
       # the directory and report their lines against this job's coverage
@@ -131,7 +131,7 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts
-      install-command: pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: docs_freshness
       pytest-args: tests/test_docs_freshness.py
   # Guards the class behind #462: a required context whose workflow never runs
@@ -189,7 +189,7 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts
-      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: required_check_triggers
       pytest-args: --cov=checkout_credentials tests/test_required_check_triggers.py tests/test_checkout_credentials.py tests/test_setup_vale.py tests/test_release_publish_vale.py --cov=vale_version tests/test_vale_version.py --cov=builtin_action_cache tests/test_builtin_action_cache.py --cov=workflow_command_masking tests/test_workflow_command_masking.py tests/test_workflow_command_masking_bash.py tests/test_workflow_command_injection.py tests/test_step_summary_markdown.py tests/test_reusable_shellcheck.py tests/test_refresh_master_strategy.py tests/test_gh_api_error_capture.py tests/test_renovate_terraform_default.py
   # The check itself, not its tests. It runs on the pull request so a page
