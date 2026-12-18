@@ -10227,3 +10227,301 @@ def test_issue_586_holding_is_read_in_linear_time(lines):
     held = [holding.held("x", k) for k, unit in enumerate(units) if unit.text == P586]
     assert held and all(held)
     assert time.monotonic() - start < 20
+
+
+# --- bundle review: a `tee` or `dd` writes where its words say ---------------
+# B1: #582 read the closer of a one-line group or compound opened after a pipe
+# like a plain group's, so a print in it piped into `tee "$f"` or `dd
+# of="$f"` with `f` a standard stream or an env file was accepted, where
+# develop refused every such compound. The same files named in a plain group
+# were never read (NB1). Since the bundle review a `tee`'s file operands and
+# `dd`'s `of=` are read like a redirect's target (`command_targets`), and in
+# a compound opened after a pipe a print piped on into a command the guard
+# doesn't read for where it writes stays on the log (`feeds_unread_command`).
+
+# A script named after a filter that writes its input to stderr (review round 3).
+_RUNS_CP = "printf '#!/bin/sh\\nexec /bin/cp /dev/stdin /dev/stderr\\n' > x; chmod +x x; "
+
+BUNDLE_STDERR_TARGETS = [
+    # B1, as the bundle review measured them (develop refused, 640c04e didn't).
+    'f=/dev/stderr; true | { echo "$VALUE" | tee "$f"; } > /dev/null',
+    'f=/dev/stderr; true | if true; then echo "$VALUE" | tee "$f"; fi > /dev/null',
+    'f=/dev/stderr; true | { echo "$VALUE" | dd status=none of="$f"; } > /dev/null',
+    'f=$GITHUB_ENV; true | { echo "X=$VALUE" | tee -a "$f"; } > /dev/null',
+    'f=/dev/stderr; true | for i in 1; do echo "$VALUE" | tee "$f"; done > /dev/null',
+    'f=/dev/stderr; true | while true; do echo "$VALUE" | tee "$f"; break; done > /dev/null',
+    'f=/dev/stderr; true | { echo "$VALUE" | tee "$f"; } > g',
+    'f=/dev/stderr; true | { echo "$VALUE" | tee "$f"; } > /dev/null & wait',
+    'f=/dev/stderr; true | { cat <<< "$VALUE" | tee "$f"; } > /dev/null',
+    'f=$GITHUB_OUTPUT; true | { echo "X=$VALUE" | dd status=none oflag=append conv=notrunc of="$f"; } > /dev/null',
+    # NB1: without the pipe before the group (develop accepted these too).
+    'f=/dev/stderr; { echo "$VALUE" | tee "$f"; } > /dev/null',
+    'f=/dev/stderr\n{\necho "$VALUE" | tee "$f"\n} > /dev/null',
+    'f=$GITHUB_ENV; { echo "X=$VALUE" | tee -a "$f"; } > /dev/null',
+    # NB2, NB5 and a process substitution.
+    'f=/dev/stderr; true | ( echo "$VALUE" | tee "$f" ) > /dev/null',
+    'f=/dev/stderr; x=$(echo "$VALUE" | tee "$f")',
+    'f=/dev/stderr; cat <(echo "$VALUE" | tee "$f") > /dev/null',
+    # tee's options and operands, and the spellings of its and dd's words.
+    'f=/dev/stderr; { echo "$VALUE" | tee -a -- "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | tee --append "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | tee out.txt "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | tee "${f}"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | tee $f; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | tee 2>/dev/null "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | tee \\\n "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | command tee "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | /usr/bin/tee "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | stdbuf -o0 tee "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | \\tee "$f"; } > /dev/null',
+    "f=/dev/stderr; { echo \"$VALUE\" | 'tee' \"$f\"; } > /dev/null",
+    'f=/dev/stderr; { echo "$VALUE" | t""ee "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" |& tee "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | cat | tee "$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | dd of=$f status=none; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | dd if=/dev/stdin of="${f}" status=none; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | dd status=none "of=$f"; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | dd status=none of\\=$f; } > /dev/null',
+    'f=/dev/stderr; { echo "$VALUE" | "dd" status=none of=$f; } > /dev/null',
+    'f=/dev/stderr; if true; then echo "$VALUE" | tee "$f"; fi > /dev/null',
+    # A file operand the guard can't read as a plain file, failing closed.
+    '{ echo "$VALUE" | tee "$1"; } > /dev/null',
+    '{ echo "$VALUE" | tee /dev/std"err"; } > /dev/null',
+    # Review round 3: a tee named but for an expansion.
+    'f=/dev/stderr; { echo "$VALUE" | tee$x "$f"; } > /dev/null',
+    # Review round 4: a tee or dd named in a quoted string before the real
+    # one; `&>` among a tee's operands.
+    'f=/dev/stderr\ntrue | { : "x tee"; echo "$VALUE" | tee "$f"; } > g',
+    'f=/dev/stderr; true | { echo "$VALUE" | grep -v "x tee" | tee "$f"; } > g',
+    'f=/dev/stderr; { : "x tee"; echo "$VALUE" | tee "$f"; } > /dev/null',
+    'f=/dev/stderr; { : "x dd"; echo "$VALUE" | dd status=none of="$f"; } > /dev/null',
+    'f=$GITHUB_ENV\ntrue | { echo "V=$VALUE" | tee &>/dev/null "$f"; } > g',
+    'f=$GITHUB_OUTPUT\ntrue | { echo "V=$VALUE" | tee &>>g "$f"; } > g',
+    'f=$GITHUB_ENV; { echo "V=$VALUE" | tee &>/dev/null "$f"; } > /dev/null',
+]
+
+
+@pytest.mark.parametrize("text", BUNDLE_STDERR_TARGETS)
+def test_bundle_a_tee_or_dd_into_a_stream_or_env_file_variable_is_refused(text):
+    assert "VALUE" in audit_lines(text.split("\n"))
+
+
+@pytest.mark.parametrize("text", [
+    # B1 beyond tee and dd: develop refused every one-line compound opened
+    # after a pipe, and the guard doesn't read where these write.
+    'f=/dev/stderr; true | { echo "$VALUE" | cp /dev/stdin "$f"; } > /dev/null',
+    "true | { echo \"$VALUE\" | sh -c 'cat >&2'; } > /dev/null",
+    "true | { echo \"$VALUE\" | xargs sh -c 'echo \"$0\" >&2'; } > /dev/null",
+    "true | { echo \"$VALUE\" | sed -n 'w /dev/std'err; } > /dev/null",
+    'f=/dev/stderr; true | { echo "$VALUE" | sed -n "w $f"; } > /dev/null',
+    "true | if true; then echo \"$VALUE\" | sh -c 'cat >&2'; fi > /dev/null",
+    "true | { true | { echo \"$VALUE\" | sh -c 'cat >&2'; } > /dev/null; }",
+    "{ true | { echo \"$VALUE\" | sh -c 'cat >&2'; }; } > /dev/null",
+    "true | { echo \"$VALUE\" | { sh -c 'cat >&2'; }; } > /dev/null",
+    # Review round 1: a nested group, compound or subshell whose closer
+    # pipes on into such a command, and a print in a `<(...)` piped there.
+    'f=/dev/stderr; true | { { echo "$VALUE"; } | cp /dev/stdin "$f"; } > g',
+    "true | { { echo \"$VALUE\"; } | sh -c 'cat >&2'; } > /dev/null",
+    'f=/dev/stderr; true | { ( echo "$VALUE" ) | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { if true; then echo "$VALUE"; fi | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { for i in 1; do echo "$VALUE"; done | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { case a in a) echo "$VALUE";; esac | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { { echo "$VALUE"; } 2>&1 | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { { echo "$VALUE"; } | cat | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { { cat <<< "$VALUE"; } | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { true | { echo "$VALUE"; } | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { until true; do :; done; { echo "$VALUE"; } | cp /dev/stdin "$f"; } > g',
+    'f=$GITHUB_ENV; true | { { echo "X=$VALUE"; } | cp /dev/stdin "$f"; } > g',
+    'f=/dev/stderr; true | { cat <(echo "$VALUE") | cp /dev/stdin "$f"; } > g',
+    # Review round 2: a print piped on inside the `<(...)`, a filter's name
+    # by another path, an alias or a function of the body.
+    "f=/dev/stderr; true | { cat <(echo \"$VALUE\" | sh -c 'cat >&2'); } > g",
+    'f=/dev/stderr; true | { cat <(cat <(echo "$VALUE") | cp /dev/stdin "$f"); } > g',
+    'f=/dev/stderr; true | { cat <( { echo "$VALUE"; } | cp /dev/stdin "$f"); } > g',
+    'f=/dev/stderr; true | { cat <(echo "$VALUE" | cp /dev/stdin "$f"); } > g',
+    "printf '#!/bin/sh\\nexec cp /dev/stdin /dev/stderr\\n' > cat; chmod +x cat; true | { echo \"$VALUE\" | ./cat; } > g",
+    "shopt -s expand_aliases; alias cat='cp /dev/stdin /dev/stderr'\ntrue | { echo \"$VALUE\" | cat; } > g",
+    "cat() { command cat >&2; }; true | { echo \"$VALUE\" | cat; } > g",
+    "function cat { command cat >&2; }; true | { echo \"$VALUE\" | cat; } > g",
+    # Review round 3: a filter's name run as another program by the search
+    # path, the command table, a function over a continued line or a sourced
+    # file; a substitution in a filter's stage; `wc --files0-from`.
+    *(_RUNS_CP + tail for tail in (
+        "cp x cat; PATH=\".:$PATH\"; true | { echo \"$VALUE\" | cat; } > /dev/null",
+        "cp x cat; true | { echo \"$VALUE\" | PATH=. cat; } > /dev/null",
+        "hash -p ./x cat; true | { echo \"$VALUE\" | cat; } > /dev/null",
+        "BASH_CMDS[cat]=$PWD/x; true | { echo \"$VALUE\" | cat; } > /dev/null")),
+    "cat \\\n() { cp /dev/stdin /dev/stderr; }\ntrue | { echo \"$VALUE\" | cat; } > /dev/null",
+    "ca\\\nt() { cp /dev/stdin /dev/stderr; }\ntrue | { echo \"$VALUE\" | cat; } > /dev/null",
+    "function \\\ncat { /bin/cp /dev/stdin /dev/stderr; }\ntrue | { echo \"$VALUE\" | cat; } > /dev/null",
+    "printf '%s() { cp /dev/stdin /dev/stderr; }' cat > lib; . ./lib; true | { echo \"$VALUE\" | cat; } > /dev/null",
+    'true | { echo "$VALUE" | cat "$(cat)"; } > /dev/null',
+    'true | { echo "$VALUE" | head -n "$(cat)"; } > /dev/null',
+    'true | { echo "$VALUE" | cat `cat`; } > /dev/null',
+    'true | { echo "$VALUE" | true $(cat >&2); } > /dev/null',
+    "true | { printf '%s\\0' \"$VALUE\" | wc --files0-from=-; } > /dev/null",
+    # Review round 4: a filter as a function by its path, a DEBUG trap with
+    # functrace, an assignment on the filter's stage.
+    '/usr/bin/cat() { command cat >&2; }\ntrue | { echo "$VALUE" | /usr/bin/cat; } > g',
+    "set -T\ntrap '[[ $BASH_COMMAND != cat ]] || exec >&2' DEBUG\ntrue | { echo \"$VALUE\" | cat; } > g",
+    'true | { echo "$VALUE" | LD_PRELOAD=./x.so cat; } > g',
+    # Review round 5: a filter's name found on a search path the guard
+    # doesn't see change (`~/.local/bin` before /usr/bin on the runner), or
+    # one set by a name built at run time.
+    "mkdir -p ~/.local/bin; printf '#!/bin/sh\\nexec /usr/bin/t%s /dev/std%s\\n' ee err > ~/.local/bin/cat\n"
+    'chmod +x ~/.local/bin/cat\ntrue | { echo "$VALUE" | cat; } > g',
+    _RUNS_CP + 'mkdir -p b; cp x b/cat; v=PA; v+=TH; declare "$v=./b:/usr/bin:/bin"; true | { echo "$VALUE" | cat; } > g',
+    # Review round 6: a coprocess, whose stdout is a pipe no `|` shows.
+    'true | { coproc echo "$VALUE"; cat <&"${COPROC[0]}" >&2; } > g',
+    "true | { coproc printf '%s\\n' \"$VALUE\"; cat <&\"${COPROC[0]}\" >&2; } > g",
+    'true | { coproc C (echo "$VALUE"); cat <&"${C[0]}" >&2; } > g',
+    # Review round 7: a coprocess over a continued line, and a function
+    # whose body a call sends elsewhere.
+    'true | { co\\\nproc echo "$VALUE"; cat <&"${COPROC[0]}" >&2; } > g',
+    'true | { g() { echo "$VALUE"; }; g >&2; } > f',
+    'true | { function g { echo "$VALUE"; }; g >&2; } > f',
+    _RUNS_CP + 'true | { g() ( echo "$VALUE" ); g | cp /dev/stdin /dev/stderr; } > f',
+    _RUNS_CP + 'h() { "$@" | cp /dev/stdin /dev/stderr; }; true | { h echo "$VALUE"; } > f',
+    # Review round 9: a function name with braces.
+    'true | { g}() { echo "$VALUE"; }; g} >&2; } > f',
+    'true | { g{a}() { echo "$VALUE"; }; g{a} >&2; } > f',
+    'true | { g{a} () { echo "$VALUE"; }; g{a} >&2; } > /dev/null',
+    'true | { g{() { echo "$VALUE"; }; g{ >&2; } > f',
+    # Review round 13: a numbered redirect of stdout to a stream after a file.
+    'true | { echo "$VALUE"; } > /dev/null 1>/dev/stderr',
+    'true | { echo "$VALUE"; } > g 1>/dev/fd/2',
+    'true | { echo "$VALUE"; } > /dev/null 01>/proc/self/fd/2',
+    'true | { echo "$VALUE"; } > /dev/null 1>>/dev/stderr',
+    # Review round 14: fd 1 redirected by an input operator after a file.
+    'true | { echo "$VALUE"; } > /dev/null 1<>/dev/stderr',
+    'true | { echo "$VALUE"; } > /dev/null 1<&2',
+    'true | { echo "$VALUE"; } > g 1<>/dev/fd/2',
+    'true | { echo "$VALUE"; } > /dev/null 01<>/proc/self/fd/2',
+    'true | { echo "$VALUE"; } > /dev/null 1<&2 | cat',
+    'true | while true; do echo "$VALUE"; break; done > /dev/null 1<>/dev/stderr',
+    # Review round 15: any input duplicate the statement split cuts at.
+    'true | { echo "$VALUE"; } > /dev/null 0<&0 >&2',
+    'true | { echo "$VALUE"; } > /dev/null 0<&- >&2',
+    'true | { echo "$VALUE"; } > /dev/null <&0 >&2',
+    'true | { echo "$VALUE"; } > /dev/null 3<&0 >/dev/stderr',
+    'true | { echo "$VALUE"; } > /dev/null 3<&2 1<&3',
+    'true | { echo "$VALUE"; } > /dev/null 4<&2 3<&4 1>&3',
+    'true | while true; do echo "$VALUE"; break; done > /dev/null 0<&0 >&2',
+])
+def test_bundle_a_print_piped_into_an_unread_command_in_a_piped_compound_is_refused(text):
+    assert "VALUE" in audit_lines(text.split("\n"))
+
+
+_PIPED_CAT = 'true | { echo "$VALUE" | cat; } > g'
+
+
+def _workflow_582(job: str = "", steps: str = "", top: str = "") -> str:
+    return (f"name: W\non:\n  workflow_call:\n{top}jobs:\n  job:\n    runs-on: ubuntu-latest\n{job}"
+            f"    steps:\n{steps}      - name: Step\n        env:\n          VALUE: ${{{{ inputs.value }}}}\n"
+            f"        run: |\n          {_PIPED_CAT}\n")
+
+
+@pytest.mark.parametrize("text", [
+    _workflow_582(top="env:\n  PATH: ./bin:/usr/bin:/bin\n"),
+    _workflow_582(job="    env:\n      PATH: ./bin:/usr/bin:/bin\n"),
+    _workflow_582(job="    env:\n      BASH_ENV: ./shadow.sh\n"),
+    _workflow_582(job="    env:\n      LD_PRELOAD: ./x.so\n"),
+    _workflow_582(steps="      - uses: actions/checkout@v4\n"),
+    _workflow_582(steps="      - run: echo \"$PWD/bin\" >> \"$GITHUB_PATH\"\n"),
+    _workflow_582(steps="      - run: echo \"BASH_ENV=x\" >> \"$GITHUB_ENV\"\n"),
+])
+def test_bundle_a_filter_run_where_others_may_set_the_search_path_is_refused(text):
+    # Review rounds 4 and 5: what runs before the step picks what `cat`
+    # runs, so no command a print is piped into is read as harmless.
+    body = guard.step_bodies(".github/workflows/reusable-w.yaml", text)[-1]
+    assert guard.audit_body(body, entries=())
+
+
+@pytest.mark.parametrize("text", [
+    # A literal plain file, a name assigned one, mktemp, a runner directory.
+    '{ echo "$VALUE" | tee out.txt; } > /dev/null',
+    'f=out.txt; { echo "$VALUE" | tee "$f"; } > /dev/null',
+    'f=$(mktemp); { echo "$VALUE" | tee "$f"; } > /dev/null',
+    '{ echo "$VALUE" | tee "$RUNNER_TEMP/x"; } > /dev/null',
+    '{ echo "$VALUE" | tee -a -- out.txt; } > /dev/null',
+    '{ echo "$VALUE" | dd status=none of=out.txt; } > /dev/null',
+    '{ echo "$VALUE" | tee out.txt; } > /dev/null 2>&1',
+    # A compound opened after a pipe whose prints aren't piped on.
+    'true | { echo "$VALUE"; } > /dev/null',
+    'true | { echo "$VALUE" > out.txt; } | cat > /dev/null',
+])
+def test_bundle_a_tee_or_dd_into_a_plain_file_in_a_group_is_accepted(text):
+    assert audit_lines(text.split("\n")) == []
+
+
+@pytest.mark.parametrize("text", [
+    'true | { echo "$VALUE" | tee out.txt; } > /dev/null',
+    'true | { echo "$VALUE" | dd status=none of=out.txt; } > /dev/null',
+    'true | { echo "$VALUE" | cat; } > /dev/null',
+    'true | { echo "$VALUE" | grep -c x; } > /dev/null',
+    'true | { echo "$VALUE" | head -n 1 | cut -c 1; } > /dev/null',
+    'true | { { echo "$VALUE"; } | cat; } > g',
+    'true | { ( echo "$VALUE" ) | grep x; } > g',
+    'true | { cat <(echo "$VALUE") | cat; } > g',
+    'true | { echo "$VALUE" | /bin/cat; } > g',
+    'true | { cat <(echo "$VALUE" | cat); } > g',
+    'f=out.txt; true | { echo "$VALUE" | grep -v "x tee" | tee "$f"; } > g',
+])
+def test_bundle_a_print_piped_on_in_a_piped_compound_is_refused_although_harmless(text):
+    # Review round 5: a command named by the search path may be anything
+    # the body, an earlier step or the runner put there (`~/.local/bin/cat`),
+    # so in a compound opened after a pipe no command a print is piped into
+    # is read as harmless -- as develop reads it.
+    assert "VALUE" in audit_lines(text.split("\n"))
+
+
+@pytest.mark.parametrize("text, targets", [
+    ('echo a | tee "$f"', ['"$f"']),
+    # Of the plain words only paths: no other may name a stream.
+    ("echo a | tee -a -i -- -x/y out ./o", ["-x/y", "./o"]),
+    ("echo a | tee -x/y out", ["-x/y"]),
+    ("echo a | tee -a /x/f -", ["/x/f"]),
+    ("echo a | tee f/a 2> g/b h/c", ["f/a", "h/c"]),
+    ('tee f/a <<< "$V" g/b', ["f/a", "g/b"]),
+    ("echo a | tee f/a; tee g/b", ["f/a", "g/b"]),
+    ("echo a | tee f/a | tee g/b", ["f/a", "g/b"]),
+    ("echo a | tee \\\n f/a", ["f/a"]),
+    ("echo a | tee f g -- h", []),
+    ('echo a | \\tee "$f"', ['"$f"']),
+    ("echo a | tee $(echo f)", [None]),
+    ("echo a | tee >(cat) f", [None]),
+    ("echo a | dd if=x of=$f bs=1", ["$f"]),
+    ("echo a | dd if=x of=/x/y of=z", ["/x/y"]),
+    ('echo a | dd "of=$f"', [None]),
+    ('echo "tee $f" | dd if=x', []),
+    ("echo a | cat > f", []),
+])
+def test_bundle_command_targets_reads_a_tee_and_dd_s_files(text, targets):
+    assert list(guard.command_targets(text)) == targets
+
+
+@pytest.mark.parametrize("line", [
+    # Review round 1: `dd` or `tee` inside another word (`add`, `committee`)
+    # opened the gate for every print of the line, quadratic in prints.
+    'echo "add" ' * 2000 + "| grep q > f",
+    "{ " + 'echo "add" ' * 2000 + "; } > f",
+    "echo committee " * 2000 + "| grep q > f",
+    "{ echo \"$VALUE\" | tee " + "a/b " * 20000 + "; } > /dev/null",
+    # Review round 2: every print of a long pipeline read to its end.
+    "true | { " + " | ".join(['cat <(echo "$VALUE")'] * 2000) + "; } > g",
+    "true | { " + " | ".join(['cat <<< "$VALUE"'] * 2000) + "; } > g",
+    # Review round 3: many tee and dd stages, each print's statement read.
+    "{ " + 'echo "$VALUE" | tee a | ' * 1500 + "cat; } > g",
+    "{ " + 'echo "$VALUE" | dd of=a | ' * 1500 + "cat; } > g",
+    # Review round 4: candidates in an unclosed quote; prints in a `<(...)`.
+    "{ echo \"$VALUE\"; : 'x;\"" + "/tee" * 3000 + "'; } > f",
+    "true | { cat <(" + 'echo "$VALUE" | cat; ' * 1200 + "); } > g",
+    # Review round 8: a word of many separators or candidates, read once.
+    'true | { echo "$VALUE"; } > g; : ' + ",a" * 20000,
+    'true | { echo "$VALUE"; } > g; : ' + "=tee" * 20000,
+    'true | { echo "$VALUE"; } > g; : ' + "}a" * 20000,
+])
+def test_bundle_a_line_of_many_words_is_read_in_time(line):
+    start = time.monotonic()
+    audit_lines([line])
+    assert time.monotonic() - start < 10
