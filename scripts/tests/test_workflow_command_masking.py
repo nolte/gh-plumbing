@@ -9045,3 +9045,18 @@ def test_issue_574_the_names_of_a_line_of_prints_are_the_same(line, names):
 def test_issue_574_an_echo_option_and_a_blank_at_the_line_end_is_read(line):
     # An IndexError before (#593): the line was copied from the next word on.
     assert audit_lines([line]) == []
+
+
+def test_issue_597_deep_command_substitution_is_refused_not_recursed():
+    line = "echo $(" * 328 + "true" + ")" * 328
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    deep = [f for f in found if f["message"].startswith("`<deep substitution>`")]
+    assert [f["line"] for f in deep] == [1]
+
+
+def test_issue_597_shallow_command_substitution_is_not_refused():
+    line = "echo $(" * 5 + "true" + ")" * 5
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
