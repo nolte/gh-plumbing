@@ -55,12 +55,20 @@
       "groupSlug": "docker-actions"
     },
     {
-      "description": "Group the minor and patch updates of every PyPI dependency into one pull request (nolte/gh-plumbing#603), whichever manager reads it: requirements files, pyproject.toml, Pipfile and the inline pip pins of the workflows alike, so an application's runtime dependencies join the group too. A consumer that wants those apart opts out of this group or adds its own group with matchManagers. A major update stays its own pull request, because a major of a docs dependency broke the docs build once (pymdown-extensions, nolte/gh-plumbing#365). pre-commit is excluded because it keeps its own lockstep group below (nolte/gh-plumbing#467). Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "description": "Group the minor and patch updates of every PyPI dependency into one pull request (nolte/gh-plumbing#603), whichever manager reads it: requirements files, pyproject.toml, Pipfile and the inline pip pins of the workflows alike, so an application's runtime dependencies join the group too. A consumer that wants those apart opts out of this group or adds its own group with matchManagers. A major update stays its own pull request; the MkDocs stack is taken out by the group below, majors included. pre-commit is excluded because it keeps its own lockstep group below (nolte/gh-plumbing#467). Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
       "matchDatasources": ["pypi"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchPackageNames": ["!pre-commit"],
       "groupName": "python tooling (non-major)",
       "groupSlug": "python-tooling-non-major"
+    },
+    {
+      "description": "Group every update of the MkDocs stack into one pull request, majors included (nolte/gh-plumbing#603): mkdocs, its mkdocs-* and mkdocstrings plugins and themes, pymdown-extensions, and Markdown and Pygments, which those render through. The parts pin each other across update types -- mkdocs-material 9.8.3, a minor, requires pymdown-extensions >= 11, a major -- so a minor in the PyPI group above could not install next to a major held back on its own branch (nolte/gh-plumbing#607), and Pygments 2.20 broke the docs build with pymdown-extensions 10.17 (nolte/gh-plumbing#365). One branch lets the docs build test the stack as one; a breaking major holds the group until it is fixed or split out. separateMajorMinor: false keeps the majors on this branch. Names are matched case-insensitively, as PyPI treats them. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": ["/^(mkdocs|mkdocstrings)([-_.].+)?$/i", "/^(pymdown[-_.]extensions|markdown|pygments)$/i"],
+      "groupName": "mkdocs",
+      "groupSlug": "mkdocs",
+      "separateMajorMinor": false
     },
     {
       "description": "Group every update of the pre-commit hook repositories into one pull request, majors included (nolte/gh-plumbing#603). The preset turns the pre-commit manager on itself (:enablePreCommit), so it also decides how its updates arrive; the hooks are lint tooling one lint job exercises together, and a breaking hook major fails only that job, which then holds the group until it is fixed or split out. separateMajorMinor: false keeps the majors on this branch; Renovate's default would move them to renovate/major-pre-commit-hooks. The hook repositories resolve through git tags, so neither the PyPI group above nor the pre-commit group below reaches them. The additional_dependencies of a hook that sets language: python, node or golang are read by the pre-commit manager too, so their updates join this group rather than the PyPI one. groupName differs from the pre-commit group on purpose: one name would put the PyPI pin and the hooks on one branch. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for matchManagers: [pre-commit] in its own renovate.json.",

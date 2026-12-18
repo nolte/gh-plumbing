@@ -73,6 +73,7 @@ Consumers extend `github>nolte/gh-plumbing//renovate-configs/common` (default br
 - Requirements gate: operator override — requirements taken from the issue body and its comment, no `requirements-elicit` run.
 - `digests` vs GitHub-Actions minor/patch: sibling group (`github-actions (non-major)`), not merged.
 - Scope extension (operator, after the issue comment of 2026-12-18 16:02): points 5 (pre-commit hook repositories, one group, majors included) and 6 (npm minor/patch) join this PR. Lookup dry-run on gh-plumbing can't observe them: no npm manifest, the one hook (`pre-commit/pre-commit-hooks` v6.0.0) has no update; finding: the pre-commit manager reads `additional_dependencies` (pyyaml, pypi) too, which join the hook group as the later rule.
+- Scope extension 2 (operator, after #607's docs build failed on 2026-12-18: mkdocs-material 9.8.3, a minor in the PyPI group, requires pymdown-extensions >= 11, a major held on its own branch): one `mkdocs` group for every MkDocs-relevant PyPI dependency, majors included (`separateMajorMinor: false`): mkdocs, mkdocs-*, mkdocstrings*, pymdown-extensions, Markdown, Pygments. Lookup dry-run on origin/develop with the inlined preset: `renovate/mkdocs` = mkdocs-include-markdown-plugin:minor, mkdocs-material:minor; `renovate/python-tooling-non-major` = PyYAML:patch, pytest:minor.
 
 ## Findings
 
