@@ -3702,6 +3702,8 @@ def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
 def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None, int]:
     """`context_scan`, and the fewest contexts open at any point of the text (`stack`'s own count at most)."""
     open_ = list(stack)
+    kinds: list[str | None] = [None] * len(open_)
+    closed_subst_at = -1
     low = len(open_)
     i = 0
     while i < len(text):
@@ -3710,6 +3712,7 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
         if top == "'":
             if c == "'":
                 open_.pop()
+                kinds.pop()
                 low = min(low, len(open_))
             i += 1
             continue
@@ -3719,34 +3722,46 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
         if top == "$'":
             if c == "'":
                 open_.pop()
+                kinds.pop()
         elif top == "`":
             if c == "`":
                 open_.pop()
+                kinds.pop()
         elif top == '"':
             if c == '"':
                 open_.pop()
+                kinds.pop()
             elif c == "`":
                 open_.append("`")
+                kinds.append(None)
             elif text.startswith(("$(", "${"), i):
                 open_.append(text[i + 1])
+                kinds.append("sub" if text[i + 1] == "(" else None)
                 i += 1
-        elif c == "#" and top != "{" and (i == 0 or text[i - 1] in " \t;&|()"):
+        elif c == "#" and top != "{" and (i == 0 or (text[i - 1] in " \t;&|()" and closed_subst_at != i - 1)):
             return tuple(open_), i, low  # a comment to the line end: what is open stays open
         elif text.startswith("$'", i):
             open_.append("$'")
+            kinds.append(None)
             i += 1
         elif text.startswith(("$(", "<(", ">(", "${"), i):
             open_.append(text[i + 1])
+            kinds.append("sub" if text[i + 1] == "(" else None)
             i += 1
         elif c in "'\"`":
             open_.append(c)
+            kinds.append(None)
         elif top == "(" and c in "()":
             if c == "(":
                 open_.append("(")
+                kinds.append("paren")
             else:
                 open_.pop()
+                if kinds.pop() == "sub":
+                    closed_subst_at = i
         elif top == "{" and c == "}":
             open_.pop()
+            kinds.pop()
         low = min(low, len(open_))
         i += 1
     return tuple(open_), None, low
@@ -5546,7 +5561,7 @@ def _memoised(kind: str, text: str, heredoc: bool, read: Callable[[str, bool], l
             return _memoised(kind, text, heredoc, read)
         finally:
             PRINTS_MEMO.reset(token)
-    key = (kind, text, heredoc, FILE_TARGETS.get(), TRUSTED_DIRS.get())
+    key = (kind, text, heredoc, PRINTS_DEPTH.get(), FILE_TARGETS.get(), TRUSTED_DIRS.get())
     if key not in memo:
         memo[key] = read(text, heredoc)
     return list(memo[key])
