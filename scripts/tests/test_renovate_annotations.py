@@ -104,6 +104,30 @@ def test_no_workflow_runs_on_a_latest_label():
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]
+            # Only where a label picks the runner: the tflint job name keeps
+            # the old -latest names on purpose, as check contexts.
+            if not re.match(r"\s*(runs-on|os):", code):
+                continue
             if re.search(r"\b(ubuntu|macos|windows)-latest\b", code):
                 found.append(f"{path.name}:{number}")
     assert not found
+
+
+def test_the_tflint_legs_keep_their_check_names():
+    # Consumers require `tflint (ubuntu-latest)` and its siblings; the pinned
+    # labels must not leak into the check context (see reusable-tf-lint.yaml).
+    text = (WORKFLOWS / "reusable-tf-lint.yaml").read_text(encoding="utf-8")
+    name = re.search(r"^    name: (tflint \(.*\))$", text, re.M).group(1)
+    expression = re.search(r"\$\{\{ (.*) \}\}", name).group(1)
+    for label, family in [("ubuntu-26.04", "ubuntu-latest"), ("macos-26", "macos-latest"),
+                          ("windows-2025", "windows-latest")]:
+        result = None
+        for branch in expression.split(" || "):
+            prefix = re.search(r"startsWith\(matrix\.os, '([^']+)'\) && '([^']+)'", branch)
+            if prefix is None:
+                result = branch.strip("'")
+                break
+            if label.startswith(prefix.group(1)):
+                result = prefix.group(2)
+                break
+        assert result == family, (label, result)
