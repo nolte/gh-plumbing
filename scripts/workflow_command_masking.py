@@ -5618,7 +5618,7 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
             continue
         if quote == "'":
             quote = None if c == "'" else quote
-        elif text.startswith("$(", i) or (quote is None and text.startswith(("<(", ">("), i)):
+        elif text.startswith("$(", i) or (quote is None and not heredoc and text.startswith(("<(", ">("), i)):
             stop = _skip_balanced(text, i + 2, "(", ")")
             closed = text[stop - 1:stop] == ")" and stop > i + 2
             out.append((c if c in "<>" else "$", i + 2, stop - 1 if closed else stop))
@@ -5645,9 +5645,14 @@ def substitution_depth(text: str, heredoc: bool = False) -> int:
     while parts and depth <= SUBSTITUTION_DEPTH:
         inner = []
         for part, is_heredoc in parts:
-            for kind, start, stop in substitutions(part, is_heredoc):
+            scanning = part
+            if not is_heredoc:
+                _, comment = context_scan(part)
+                if comment is not None:
+                    scanning = part[:comment]
+            for kind, start, stop in substitutions(scanning, is_heredoc):
                 if kind in "$`<>":
-                    inner.append((part[start:stop], False))
+                    inner.append((scanning[start:stop], False))
         if not inner:
             break
         depth += 1

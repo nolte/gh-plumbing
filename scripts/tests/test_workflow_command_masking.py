@@ -9072,6 +9072,23 @@ def test_issue_601_process_substitution_body_is_traversed():
     assert guard.substitution_depth(line) > guard.SUBSTITUTION_DEPTH
 
 
+def test_issue_601_shell_comments_do_not_count_as_deep_substitutions():
+    line = "# " + "x=$(" * 65 + "true" + ")" * 65
+    assert guard.substitution_depth(line) == 0
+    line = "true # " + "x=$(" * 65 + "true" + ")" * 65
+    assert guard.substitution_depth(line) == 0
+    line = "echo $(" + "# " + "x=$(" * 65 + "true" + ")" * 65 + ")"
+    assert guard.substitution_depth(line) == 1
+
+
+def test_issue_601_heredoc_process_substitution_syntax_stays_literal():
+    assert guard.substitution_depth("<(" * 65 + "true" + ")" * 65, heredoc=True) == 0
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["cat <<EOF > /dev/null", "<(" * 65 + "true" + ")" * 65, "EOF"], 1)
+    found = guard.audit_body(body, entries=())
+    assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
 def test_issue_601_print_at_the_depth_limit_is_still_found():
     line = "x=$(" * 64 + 'echo "prefix $VALUE" >&2' + ")" * 64
     body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
