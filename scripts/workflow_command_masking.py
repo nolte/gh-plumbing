@@ -795,8 +795,11 @@ Not covered (each would need a parser this script doesn't have):
     (`SHELLOPTS: xtrace` in an `env:`, `shell: bash -x {0}`, `set -x` or a
     DEBUG trap on an earlier line), and a print word an earlier line
     redefines (`echo() { ...; }`, `alias echo='>&2 echo'`) in a group piped
-    on and sent to a file -- read the same before the bundle review of #582
-    (rounds 5 and 8).
+    on and sent to a file (`true | { echo "$V" 1<&2; } > f`) -- read the
+    same before the bundle review of #582 (rounds 5 and 8). Before #581 a
+    group opened after a pipe was refused as a whole, harmless or not, which
+    refused these forms too; #581 reads such a group's redirect, and these
+    forms are left to the shared shell reader this guard lacks.
   * what another command prints -- `jq`, `git`, `gh`, `vale`, a script run
     from a file, the output of a `$(...)` substitution (its variables are
     checked, its output is not; #492 found `du` echoing a file name that way)
@@ -910,7 +913,9 @@ Not covered (each would need a parser this script doesn't have):
     its place in it, its `if:` and `continue-on-error:`, a reading step with
     `if: always()`, and an `exit 0` below the line that writes the output are
     the reason's, read by hand;
-  * prints the selector doesn't see: `tee` or `cat` reading a file, a
+  * prints the selector doesn't see: `tee` or `cat` reading a file (also one
+    a group piped on wrote, `true | { echo "$V"; } > g; cat g`, refused
+    before #581 only because every such group was), a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
     called elsewhere (an `eval` defining one too; a function's `local` is
