@@ -59,7 +59,7 @@ created: 2026-12-18
 
 ## Existing installations / upgrade / rollback
 
-Consumers extend `github>nolte/gh-plumbing//renovate-configs/common` (default branch develop, unless pinned `#vX.Y.Z`): health gate: none (shared Renovate preset). State surfaces: consumer configuration keys (`groupName`/`groupSlug` of their own `packageRules`), Renovate branch names. After the merge, the next Renovate run in an unpinned consumer closes single-update PRs as superseded and opens group branches; a consumer whose own rules group the same updates keeps its rules (consumer rules win). hacs/hassfest consumers lose the git-refs branch `renovate/*-digest`; an open PR on it is autoclosed and the bump arrives via `renovate/digests`. Rollback: reverting the preset re-splits the groups on the next run; nothing persistent. Check: local lookup dry-run (P1) before/after.
+Consumers extend `github>nolte/gh-plumbing//renovate-configs/common` (default branch develop, unless pinned `#vX.Y.Z`): health gate: none (shared Renovate preset). State surfaces: consumer configuration keys (`groupName`/`groupSlug` of their own `packageRules`), Renovate branch names. After the merge, the next Renovate run in an unpinned consumer closes single-update PRs as superseded and opens group branches; a consumer whose own rules group the same updates keeps its rules (consumer rules win). The removed git-refs managers matched only `reusable-hacs-validate.yaml`, a file consumers call via `uses:` and don't carry, so only gh-plumbing itself loses the duplicate `renovate/*-digest` branch (corrected after the diff review, N3). Rollback: reverting the preset re-splits the groups on the next run; nothing persistent. Check: local lookup dry-run (P1) before/after.
 
 ## Risks
 
@@ -77,3 +77,7 @@ Consumers extend `github>nolte/gh-plumbing//renovate-configs/common` (default br
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| common.json PyPI group: no matchManagers, docs said requirements + inline pins only | diff review @ 8d3eca9 (N1) | fixed directly: scope kept as approved (issue point 3), description and docs EN/DE name every PyPI manager | read of rule: `matchDatasources: [pypi]` without `matchManagers` | — |
+| "(major)" rationale imprecise: Renovate appends it only where the title names no single version | diff review @ 8d3eca9 (N2) | fixed directly: description reworded | renovate `lib/workers/repository/updates/generate.ts:157-165` (reviewer); dashboard #20 shows "(major) (major)" | — |
+| analysis said consumers lose the git-refs branch | diff review @ 8d3eca9 (N3) | fixed directly | managerFilePatterns `reusable-hacs-validate.yaml` only | — |
+| validator/dry-run not run by reviewer | diff review @ 8d3eca9 (N4) | no change: validator run by orchestrator (`Config validated successfully`), lookup dry-run by renovate-config-author | — | — |

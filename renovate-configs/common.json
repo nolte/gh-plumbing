@@ -37,7 +37,7 @@
       "groupSlug": "github-actions-non-major"
     },
     {
-      "description": "Group the major updates of the official actions/* actions into one pull request (nolte/gh-plumbing#603). Such a major usually moves only the Node runtime of the action, so the updates land as one reviewed change; a breaking one holds the whole group until it is fixed or split out. groupSlug stays short because Renovate prefixes a major group's branch with major-, giving renovate/major-actions; groupName carries no (major) because Renovate appends that to a major group's pull request title itself. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "description": "Group the major updates of the official actions/* actions into one pull request (nolte/gh-plumbing#603). Such a major usually moves only the Node runtime of the action, so the updates land as one reviewed change; a breaking one holds the whole group until it is fixed or split out. groupSlug stays short because Renovate prefixes a major group's branch with major-, giving renovate/major-actions; groupName carries no (major) because Renovate appends that to a major group's pull request title itself where the title names no single target version. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action"],
       "matchUpdateTypes": ["major"],
@@ -55,7 +55,7 @@
       "groupSlug": "docker-actions"
     },
     {
-      "description": "Group the minor and patch updates of the Python tooling from PyPI into one pull request (nolte/gh-plumbing#603): requirements files and the inline pip pins of the workflows alike. A major update stays its own pull request, because a major of a docs dependency broke the docs build once (pymdown-extensions, nolte/gh-plumbing#365). pre-commit is excluded because it keeps its own lockstep group below (nolte/gh-plumbing#467). Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "description": "Group the minor and patch updates of every PyPI dependency into one pull request (nolte/gh-plumbing#603), whichever manager reads it: requirements files, pyproject.toml, Pipfile and the inline pip pins of the workflows alike, so an application's runtime dependencies join the group too. A consumer that wants those apart opts out of this group or adds its own group with matchManagers. A major update stays its own pull request, because a major of a docs dependency broke the docs build once (pymdown-extensions, nolte/gh-plumbing#365). pre-commit is excluded because it keeps its own lockstep group below (nolte/gh-plumbing#467). Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
       "matchDatasources": ["pypi"],
       "matchUpdateTypes": ["minor", "patch"],
       "matchPackageNames": ["!pre-commit"],
