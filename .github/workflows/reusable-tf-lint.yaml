@@ -45,7 +45,7 @@ jobs:
         os: [ubuntu-26.04, macos-26, windows-2025]
 
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
       name: Checkout source code
@@ -148,7 +148,7 @@ jobs:
     # path; only running tflint isolated from the runner context can.
     - name: Restore plugin dir
       id: cache-restore
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.tflint.d/plugins
         key: ${{ steps.cache-key.outputs.key }}
@@ -169,7 +169,7 @@ jobs:
       # entry is immutable, so saving over a hit would only emit a "cache
       # already exists" warning.
       if: ${{ github.event_name == 'pull_request' && steps.cache-restore.outputs.cache-hit != 'true' }}
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.tflint.d/plugins
         key: ${{ steps.cache-key.outputs.key }}
