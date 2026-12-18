@@ -600,7 +600,9 @@ def is_settings_mapping(doc, branch: str) -> bool:
     string as a list of one-letter contexts (#538). Absent and null
     `branches` declare nothing; any other value that isn't a list, `0`, `{}`,
     `""` and `false` included, is a fault: read with `or []`, they declared
-    nothing too (#578).
+    nothing too (#578). The same holds for `protection`: absent and null
+    declare no protection, any other value that isn't a mapping, `0`, `""`,
+    `false` and `[]` included, is a fault (#578).
     """
     if not isinstance(doc, dict):
         return False
@@ -612,7 +614,9 @@ def is_settings_mapping(doc, branch: str) -> bool:
     for entry in entries:
         if entry.get("name") != branch:
             continue
-        protection = entry.get("protection") or {}
+        protection = entry.get("protection")
+        if protection is None:
+            continue
         if not isinstance(protection, dict):
             return False
         checks = protection.get("required_status_checks")

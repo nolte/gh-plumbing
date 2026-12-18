@@ -375,6 +375,9 @@ SHAPE_FAULTS = {
     "branches-a-string": "branches: develop\n",
     "an-entry-a-string": "branches: [develop]\n",
     "protection-a-list": "branches:\n  - name: develop\n    protection: [x]\n",
+    **{f"protection-{name}": f"branches:\n  - name: develop\n    protection: {value}\n"
+       for name, value in {"zero": "0", "an-empty-string": '""', "false": "false",
+                           "an-empty-list": "[]"}.items()},
     "checks-a-list": "branches:\n  - name: develop\n    protection:\n      required_status_checks: [x]\n",
     **{f"{field}-{name}": ("branches:\n  - name: develop\n    protection:\n"
                            f"      required_status_checks:\n        {field}: {value}\n")

@@ -1141,6 +1141,10 @@ SHAPE_FAULTS = {
     **{f"branches-{name}": f"_extends: x\nbranches: {value}\nx: {MARKER_538}\n"
        for name, value in {"an-empty-mapping": "{}", "zero": "0", "an-empty-string": '""',
                            "false": "false"}.items()},
+    # #578: a falsy value in place of the protection mapping, read with `or {}`, protected nothing
+    **{f"protection-{name}": f"_extends: x\nx: {MARKER_538}\nbranches:\n  - name: develop\n    protection: {value}\n"
+       for name, value in {"zero": "0", "an-empty-string": '""', "false": "false",
+                           "an-empty-list": "[]"}.items()},
     "an-entry-a-string": f"_extends: x\nbranches: [{MARKER_538}]\n",
     "protection-a-list": f"_extends: x\nbranches:\n  - name: develop\n    protection: [{MARKER_538}]\n",
     "checks-a-list": (
@@ -2003,6 +2007,9 @@ def test_every_578_row_is_in_the_guard():
         "settings-shape-branches-an-empty-mapping", "settings-shape-branches-zero",
         "settings-shape-branches-an-empty-string", "settings-shape-branches-false",
         "commons-shape-branches-an-empty-mapping", "commons-shape-branches-zero",
+        "settings-shape-protection-zero", "settings-shape-protection-an-empty-string",
+        "settings-shape-protection-false", "settings-shape-protection-an-empty-list",
+        "commons-shape-protection-zero", "commons-shape-protection-an-empty-list",
         "listing-a-full-name-empty",
     ):
         assert row in READ_FAULTS, row
@@ -2014,6 +2021,21 @@ def test_a_non_list_branches_is_not_a_settings_mapping(branches):
     """#578: read with `or []`, a falsy one declared nothing and the repository ended `ok`."""
     assert not audit.is_settings_mapping({"branches": branches}, BRANCH)
     assert not audit.is_settings_mapping({"_extends": "x", "branches": branches}, BRANCH)
+
+
+@pytest.mark.parametrize("protection", [0, "", False, [], "x"],
+                         ids=["zero", "an-empty-string", "false", "an-empty-list", "a-string"])
+def test_a_non_mapping_protection_is_not_a_settings_mapping(protection):
+    """#578: read with `or {}`, a falsy one declared no protection and the guard passed."""
+    assert not audit.is_settings_mapping({"branches": [{"name": BRANCH, "protection": protection}]}, BRANCH)
+
+
+@pytest.mark.parametrize("entry", [{"name": BRANCH}, {"name": BRANCH, "protection": None},
+                                   {"name": BRANCH, "protection": {}}],
+                         ids=["absent", "null", "an-empty-mapping"])
+def test_an_absent_or_null_protection_still_declares_nothing(entry):
+    """#578 refuses a non-mapping `protection`; absent and null keep meaning "no protection"."""
+    assert audit.is_settings_mapping({"branches": [entry]}, BRANCH)
 
 
 @pytest.mark.parametrize("settings", [{}, {"branches": None}, {"branches": []}, {"_extends": "x", "branches": None}],
