@@ -92,21 +92,58 @@ def test_a_pin_and_its_docs_row_carry_the_same_options():
     assert all(len(v) == 1 for v in options.values()), options
 
 
-def test_the_runner_matrix_labels_are_read():
+def _runner_lists(text):
+    # matchStringsStrategy recursive: each expression searches only inside
+    # the matches of the one before it; the last one extracts the labels.
     manager = _manager("github-runner-matrix")
-    outer, inner = (_py(p) for p in manager["matchStrings"])
+    assert manager["matchStringsStrategy"] == "recursive"
+    *narrowing, _ = (_py(p) for p in manager["matchStrings"])
+    ranges = [text]
+    for pattern in narrowing:
+        ranges = [m.group(0) for r in ranges for m in pattern.finditer(r)]
+    return ranges
+
+
+def test_the_runner_matrix_labels_are_read():
+    # Since #599 the tflint matrix is fromJSON(inputs.os), so the labels
+    # stand in the default of the `os` input, not in the matrix.
+    manager = _manager("github-runner-matrix")
+    inner = _py(manager["matchStrings"][-1])
     text = (WORKFLOWS / "reusable-tf-lint.yaml").read_text(encoding="utf-8")
-    lists = outer.findall(text)
-    assert len(lists) == 1
+    lists = _runner_lists(text)
+    assert len(lists) == 1 and lists[0].startswith("default: '[")
     hits = list(inner.finditer(lists[0]))
     # Families only: Renovate raises the version, as with the annotations above.
     assert sorted(m["depName"] for m in hits) == ["macos", "ubuntu", "windows"]
     assert all(re.fullmatch(r"\d+(\.\d+)*", m["currentValue"]) for m in hits)
 
 
+def test_the_runner_matrix_manager_reads_a_literal_list_too():
+    # Another workflow may still carry a literal matrix list.
+    lists = _runner_lists("jobs:\n  x:\n    strategy:\n      matrix:\n"
+                          "        os: [ubuntu-24.04, windows-2022]\n")
+    assert lists == ["os: [ubuntu-24.04, windows-2022]"]
+
+
+def test_the_runner_matrix_manager_stays_in_the_os_input():
+    # The walk to `default:` must stop at the next input key, and a label
+    # in the description must not be read.
+    text = ("on:\n  workflow_call:\n    inputs:\n"
+            "      os:\n        description: |\n"
+            "          For example [\"ubuntu-24.04\"].\n"
+            "        type: string\n"
+            "      other:\n        type: string\n"
+            "        default: '[\"ubuntu-22.04\"]'\n")
+    assert _runner_lists(text) == []
+
+
 def test_no_workflow_runs_on_a_latest_label():
     found = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        # The labels of an `os` input default pick the runner as well.
+        for runner_list in _runner_lists(path.read_text(encoding="utf-8")):
+            if re.search(r"\b(ubuntu|macos|windows)-latest\b", runner_list):
+                found.append(f"{path.name}: {runner_list}")
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]
             # Only where a label picks the runner: the tflint job name keeps
