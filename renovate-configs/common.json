@@ -21,14 +21,49 @@
       "pinDigests": true
     },
     {
-      "description": "Group the GitHub Actions digest bumps into one pull request. An action digest bump carries no individual changelog, so a single grouped pull request loses no review signal and keeps the open pull request budget free for updates that do carry one. The group stays limited to the github-actions manager, the one this preset pins itself: a container image digest rebuild can carry a security fix without a vulnerability alert, so it stays its own pull request. groupSlug is set explicitly because Renovate's own pinDigest default carries the slug pin-dependencies, which would otherwise split the group across the branches renovate/pin-dependencies and renovate/digests. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json. Vulnerability alerts are exempt from grouping, so a security fix still arrives as its own pull request.",
+      "description": "Group the GitHub Actions digest bumps into one pull request. An action digest bump carries no individual changelog, so a single grouped pull request loses no review signal. Version bumps of actions, which do carry a changelog, go to the sibling groups below instead, so a digest refresh never waits on a reviewed version change. The group stays limited to the github-actions manager, the one this preset pins itself: a container image digest rebuild can carry a security fix without a vulnerability alert, so it stays its own pull request. groupSlug is set explicitly because Renovate's own pinDigest default carries the slug pin-dependencies, which would otherwise split the group across the branches renovate/pin-dependencies and renovate/digests. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json. Vulnerability alerts are exempt from grouping, so a security fix still arrives as its own pull request.",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["digest", "pinDigest"],
       "groupName": "digests",
       "groupSlug": "digests"
     },
     {
-      "description": "Keep every nolte/gh-plumbing update out of the digests group and off automerge, whichever manager proposes it: workflow uses: references and preset references alike, hence no matchManagers. spec/project/workflow-health/ (nolte/claude-shared) treats each gh-plumbing bump as a candidate that needs its own human acknowledgement, the portfolio-wide rollback signal for a reusable-workflow change, so a pin or digest update must not hide among third-party action digests. This rule must stay after the digests group rule, because a later rule's null resets the group. automerge: false is the preset default only: a consumer's own packageRules are evaluated after this preset and can override it, which the workflow-health spec forbids for gh-plumbing.",
+      "description": "Group the minor and patch updates of GitHub Actions into one pull request, a sibling of the digests group (nolte/gh-plumbing#603). Each carries a changelog, but a minor action bump rarely needs more than a green run, and one pull request per action used most of the open pull request budget that prConcurrentLimit caps (nolte/gh-plumbing#439). Runner labels (depType github-runner) stay out: an image change is its own decision. nolte/gh-plumbing is excluded here as well as reset by its own rule below. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["!nolte/gh-plumbing"],
+      "groupName": "github-actions (non-major)",
+      "groupSlug": "github-actions-non-major"
+    },
+    {
+      "description": "Group the major updates of the official actions/* actions into one pull request (nolte/gh-plumbing#603). Such a major usually moves only the Node runtime of the action, so the updates land as one reviewed change; a breaking one holds the whole group until it is fixed or split out. groupSlug stays short because Renovate prefixes a major group's branch with major-, giving renovate/major-actions; groupName carries no (major) because Renovate appends that to a major group's pull request title itself. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
+      "matchUpdateTypes": ["major"],
+      "matchPackageNames": ["actions/**"],
+      "groupName": "actions",
+      "groupSlug": "actions"
+    },
+    {
+      "description": "Group the major updates of the docker/* actions into one pull request (nolte/gh-plumbing#603). An image build job uses them together (login, setup-qemu, setup-buildx, metadata, build-push, as in reusable-docker-publish.yaml), so they are tested together; a breaking one holds the whole group until it is fixed or split out. Branch renovate/major-docker-actions. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action"],
+      "matchUpdateTypes": ["major"],
+      "matchPackageNames": ["docker/**"],
+      "groupName": "docker actions",
+      "groupSlug": "docker-actions"
+    },
+    {
+      "description": "Group the minor and patch updates of the Python tooling from PyPI into one pull request (nolte/gh-plumbing#603): requirements files and the inline pip pins of the workflows alike. A major update stays its own pull request, because a major of a docs dependency broke the docs build once (pymdown-extensions, nolte/gh-plumbing#365). pre-commit is excluded because it keeps its own lockstep group below (nolte/gh-plumbing#467). Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchDatasources": ["pypi"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["!pre-commit"],
+      "groupName": "python tooling (non-major)",
+      "groupSlug": "python-tooling-non-major"
+    },
+    {
+      "description": "Keep every nolte/gh-plumbing update out of every group and off automerge, whichever manager proposes it: workflow uses: references and preset references alike, hence no matchManagers. spec/project/workflow-health/ (nolte/claude-shared) treats each gh-plumbing bump as a candidate that needs its own human acknowledgement, the portfolio-wide rollback signal for a reusable-workflow change, so a pin, digest or version update must not hide among third-party action updates. This rule must stay after every group rule above, because a later rule's null resets the group. automerge: false is the preset default only: a consumer's own packageRules are evaluated after this preset and can override it, which the workflow-health spec forbids for gh-plumbing.",
       "matchPackageNames": ["nolte/gh-plumbing"],
       "groupName": null,
       "groupSlug": null,
@@ -47,24 +82,6 @@
     }
   ],
   "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Age the hacs/action digest. Its comment names a branch rather than a version, because hacs/action's newest tag dates from 2022, and the github-actions manager resolves a comment through the github-tags datasource where a branch name finds nothing. This manager resolves the same line through git-refs instead.",
-      "managerFilePatterns": ["/(^|/)reusable-hacs-validate\\.yaml$/"],
-      "matchStrings": ["uses:\\s+hacs/action@(?<currentDigest>[0-9a-f]{40})\\s+#\\s+(?<currentValue>\\S+)"],
-      "depNameTemplate": "hacs/action",
-      "packageNameTemplate": "https://github.com/hacs/action",
-      "datasourceTemplate": "git-refs"
-    },
-    {
-      "customType": "regex",
-      "description": "Age the hassfest digest. Its comment names a branch rather than a version, because home-assistant/actions has no usable release tag, and the github-actions manager resolves a comment through the github-tags datasource -- where a branch name finds nothing and no bump is ever proposed. This manager resolves the same line through git-refs instead, so the pin ages like every other one.",
-      "managerFilePatterns": ["/(^|/)reusable-hacs-validate\\.yaml$/"],
-      "matchStrings": ["uses:\\s+home-assistant/actions/hassfest@(?<currentDigest>[0-9a-f]{40})\\s+#\\s+(?<currentValue>\\S+)"],
-      "depNameTemplate": "home-assistant/actions",
-      "packageNameTemplate": "https://github.com/home-assistant/actions",
-      "datasourceTemplate": "git-refs"
-    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.vale\\.ini$/"],
