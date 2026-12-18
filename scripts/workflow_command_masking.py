@@ -67,7 +67,17 @@ Predicate: EVERY line of a `run:` body that
     too, #581; a group opened after a pipe, `true | { cat; } > f`, holds the
     prints after its opener; those of the stages that feed it stay on the
     log, as what it does with its input isn't read, `{ echo "$V" | { cat;
-    } >&2; } > f`, and over
+    } >&2; } > f`, and so does a print in it piped on into any command
+    (`true | { echo "$V" | cp /dev/stdin "$f"; } > f`, `| sh -c 'cat >&2'`,
+    `| cat`: what a command named by the search path runs, and where it
+    writes, is not read) -- or that a group, compound or subshell in it
+    pipes on (`true | { { echo "$V"; } | cp /dev/stdin "$f"; } > g`), or
+    that a `<(...)` in it feeds a statement piped on or pipes on itself
+    (`true | { cat <(echo "$V") | cp ...; } > g`, `true | { cat <(echo "$V"
+    | cp ...); } > g`), or that the line starts a `coproc`, whose stdout is
+    a pipe no `|` shows, or defines a function, which prints where it is
+    called (`g() { echo "$V"; }; g >&2`), as every print of such a compound
+    did before #581 read it (bundle review B1 and its seven rounds); and over
     lines a `{` left open after a pipe keeps the closers after it from
     taking the lines before it off the log, #581;
     `{n}> f` opens another descriptor and leaves stdout where it is, #581)
@@ -111,6 +121,14 @@ Predicate: EVERY line of a `run:` body that
     shell and on a heredoc's opener alike -- and so is, since #517, every
     stdout target (after `>`, `>>`, `>|`, also on a statement inside a
     group, compound or subshell and on a pipeline stage, `to_std_stream`)
+    -- and, on such a statement, every file a `tee` writes and the `of=`
+    of a `dd` (`{ echo "$V" | tee "$f"; } > f` with `f=/dev/stderr` or
+    `f=$GITHUB_ENV`, `| dd of="$f"`; `tee` and `dd` by their word with its
+    quotes and backslashes removed, `\\tee`, `"dd"`, `sudo tee`, see "Not
+    covered"; `&>` among its operands a redirect; a word that names one but
+    for an expansion (`tee$x`) or holds a quoted space, a word
+    cut by a `(` or a quoted
+    `of=` fails closed, bundle review B1, `command_targets`) --
     the guard can't read as a plain file with certainty (`unreadable_target`):
     one with a glob character (`/de?/stderr`) or a leading `~`; a literal, read with its
     quotes and backslashes removed and `//` and `/./` collapsed
@@ -769,6 +787,19 @@ list -- a message added to any of them is checked without anyone opting it in.
 
 Not covered (each would need a parser this script doesn't have):
 
+  * on a print's own command, stdout duplicated by an input operator
+    (`echo "$V" > f 1<&2`, `1<> /dev/stderr`) or a numbered stdout redirect
+    to a stream after a file one (`echo "$V" > /dev/null 1>/dev/stderr`; a
+    piped group's closer reads both, bundle review rounds 13 and 14), an `exec >&2` inside a group sent to a file (`{ exec
+    >&2; echo "$V"; } > f`), and a trace bash writes of every command
+    (`SHELLOPTS: xtrace` in an `env:`, `shell: bash -x {0}`, `set -x` or a
+    DEBUG trap on an earlier line), and a print word an earlier line
+    redefines (`echo() { ...; }`, `alias echo='>&2 echo'`) in a group piped
+    on and sent to a file (`true | { echo "$V" 1<&2; } > f`) -- read the
+    same before the bundle review of #582 (rounds 5 and 8). Before #581 a
+    group opened after a pipe was refused as a whole, harmless or not, which
+    refused these forms too; #581 reads such a group's redirect, and these
+    forms are left to the shared shell reader this guard lacks.
   * what another command prints -- `jq`, `git`, `gh`, `vale`, a script run
     from a file, the output of a `$(...)` substitution (its variables are
     checked, its output is not; #492 found `du` echoing a file name that way)
@@ -882,7 +913,9 @@ Not covered (each would need a parser this script doesn't have):
     its place in it, its `if:` and `continue-on-error:`, a reading step with
     `if: always()`, and an `exit 0` below the line that writes the output are
     the reason's, read by hand;
-  * prints the selector doesn't see: `tee` or `cat` reading a file, a
+  * prints the selector doesn't see: `tee` or `cat` reading a file (also one
+    a group piped on wrote, `true | { echo "$V"; } > g; cat g`, refused
+    before #581 only because every such group was), a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
     called elsewhere (an `eval` defining one too; a function's `local` is
@@ -1083,9 +1116,24 @@ Not covered (each would need a parser this script doesn't have):
     itself holds are read with their quotes and backslashes removed, and a
     target or definition built at run time voids the trust (`Bindings`,
     #520);
-  * a stream written by a command rather than a redirect (#517): `tee
-    /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
-    /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
+  * a stream written by a command rather than a redirect (#517) -- but a
+    `tee`'s files and a `dd`'s `of=` on a print's own statement, read since
+    the bundle review: `tee /dev/stderr <<< "$V"` (no print word feeds the
+    tee, also in a `<(...)` or a `$(...)`: `cat <(tee /dev/stderr <<<
+    "$V") > f`, `f=/dev/stderr; { tee "$f" <<< "$V"; } > g`), `| cp
+    /dev/stdin "$f"` and `| sh -c 'tee "$0"' "$f"` outside a compound
+    opened after a pipe (`{ echo "$V" | cp /dev/stdin "$f"; } > g`; in a
+    subshell or a `$(...)` opened after one too, `true | ( echo "$V" | cp
+    /dev/stdin "$f" ) > g`), a `tee` the print's statement doesn't reach --
+    on the next line after a trailing `|` (`echo "$V" |`, then `tee "$f"`,
+    in a group into a file), after a `<&0` (`| tee <&0 "$f"`, whose `&`
+    ends the statement there) or spelled other than by quotes and
+    backslashes -- by a backtick (`` | `echo tee` "$f" ``), in ANSI-C or
+    locale quoting (`$'tee'`, `$"dd"`), by a brace expansion (`t{e,}e`,
+    `dd {of=$f,if=x}`), by an expansion inside the word (`t${x}ee`) or
+    split by a line continuation across the step's
+    lines, which `logical_lines` joins by a space (`t\\` then `ee`) --, `|
+    xargs ... sh -c '... >&2'`, a file written and then
     printed (`echo "$V" > f; cat f`, `tee < f`, `cp f /dev/stderr` -- from a
     group or a pipe alike, `true | { echo "$V"; } > f; cat f`, #581), and a
     function that prints to stderr fed a heredoc, a here-string or a pipe at
@@ -1992,7 +2040,7 @@ import re
 import sys
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -2488,6 +2536,7 @@ class Body:
     checks: tuple[list[str], dict[str, bool]] | None = field(default=None, compare=False, repr=False)
     # Its checks that run and stop the step, kept the same way (`checks_of`, #572).
     structure: tuple[list[str], Checks] | None = field(default=None, compare=False, repr=False)
+
 
 
 def finding(path: str, line: int, step: str, message: str) -> dict:
@@ -5644,8 +5693,147 @@ TO_STDERR = re.compile(r"(?<![0-9])>&\s*2|&>|/dev/std(?:err|out)")
 STREAM_PATH = re.compile(r"/dev/std(?:out|err)\b|/dev/fd/[0-9]|/proc/self/fd/[0-9]|>\(")
 
 
-# What a text `to_std_stream` says yes to, or `destination` calls a file's, holds.
-SENT_ELSEWHERE = re.compile(r">|/dev/|/proc/")
+# A word that may name `tee` or `dd` once bash removes its quotes and
+# backslashes (`tee`, `\\tee`, `t""ee`, `'dd'`, `/usr/bin/tee`) -- a word of
+# its own, not one inside another (`add`, `committee`), so that a line of
+# many such words isn't read once per print (bundle review): what
+# `command_targets` starts at, and SENT_ELSEWHERE looks for. A match starts
+# at the letters, never inside a run of quotes before them, so such a run
+# is read once, not once per character (bundle verification).
+TEE_OR_DD = r"""(?:(?<=["'\\])|(?<![\w.-]))(?:t["'\\\n]*e["'\\\n]*e|d["'\\\n]*d)["'\\]*(?![\w.-])"""
+# What a text `redirects_to_std_stream` says yes to, or `destination` calls
+# a file's, holds (#574).
+REDIRECTED = re.compile(r">|/dev/|/proc/")
+# What a text `to_std_stream` says yes to holds: a `tee` or `dd` among its
+# commands too, whose files are read (B1).
+SENT_ELSEWHERE = re.compile(r">|/dev/|/proc/|" + TEE_OR_DD)
+TEE_OR_DD_WORD = re.compile(TEE_OR_DD)
+
+
+# Plain words -- no quote, escape, expansion, glob or operator -- each after
+# blanks on the line, and ending where a word ends.
+PLAIN_WORDS = re.compile(r"(?:[ \t]+[\w.+,:@%^=/-]+(?![^\s;&|()<>]))*")
+# A plain word with a `/` among such words.
+PLAIN_PATH = re.compile(r"(?<!\S)[^\s/]*/\S*")
+# A plain word without a `/`: never a standard stream (`stream_path`).
+PLAIN_NAME = re.compile(r"[\w.+,:@%^=-]+")
+# A shell word -- plain characters, escapes, quoted pieces -- or one operator
+# character or line end, in order: the tokens `command_targets` reads.
+SHELL_TOKEN = re.compile(r"""(?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+|[;&|()<>\n]""")
+
+
+def command_targets(text: str) -> Iterator[str | None]:
+    """The files a `tee` or `dd` on a shell statement writes, as words (bundle review B1): `placed_targets` without places."""
+    return (word for _, word in placed_targets(text))
+
+
+def placed_targets(text: str) -> Iterator[tuple[int, str | None]]:
+    """(offset in `text`, word) of each file a `tee` or `dd` on a shell statement writes (bundle review B1).
+
+    `tee` writes its input to every file operand, `dd` to its `of=`
+    operand: a standard stream or an env file named there is a write as
+    much as a redirect to it is (`f=/dev/stderr`, then `| tee "$f"` or `|
+    dd of="$f"`). Every word that names `tee` or `dd` with its quotes and
+    backslashes removed and by any path (`\\tee`, `"dd"`, `/usr/bin/tee`,
+    `sudo tee`: wherever it stands, failing closed) starts one; its operands
+    are the words up to the end of the command -- `tee`'s options skipped up
+    to `--`, a redirect's target skipped, a line continued by a backslash
+    read on; of the plain words (no quote, escape or expansion) only those
+    with a `/`, as no other may name a stream. A word the guard can't read yields None, failing closed: one
+    cut by a `(` (`$(cmd)`, `<(...)`), a quoted or escaped `of=` (`"of=$f"`),
+    and a word that names `tee` or `dd` but for an expansion (`tee$x`).
+    """
+    # A line continuation joins words, as in bash; offsets are given in the
+    # text as it was.
+    cuts = [m.start() - 2 * i for i, m in enumerate(re.finditer(r"\\\n", text))]
+    text = text.replace("\\\n", "")
+
+    def placed(word: str | None, at: int) -> tuple[int, str | None]:
+        return at + 2 * bisect_right(cuts, at), word
+
+    at = 0  # read up to here: each word is read once, whatever the number of commands
+    # The last candidate's end, word start, token and name: a word of many
+    # candidates (`/tee/tee/...`, `=tee=tee...`) is walked back and read
+    # once (rounds 4 and 8).
+    last_end, last_start, last_first, last_name = -1, -1, None, ""
+    while candidate := TEE_OR_DD_WORD.search(text, at):
+        # The candidate as a whole shell word: a path before it (`/usr/bin/tee`).
+        start = candidate.start()
+        while start > 0 and start != last_end and text[start - 1] not in " \t\n;&|()<>":
+            start -= 1
+        if start == last_end:  # no separator back to the last candidate, whose last character is none
+            start, first, name, again = last_start, last_first, last_name, True
+        else:
+            first = SHELL_TOKEN.match(text, start)
+            name = "" if first is None else re.sub(r"""\\(.)|["']""", r"\1", first.group()).rsplit("/", 1)[-1]
+            again = False
+        last_end, last_start, last_first, last_name = candidate.end(), start, first, name
+        at = candidate.end()
+        if first is None:
+            continue
+        if name not in ("tee", "dd"):
+            # Read on from the candidate, not from the word: a word that
+            # starts inside a quoted string (`"x tee"; ... | tee "$f"`)
+            # pairs its quotes wrongly and runs over the next command
+            # (review round 4).
+            if not again and re.sub(r"\$(?:\{[^}]*\}|\w+|.)|`[^`]*`", "", name) in ("tee", "dd"):
+                yield placed(None, start)  # `tee$x`: a command the guard can't read
+            continue
+        if re.search(r"[\s;&|()<>]", first.group()):
+            # A quoted space or operator in the command word itself: one read
+            # from inside a quoted string (`"x tee""`), failing closed.
+            yield placed(None, start)
+            continue
+        at = max(first.end(), candidate.end())
+        options = True
+        redirect = False  # in a redirect: its operator read, its target word next
+        while True:
+            if not redirect:
+                # A run of plain words, read at once: on a line of many words
+                # the reading stays linear (bundle review).
+                run = PLAIN_WORDS.match(text, at)
+                if run.end() > at:
+                    at = run.end()
+                    # Only a path among them may name a stream (`stream_path`):
+                    # read as tee's file even where it is an option's
+                    # (`-x/y`), failing closed.
+                    paths = PLAIN_PATH.finditer(text, run.start(), run.end())
+                    if name == "tee":
+                        options = options and " -- " not in f" {run.group()} "
+                        yield from (placed(path.group(), path.start()) for path in paths)
+                    else:
+                        yield from (placed(path.group()[3:], path.start()) for path in paths
+                                    if path.group().startswith("of="))
+            token = SHELL_TOKEN.search(text, at)
+            if token is None:
+                break
+            raw = token.group()
+            at = token.end()
+            if redirect:
+                if raw in ("<", ">", "&", "|"):
+                    continue
+                redirect = False
+                if raw not in (";", "&", "|", "(", ")", "<", ">", "\n"):
+                    continue  # the redirect's target
+            if raw == "&" and text[at:at + 1] == ">":
+                redirect = True  # `&>`, `&>>`: a redirect of both, not the command's end
+                continue
+            if raw in (";", "&", "|", ")", "\n"):
+                break
+            if raw == "(" or text[at:at + 1] == "(" and raw not in ("<", ">"):
+                yield placed(None, token.start())  # a substitution or process substitution cuts the word
+                break
+            if raw in ("<", ">"):
+                redirect = True
+                continue
+            word = re.sub(r"""\\(.)|["']""", r"\1", raw)
+            if name == "tee":
+                if options and word == "--":
+                    options = False
+                elif not (options and word.startswith("-") and word != "-"):
+                    yield placed(raw, token.start())
+            elif word.startswith("of="):
+                yield placed(raw[3:] if raw.startswith("of=") else None, token.start())
 
 
 def to_std_stream(text: str) -> bool:
@@ -5658,6 +5846,16 @@ def to_std_stream(text: str) -> bool:
     as `destination` reads one (`>/dev/std"err"`, `> "$f"` with
     `f=/dev/stderr`, `>| /dev/stderr`, `1> /de?/stderr`, #517).
     """
+    return redirects_to_std_stream(text) or any(unread_target(word) for word in command_targets(text))
+
+
+def unread_target(word: str | None) -> bool:
+    """A file of `command_targets` the guard can't read as a plain file."""
+    return word is None or not PLAIN_NAME.fullmatch(word) and unreadable_target(word)
+
+
+def redirects_to_std_stream(text: str) -> bool:
+    """`to_std_stream` but for the files of a `tee` or `dd`."""
     bare = unquoted(text)
     return bool(STDOUT_DUP.search(bare) or STREAM_PATH.search(text) or any(
         unreadable_target(w.group("word")) for m in STDOUT_TARGET.finditer(bare)
@@ -5775,6 +5973,14 @@ def piped_openers(bare: str, a: int, b: int) -> list[tuple[int, int]]:
     return out
 
 
+# What on a line sends a print's output where no pipe or redirect at its
+# statement shows (`_logged_prints`): a coproc, spelled over continued lines
+# too, or a function definition, whose name may hold braces (`g{a}()`,
+# round 9).
+HIDDEN_OUTPUT = re.compile(
+    r"(?<![\w.-])c\s*o\s*p\s*r\s*o\s*c(?![\w.-])|(?<![\w.-])function\s|(?<![^\s;&|()<>])[^\s;&|()<>]+\s*\(\s*\)")
+
+
 def command_start(pipes: list[int], a: int, at: int) -> int:
     """Where the command of a print at `at` starts in its pipeline from `a`: after the last pipe before it (#581).
 
@@ -5852,6 +6058,12 @@ def reaches_log(text: str, backticks: bool = False, tails: bool = True) -> bool:
         pipes_to_log(text, backticks) or (tails and destination(last_command(text, backticks), backticks) == "log")))
 
 
+NUMBERED_STDOUT = re.compile(r"(?<![0-9&<>$\w])0*1(<>|<&|>)")
+# A closer the statement split ends at a `<` whose `&` it took for a
+# background operator (`} > /dev/null 0<&0 >&2`): what follows is lost.
+CUT_DUPLICATE = re.compile(r"(?<![<>&])\d*<\s*\Z")
+
+
 def closer_streams(closer: str, backticks: bool = False, extended: bool = True) -> bool:
     """A group's closer sends the group's output to stderr or a standard stream: no enclosing group's file redirect takes it off the log (#581).
 
@@ -5864,6 +6076,12 @@ def closer_streams(closer: str, backticks: bool = False, extended: bool = True) 
     """
     if not SENT_ELSEWHERE.search(closer):
         return False
+    # Any redirect of fd 1 is stdout's as `>` is (`} > /dev/null
+    # 1>/dev/stderr`, bundle review round 13; `1<>`, `1<&2`, round 14),
+    # which `destination` doesn't read as one. A closer the statement split
+    # ends at a `<` (CUT_DUPLICATE) lost what followed: failing closed, a
+    # stream (round 15).
+    closer = NUMBERED_STDOUT.sub(lambda m: ">&" if m[1] == "<&" else ">", CUT_DUPLICATE.sub(" >&2", closer))
     pipe = PIPE.search(unquoted(closer, backticks=backticks))
     first = closer[:pipe.start()] if pipe else closer
     if to_std_stream(first) and destination(first, backticks, extended) != "file":
@@ -6311,7 +6529,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     # Where the line sends output elsewhere at all: a print with none of it up
     # to its end isn't read for it, so many prints in one statement aren't each
     # read to the statement's end (#574).
-    sent = [m.start() for m in SENT_ELSEWHERE.finditer(text)]
+    sent = [m.start() for m in REDIRECTED.finditer(text)]
 
     def sends(start: int, stop: int) -> bool:
         i = bisect_left(sent, start)
@@ -6325,8 +6543,21 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     commands: dict[int, int] = {}
     readers: dict[int, tuple[int, int]] = {}  # print: (start, end) of the cat that prints it
 
+    # The files a tee or dd of the line writes that the guard can't read,
+    # read once for the line: `to_std_stream` on many prints' statements
+    # would read each to its end (bundle review, round 3). A file counts for
+    # a print where it stands between the print's command and its end.
+    unread_files: list[int] | None = None
+
     def sends_to_std_stream(start: int, stop: int) -> bool:
-        return sends(start, stop) and to_std_stream(text[start:stop])
+        """`to_std_stream(text[start:stop])`."""
+        nonlocal unread_files
+        if sends(start, stop) and redirects_to_std_stream(text[start:stop]):
+            return True
+        if unread_files is None:
+            unread_files = [at for at, word in placed_targets(text) if unread_target(word)]
+        i = bisect_left(unread_files, start)
+        return i < len(unread_files) and unread_files[i] < stop
     # Prints a group's closer sent to stderr or a standard stream: no
     # enclosing group's file redirect takes them off the log again (`{ {
     # echo "$V"; } >&2; } > f`, #581).
@@ -6341,11 +6572,32 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     # true | { echo "$V"; }; } | dd of=/dev/stderr`, tenth review).
     piped_groups: set[int] = set()
     piped_prints: set[int] = set()
+    # The line's pipes, read once: a print piped on in such a group is one
+    # with a pipe between it and its statement's end.
+    line_pipes = [p.start() for p in PIPE.finditer(bare)]
+    # A coprocess's stdout is a pipe no `|` shows (`coproc echo "$V"; cat
+    # <&"${COPROC[0]}" >&2`, round 6), and a function defined on the line
+    # prints where it is called (`g() { echo "$V"; }; g >&2`, round 7): on a
+    # line that starts one or defines one, every print of such a group stays
+    # on the log -- `coproc` also as the line joiner leaves a word continued
+    # over lines (`co proc`).
+    coprocess = HIDDEN_OUTPUT.search(bare) is not None
+
+    def piped_on(start: int, stop: int) -> bool:
+        i = bisect_left(line_pipes, start)
+        return i < len(line_pipes) and line_pipes[i] < stop
 
     def close(ids: list[int], closer: str) -> None:
         if id(ids) in piped_groups:
             piped_prints.update(ids)
         if closer_streams(closer, backticks, extended):
+            streamed.update(ids)
+        # Inside a group or compound opened after a pipe, a closer that pipes
+        # on keeps the prints on the log (`true | { { echo "$V"; } | cp
+        # /dev/stdin "$f"; } > g`), as a print piped on itself does (bundle
+        # review).
+        if piped_groups and (id(ids) in piped_groups or any(id(held) in piped_groups for _, held in stack)) \
+                and PIPE.search(unquoted(closer, backticks=backticks)):
             streamed.update(ids)
         holder = stack[-1][1] if stack else top
         if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks):
@@ -6399,12 +6651,17 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             starts = list(accumulate(count for _, count in piped))
             stages = [start for start, _ in piped]  # built once per pipeline, not per print
 
-        def holder(at: int) -> list[int]:
-            """The list of the group that holds a print at `at` of this pipeline."""
+        def held_depth(at: int) -> int:
+            """How many groups of the stack hold a print at `at` of this pipeline."""
             n = depth
             if piped:
                 i = bisect_right(stages, at)
                 n += starts[i - 1] if i else 0
+            return n
+
+        def holder(at: int) -> list[int]:
+            """The list of the group that holds a print at `at` of this pipeline."""
+            n = held_depth(at)
             return stack[n - 1][1] if n else top
 
         logs = reaches_log(text[a:b], backticks, extended)
@@ -6429,8 +6686,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # log all the same (`echo "$V" >&2 | grep q > f`, `|&`
                     # too, #517), as one in a group does.
                     pipe = pipes.after(m.end())
-                    if pipe is None or not (sends(commands[at], pipe.start())
-                                            and to_std_stream(text[commands[at]:pipe.start()])):
+                    if pipe is None or not sends_to_std_stream(commands[at], pipe.start()):
                         continue
                 elif by_tail:
                     pipe = pipes.after(m.end())
@@ -6452,6 +6708,14 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                 reach = max(reach, stop)
                 logged[at] = (m, stop)
                 holder(at).append(at)
+                # In a group or compound opened after a pipe (`true | {
+                # ...`), a print piped on into any command (`| cp /dev/stdin
+                # "$f"`, `| sh -c 'cat >&2'`, `| cat`, whatever the search
+                # path makes of it) stays on the log, as every print of such
+                # a group did before #581 read it (bundle review B1).
+                if piped_groups and any(id(stack[k][1]) in piped_groups for k in range(held_depth(at))) \
+                        and (coprocess or piped_on(m.end(), stop)):
+                    streamed.add(at)
                 here.append((at, at))
         for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
@@ -6491,6 +6755,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # whose own statement sends it there (`<(x=$(echo "$V" >&2))`).
             body = text[start:stop]
             captured = None
+            pipes_on = None  # the body pipes a print into an unread command: read once per body
             to_stderr: set[int] | None = None
             for m, end in logged_prints(body):
                 if captured is None:
@@ -6500,14 +6765,22 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     to_stderr = {p.start(1) for p, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
                 if m.start(1) in to_stderr:
                     streamed.add(start + m.start(1))
-                elif not read and not captured and not (sends(start + m.start(1), start + end)
-                                                        and to_std_stream(body[m.start(1):end])):
+                elif not read and not captured and not sends_to_std_stream(start + m.start(1), start + end):
                     continue
                 at = start + m.start(1)
                 if at not in logged:
                     logged[at] = (PrintWord(m.group(1), at, start + m.end()), start + end)
                     holder(start).append(at)
                     here.append((start, at))
+                    # In a compound opened after a pipe, its statement piped on
+                    # (`true | { cat <(echo "$V") | cp /dev/stdin "$f"; } >
+                    # g`, bundle review), and so does one where the body itself
+                    # pipes on (`<(echo "$V" | sh -c 'cat >&2')`, round 2).
+                    if piped_groups and any(id(stack[k][1]) in piped_groups for k in range(held_depth(start))) \
+                            and (coprocess or piped_on(stop, b)
+                                 or (pipes_on := PIPE.search(unquoted(body)) is not None
+                                     if pipes_on is None else pipes_on)):
+                        streamed.add(at)
                     if read and reader is not None:
                         readers[at] = (reader, b)
                 if captured:

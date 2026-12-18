@@ -81,10 +81,6 @@ class Gap:
     neutral: str
     after: bool = False
     prints: bool = False
-    # A rewrite that still prints is kept and the body read again: where the
-    # guard then refuses it, the form hid that print. False for a rewrite
-    # that changes how the guard reads what is around it (`< <(...)`).
-    rereads: bool = True
 
     def rewritten(self, text: str) -> str:
         return re.sub(self.pattern, self.neutral, text, flags=re.MULTILINE | re.DOTALL)
@@ -147,21 +143,7 @@ GAPS = (
     statement("other-here-string"),
     statement("stream-by-command"),
     statement("command-in-variable"),
-    # A file written and then printed, as the guard's "Not covered" names it
-    # (#517): a read of a file the body writes (`cat h`, `head h`, `tail h`,
-    # `cp h /dev/stderr`, `< h`, `$(<h)`, after a group or a pipe too, #581)
-    # reads the file without the value, taken out of it in place just
-    # before (on the same inode, through its links). Its other content, its
-    # existence and its mode stay, so a test,
-    # a loop or a failed read takes the branches it took (`[ "$(head h)" = x
-    # ]`, `done < h`, `cat h || ...`): only a print that went through the
-    # file goes away.
-    # Its writes (`> h`, `tee h`) stay.
-    Gap("doc-file-read-back", STATEMENTS["file-read-back"],
-        r"""(?:(?<=\bcat )|(?<=\bcat [fgh] )|(?<=\bhead )|(?<=\btail )|(?<=\bcp )|(?<=[^<]<)|(?<=[^<]< )"""
-        r"""|(?<=[^<]<  ))(['"]?)([fgh])\1(?![\w/.-])""",
-        rf'"$({{ t=$(sed s/{MARKER}// \1\2\1) && printf "%s\\n" "$t" > \1\2\1; }} 2>/dev/null; echo \1\2\1)"',
-        prints=True, rereads=False),
+    statement("file-read-back"),
     statement("group-here-string"),
     statement("group-process-substitution"),
     statement("function-input"),
@@ -546,8 +528,6 @@ class Comparison:
                     continue
                 if gap.prints and not printed:
                     return gap.name
-                if printed and not gap.rereads:
-                    continue
                 text = rewritten if printed else self.rewritten_singly(gap, text)
                 if self.findings(text, case.after):
                     return gap.name
