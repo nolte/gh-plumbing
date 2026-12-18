@@ -5582,7 +5582,7 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     stdout to stderr or a standard stream counts as well
     (`substituted_log_prints`, #515).
     """
-    if PRINTS_DEPTH.get() >= SUBSTITUTION_DEPTH:
+    if PRINTS_DEPTH.get() > SUBSTITUTION_DEPTH:
         return []
     return _memoised("log", text, False, _read_logged_prints)
 
@@ -5641,13 +5641,13 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
 def substitution_depth(text: str, heredoc: bool = False) -> int:
     """How deep command substitutions nest in `text`, counted to SUBSTITUTION_DEPTH + 1 (#597)."""
     depth = 0
-    parts = [text]
+    parts = [(text, heredoc)]
     while parts and depth <= SUBSTITUTION_DEPTH:
         inner = []
-        for part in parts:
-            for kind, start, stop in substitutions(part, heredoc):
-                if kind in "$`":
-                    inner.append(part[start:stop])
+        for part, is_heredoc in parts:
+            for kind, start, stop in substitutions(part, is_heredoc):
+                if kind in "$`<>":
+                    inner.append((part[start:stop], False))
         if not inner:
             break
         depth += 1
@@ -5701,7 +5701,7 @@ def substituted_log_prints(text: str, heredoc: bool = False) -> list[tuple[Print
     anywhere in it: `x=$(echo "$V"; true >&2)`), and so does one found that
     way in a substitution nested in it. Offsets are the line's.
     """
-    if PRINTS_DEPTH.get() >= SUBSTITUTION_DEPTH:
+    if PRINTS_DEPTH.get() > SUBSTITUTION_DEPTH:
         return []
     return _memoised("substituted", text, heredoc, _read_substituted_log_prints)
 
