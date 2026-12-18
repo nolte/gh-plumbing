@@ -1,0 +1,9 @@
+# actionlint reads this file on its own from .github/.
+self-hosted-runner:
+  # Not self-hosted: GitHub-hosted labels that the actionlint release in use
+  # doesn't know yet. actionlint v1.7.12 (2026-03-30, newest release on
+  # 2026-12-18) predates the ubuntu-26.04 GA, so it reports the label as
+  # unknown, although jobs run on it (PR #600: label ubuntu-26.04, image
+  # ubuntu-26.04). Drop an entry once actionlint lists the label itself.
+  labels:
+    - ubuntu-26.04
