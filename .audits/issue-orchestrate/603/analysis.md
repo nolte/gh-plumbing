@@ -72,6 +72,7 @@ Consumers extend `github>nolte/gh-plumbing//renovate-configs/common` (default br
 - Plan approved as standing authorisation: implementation, draft PR after #601, merge via pull-request-merge, closing #603.
 - Requirements gate: operator override — requirements taken from the issue body and its comment, no `requirements-elicit` run.
 - `digests` vs GitHub-Actions minor/patch: sibling group (`github-actions (non-major)`), not merged.
+- Scope extension (operator, after the issue comment of 2026-12-18 16:02): points 5 (pre-commit hook repositories, one group, majors included) and 6 (npm minor/patch) join this PR. Lookup dry-run on gh-plumbing can't observe them: no npm manifest, the one hook (`pre-commit/pre-commit-hooks` v6.0.0) has no update; finding: the pre-commit manager reads `additional_dependencies` (pyyaml, pypi) too, which join the hook group as the later rule.
 
 ## Findings
 
