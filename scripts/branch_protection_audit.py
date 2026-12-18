@@ -602,7 +602,10 @@ def is_settings_mapping(doc, branch: str) -> bool:
     `""` and `false` included, is a fault: read with `or []`, they declared
     nothing too (#578). The same holds for `protection`: absent and null
     declare no protection, any other value that isn't a mapping, `0`, `""`,
-    `false` and `[]` included, is a fault (#578).
+    `false` and `[]` included, is a fault (#578). And for every entry's
+    `name`: absent and null name no branch; anything but a string, `1.0`,
+    `5` and `true` included, names one no read finds, since `1.0` is not
+    "1.0", and an empty one names no branch at all (#578).
     """
     if not isinstance(doc, dict):
         return False
@@ -610,6 +613,9 @@ def is_settings_mapping(doc, branch: str) -> bool:
     if entries is None:
         entries = []
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return False
+    names = [e.get("name") for e in entries]
+    if not all(n is None or (isinstance(n, str) and n != "") for n in names):
         return False
     for entry in entries:
         if entry.get("name") != branch:

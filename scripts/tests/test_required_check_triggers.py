@@ -374,6 +374,9 @@ SHAPE_FAULTS = {
     "branches-false": "branches: false\n",
     "branches-a-string": "branches: develop\n",
     "an-entry-a-string": "branches: [develop]\n",
+    **{f"name-{label}": f"branches:\n  - name: {value}\n    protection:\n      required_status_checks:\n"
+                        "        contexts: [nope / never-produced]\n"
+       for label, value in {"a-float": "1.0", "a-number": "5", "true": "true", "an-empty-string": '""'}.items()},
     "protection-a-list": "branches:\n  - name: develop\n    protection: [x]\n",
     **{f"protection-{name}": f"branches:\n  - name: develop\n    protection: {value}\n"
        for name, value in {"zero": "0", "an-empty-string": '""', "false": "false",
@@ -429,6 +432,42 @@ def test_a_refused_declaration_exits_non_zero_without_a_traceback(repo):
     assert run.returncode == 1
     assert run.stderr == SETTINGS_REFUSED + "\n"
     assert run.stdout == ""
+
+
+PARSE_FAULTS = {"a-scanner-error": "branches: [\n", "an-int-tag": "branches: !!int x\n"}
+
+
+@pytest.mark.parametrize("text", PARSE_FAULTS.values(), ids=PARSE_FAULTS.keys())
+def test_a_settings_file_that_does_not_parse_is_refused_without_a_traceback(repo, text):
+    import subprocess
+    import sys
+
+    write(repo / ".github" / "settings.yml", text)
+    run = subprocess.run([sys.executable, str(MODULE_PATH), "--root", str(repo)],
+                         capture_output=True, text=True, check=False)
+
+    assert run.returncode == 1
+    assert run.stderr == guard.PARSE_REFUSED.format(".github/settings.yml") + "\n"
+    assert run.stdout == ""
+
+
+@pytest.mark.parametrize("text", PARSE_FAULTS.values(), ids=PARSE_FAULTS.keys())
+def test_an_extended_commons_file_that_does_not_parse_is_refused(repo, text):
+    write(repo / ".github" / "settings.yml", "_extends: x:.github/commons-settings.yml\n" + SETTINGS)
+    write(repo / ".github" / "commons-settings.yml", text)
+    with pytest.raises(SystemExit) as caught:
+        guard.main(["--root", str(repo)])
+
+    assert caught.value.code == guard.PARSE_REFUSED.format(".github/commons-settings.yml")
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+def test_a_name_not_a_string_was_read_as_requiring_nothing():
+    """Why a name must be a string: `name: 1.0` is a float, and 1.0 is not "1.0" (#578)."""
+    import yaml
+
+    settings = yaml.safe_load(SHAPE_FAULTS["name-a-float"])
+    assert guard.branch_protection_audit.declared_contexts(settings, {}, "1.0") == []
 
 
 def test_contexts_zero_was_read_as_requiring_nothing():
@@ -543,7 +582,7 @@ def test_this_repository_has_no_findings():
     assert contexts
     assert guard.audit(REPO_ROOT) == []
     for name in (".github/settings.yml", ".github/commons-settings.yml"):
-        guard.check_declaration(guard.load_declaration(REPO_ROOT / name), name)
+        guard.check_declaration(guard.load_declaration(REPO_ROOT / name, name), name)
 
 
 def test_this_repository_branch_entries_apply_and_do_not_race():

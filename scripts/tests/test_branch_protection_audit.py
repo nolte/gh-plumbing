@@ -1145,6 +1145,9 @@ SHAPE_FAULTS = {
     **{f"protection-{name}": f"_extends: x\nx: {MARKER_538}\nbranches:\n  - name: develop\n    protection: {value}\n"
        for name, value in {"zero": "0", "an-empty-string": '""', "false": "false",
                            "an-empty-list": "[]"}.items()},
+    # #578: a name no read finds (1.0 is not "1.0"), or none at all
+    **{f"name-{name}": f"_extends: x\nx: {MARKER_538}\nbranches:\n  - name: {value}\n"
+       for name, value in {"a-float": "1.0", "a-number": "5", "true": "true", "an-empty-string": '""'}.items()},
     "an-entry-a-string": f"_extends: x\nbranches: [{MARKER_538}]\n",
     "protection-a-list": f"_extends: x\nbranches:\n  - name: develop\n    protection: [{MARKER_538}]\n",
     "checks-a-list": (
@@ -2010,6 +2013,8 @@ def test_every_578_row_is_in_the_guard():
         "settings-shape-protection-zero", "settings-shape-protection-an-empty-string",
         "settings-shape-protection-false", "settings-shape-protection-an-empty-list",
         "commons-shape-protection-zero", "commons-shape-protection-an-empty-list",
+        "settings-shape-name-a-float", "settings-shape-name-a-number", "settings-shape-name-true",
+        "settings-shape-name-an-empty-string", "commons-shape-name-a-float",
         "listing-a-full-name-empty",
     ):
         assert row in READ_FAULTS, row
@@ -2028,6 +2033,18 @@ def test_a_non_list_branches_is_not_a_settings_mapping(branches):
 def test_a_non_mapping_protection_is_not_a_settings_mapping(protection):
     """#578: read with `or {}`, a falsy one declared no protection and the guard passed."""
     assert not audit.is_settings_mapping({"branches": [{"name": BRANCH, "protection": protection}]}, BRANCH)
+
+
+@pytest.mark.parametrize("name", [1.0, 5, True, ""], ids=["a-float", "a-number", "true", "an-empty-string"])
+def test_a_name_not_a_branch_name_is_not_a_settings_mapping(name):
+    """#578: compared with `!=`, `name: 1.0` never matched "1.0" and its contexts vanished."""
+    assert not audit.is_settings_mapping({"branches": [{"name": name}]}, BRANCH)
+    assert not audit.is_settings_mapping({"branches": [{"name": BRANCH}, {"name": name}]}, BRANCH)
+
+
+def test_an_absent_or_null_name_still_names_nothing():
+    """#578 refuses a name that isn't a string; absent and null keep naming no branch."""
+    assert audit.is_settings_mapping({"branches": [{"protection": None}, {"name": None}]}, BRANCH)
 
 
 @pytest.mark.parametrize("entry", [{"name": BRANCH}, {"name": BRANCH, "protection": None},
