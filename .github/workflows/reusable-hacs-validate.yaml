@@ -93,9 +93,8 @@ jobs:
       # usable release tag: 1.0.0 dates from 2020 and sits 158 commits behind
       # master, so the pin tracks master's head. Pinned 2026-08-01 from a master
       # head dated 2026-07-30. The comment names the branch only, so a Renovate
-      # digest bump can't leave a date behind -- and because a branch name is not
-      # a tag, the github-actions manager's github-tags lookup finds nothing here;
-      # renovate-configs/common.json carries a git-refs customManager that reads
-      # this exact line so the pin still ages.
+      # digest bump can't leave a date behind. The github-actions manager ages
+      # the pin through the github-digest datasource, which follows the branch
+      # the comment names (#603).
       - name: Hassfest validation
         uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master

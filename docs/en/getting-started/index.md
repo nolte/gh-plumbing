@@ -92,11 +92,14 @@ The preset also bounds how many Renovate pull requests a consumer carries:
 - `prConcurrentLimit: 5`: at most five Renovate pull requests open at the same time. The cap also counts Renovate branches that have no pull request yet, because the branch limit inherits the same value.
 - `prHourlyLimit: 2`: at most two new pull requests per hour. This restates the default that Renovate ships.
 - `groupName: "digests"` for the `digest` and `pinDigest` update types of the `github-actions` manager: every GitHub Actions digest bump lands in one grouped pull request. Container-image digest bumps stay individual pull requests, because an image rebuild can carry a security fix without a vulnerability alert.
-- `nolte/gh-plumbing` is the exception: its updates never join the `digests` group and carry `automerge: false`, so every pin, digest, or version bump of a gh-plumbing reference arrives as its own pull request for a human to acknowledge, as `spec/project/workflow-health/` requires. The rule sits after the group rule in the preset. Keep any consumer rule that groups or automerges GitHub Actions from matching `nolte/gh-plumbing`, because consumer rules win over the preset.
+- `github-actions (non-major)`: minor and patch updates of actions share the branch `renovate/github-actions-non-major`. Runner labels stay out, because an image change is its own decision.
+- `actions` and `docker actions`: the major updates of the `actions/*` and of the `docker/*` actions each land as one group, on `renovate/major-actions` and `renovate/major-docker-actions`. A breaking major holds its whole group until it's fixed or split out.
+- `python tooling (non-major)`: minor and patch updates from PyPI, from requirements files and inline pip pins alike, share `renovate/python-tooling-non-major`. Major updates stay individual pull requests ([#365](https://github.com/nolte/gh-plumbing/issues/365)), and `pre-commit` keeps its own group.
+- `nolte/gh-plumbing` is the exception: its updates never join any of these groups and carry `automerge: false`, so every pin, digest, or version bump of a gh-plumbing reference arrives as its own pull request for a human to acknowledge, as `spec/project/workflow-health/` requires. The rule sits after the group rules in the preset. Keep any consumer rule that groups or automerges GitHub Actions from matching `nolte/gh-plumbing`, because consumer rules win over the preset.
 
 The reason: under branch protection with `strict: true`, every merge re-queues the full workflow fan-out of every open Renovate branch, so fewer open branches is the lever ([#439](https://github.com/nolte/gh-plumbing/issues/439)).
 
-To pick another value, add the same key to your own `renovate.json`. The same works for the grouping rule, because Renovate appends consumer rules after the preset rules: to opt out, add a `packageRules` entry with the same `matchManagers` and `matchUpdateTypes` that sets `groupName` and `groupSlug` to `null`. Renovate merges a grouped pull request automatically only when every update in it carries `automerge: true`.
+To pick another value, add the same key to your own `renovate.json`. The same works for the grouping rule, because Renovate appends consumer rules after the preset rules: to opt out, add a `packageRules` entry with the same match conditions as the group rule that sets `groupName` and `groupSlug` to `null`. If your own rule renames one of these groups, set `groupSlug` as well: otherwise the slug from the preset stays and decides the branch name. Renovate merges a grouped pull request automatically only when every update in it carries `automerge: true`.
 
 ```json title="renovate.json"
 {
@@ -125,7 +128,7 @@ To pick another value, add the same key to your own `renovate.json`. The same wo
 The preset also tracks Python packages that a workflow installs with an exact pin, such as `pip install pytest==9.1.1` in a `run:` step or an input value. No built-in Renovate manager reads these lines, and a reusable workflow can't read a requirements file from its own repository, so the pin has to stay inline ([#467](https://github.com/nolte/gh-plumbing/issues/467)).
 
 - Scope: files under `.github/workflows/`. Only exact `==` pins match. Ranges, extras, and `-r` requirement files stay out.
-- Versions: Renovate reads them from PyPI and proposes each bump as its own pull request, within the pull request volume limits.
+- Versions: Renovate reads them from PyPI. Minor and patch bumps join the `python tooling (non-major)` group; a major bump arrives as its own pull request, within the pull request volume limits.
 - `pre-commit` forms one group across managers: a pin in a requirements file and a pin in a workflow move together on the branch `renovate/pre-commit`, so the two never drift apart.
 
 To opt out, disable the dependency type the manager sets:
