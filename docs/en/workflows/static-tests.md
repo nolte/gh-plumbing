@@ -208,17 +208,17 @@ jobs:
 | --- | --- | --- |
 | `tflint_version` | see the workflow | `tflint` release to install, and part of the cache key. The default is a fixed version. Renovate proposes a raise as a pull request in this repository. A caller pinned to a tag gets a new default only with a new tag. |
 | `config_path` | `.tflint.hcl` | Path to the `tflint` config. Its hash is part of the cache key, so set it when your config lives elsewhere; otherwise the key stops telling configs apart. |
-| `os` | `'["ubuntu-26.04", "macos-26", "windows-2025"]'` | JSON array of runner labels, one leg per label. The default's labels are pinned. Renovate proposes a raise as a pull request in this repository. A caller pinned to a tag gets new labels only with a new tag. |
+| `os` | see the workflow | JSON array of runner labels, one leg per label. The default holds one Ubuntu, one macOS, and one Windows label, each pinned to a version. Renovate proposes a raise as a pull request in this repository. A caller pinned to a tag gets new labels only with a new tag. |
 
-To lint on Ubuntu alone and drop the macOS and Windows legs, pass one label:
+To drop legs, pass the labels you want. For example, to lint on Ubuntu only, pass one Ubuntu label; the label below is an example, not the current pin:
 
 ```yaml
     with:
-      os: '["ubuntu-26.04"]'
+      os: '["ubuntu-24.04"]'
 ```
 
 !!! warning "Check names follow the OS family"
-    Each leg is named after the OS family of its label, not after the label itself. The check names stay `tflint (ubuntu-latest)`, `tflint (macos-latest)`, and `tflint (windows-latest)` whatever version a label pins. If you drop a leg, remove its check from your branch protection's required checks, or every pull request waits for a check that never comes. Two labels of one family produce two checks of one name. A value that isn't a JSON array fails the run when the matrix expands.
+    Each leg is named after the OS family of its label, not after the label itself. The check names stay `tflint (ubuntu-latest)`, `tflint (macos-latest)`, and `tflint (windows-latest)` whatever version a label pins. Only labels that start with `ubuntu-` or `macos-` map to their own family; any other label, a self-hosted or custom one included, produces `tflint (windows-latest)`. If you drop a leg, remove its check from your branch protection's required checks, or every pull request waits for a check that never comes. Two labels of one family produce two checks of one name. A value that isn't a JSON array fails the run when the matrix expands. An empty array `'[]'` leaves no leg to run.
 
 ---
 

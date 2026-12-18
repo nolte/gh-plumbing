@@ -208,17 +208,17 @@ jobs:
 | --- | --- | --- |
 | `tflint_version` | siehe Workflow | Zu installierendes `tflint`-Release und Teil des Cache-Schlüssels. Der Standard ist eine feste Version. Renovate schlägt eine Anhebung als Pull Request in diesem Repository vor. Wer auf einen Tag pinnt, bekommt einen neuen Standard erst mit einem neuen Tag. |
 | `config_path` | `.tflint.hcl` | Pfad zur `tflint`-Konfiguration. Ihr Hash ist Teil des Cache-Schlüssels; wer die Konfiguration woanders ablegt, setzt den Input, sonst unterscheidet der Schlüssel keine Konfigurationen mehr. |
-| `os` | `'["ubuntu-26.04", "macos-26", "windows-2025"]'` | JSON-Array von Runner-Labels, ein Zweig pro Label. Die Labels des Standards sind fest gepinnt. Renovate schlägt eine Anhebung als Pull Request in diesem Repository vor. Wer auf einen Tag pinnt, bekommt neue Labels erst mit einem neuen Tag. |
+| `os` | siehe Workflow | JSON-Array von Runner-Labels, ein Zweig pro Label. Der Standard enthält je ein Ubuntu-, macOS- und Windows-Label, jedes auf eine Version gepinnt. Renovate schlägt eine Anhebung als Pull Request in diesem Repository vor. Wer auf einen Tag pinnt, bekommt neue Labels erst mit einem neuen Tag. |
 
-Wer nur auf Ubuntu prüfen und die Zweige für macOS und Windows weglassen will, übergibt ein einziges Label:
+Wer Zweige weglassen will, übergibt die gewünschten Labels. Um zum Beispiel nur auf Ubuntu zu prüfen, übergibt man ein einziges Ubuntu-Label; das Label unten ist ein Beispiel, nicht der aktuelle Pin:
 
 ```yaml
     with:
-      os: '["ubuntu-26.04"]'
+      os: '["ubuntu-24.04"]'
 ```
 
 !!! warning "Check-Namen folgen der OS-Familie"
-    Jeder Zweig heißt nach der OS-Familie seines Labels, nicht nach dem Label selbst. Die Check-Namen bleiben `tflint (ubuntu-latest)`, `tflint (macos-latest)` und `tflint (windows-latest)`, gleich welche Version ein Label pinnt. Wer einen Zweig weglässt, entfernt dessen Check aus den Required Checks seines Branch-Schutzes, sonst wartet jeder Pull Request auf einen Check, der nie kommt. Zwei Labels einer Familie erzeugen zwei Checks mit demselben Namen. Ein Wert, der kein JSON-Array ist, lässt den Lauf beim Aufklappen der Matrix fehlschlagen.
+    Jeder Zweig heißt nach der OS-Familie seines Labels, nicht nach dem Label selbst. Die Check-Namen bleiben `tflint (ubuntu-latest)`, `tflint (macos-latest)` und `tflint (windows-latest)`, gleich welche Version ein Label pinnt. Nur Labels, die mit `ubuntu-` oder `macos-` beginnen, landen in ihrer eigenen Familie; jedes andere Label, auch ein selbst gehostetes oder eigenes, ergibt `tflint (windows-latest)`. Wer einen Zweig weglässt, entfernt dessen Check aus den Required Checks seines Branch-Schutzes, sonst wartet jeder Pull Request auf einen Check, der nie kommt. Zwei Labels einer Familie erzeugen zwei Checks mit demselben Namen. Ein Wert, der kein JSON-Array ist, lässt den Lauf beim Aufklappen der Matrix fehlschlagen. Ein leeres Array `'[]'` lässt keinen Zweig zum Laufen übrig.
 
 ---
 

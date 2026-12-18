@@ -23,9 +23,13 @@ on:
           JSON array of runner labels for the lint matrix, one leg per label.
           A leg is named by its OS family, not by its label, so the check
           names stay `tflint (ubuntu-latest)`, `tflint (macos-latest)` and
-          `tflint (windows-latest)` whatever version a label pins. Two labels
-          of one family therefore produce two checks of one name. A value
-          that isn't a JSON array fails the run when the matrix expands.
+          `tflint (windows-latest)` whatever version a label pins. Only
+          labels starting with `ubuntu-` or `macos-` map to their own family;
+          any other label, self-hosted or custom ones included, is named
+          `tflint (windows-latest)`. Two labels of one family therefore
+          produce two checks of one name. A value that isn't a JSON array
+          fails the run when the matrix expands, and an empty array `[]`
+          leaves no leg to run.
         required: false
         type: string
         # Renovate's github-runner-matrix manager (renovate.json) ages the
