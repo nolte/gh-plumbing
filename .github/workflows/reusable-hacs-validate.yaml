@@ -98,4 +98,4 @@ jobs:
       # renovate-configs/common.json carries a git-refs customManager that reads
       # this exact line so the pin still ages.
       - name: Hassfest validation
-        uses: home-assistant/actions/hassfest@ab22029681aa532bfe7de5774a9972d67bfbd2c0 # master
+        uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master
