@@ -1137,6 +1137,10 @@ SHAPE_FAULTS = {
     "branches-a-string": f"_extends: x\nbranches: {MARKER_538}\n",
     "branches-a-number": f"_extends: x\nbranches: 7\nx: {MARKER_538}\n",
     "branches-a-mapping": f"_extends: x\nbranches: {{{MARKER_538}: 1}}\n",
+    # #578: a falsy value in place of the list, read with `or []`, declared nothing
+    **{f"branches-{name}": f"_extends: x\nbranches: {value}\nx: {MARKER_538}\n"
+       for name, value in {"an-empty-mapping": "{}", "zero": "0", "an-empty-string": '""',
+                           "false": "false"}.items()},
     "an-entry-a-string": f"_extends: x\nbranches: [{MARKER_538}]\n",
     "protection-a-list": f"_extends: x\nbranches:\n  - name: develop\n    protection: [{MARKER_538}]\n",
     "checks-a-list": (
@@ -1251,6 +1255,9 @@ LISTING_FAULTS = {
     "an-element-without-fork": [{"full_name": f"nolte/{MARKER_538}", "archived": False}],
     "a-full-name-not-a-string": [{"full_name": [MARKER_538], "archived": False, "fork": False},
                                  {"full_name": "nolte/b", "archived": False, "fork": False}],
+    # #578: no repository is named ""
+    "a-full-name-empty": [{"full_name": "", "name": MARKER_538, "archived": False, "fork": False},
+                          {"full_name": "nolte/b", "archived": False, "fork": False}],
 }
 
 
@@ -1988,6 +1995,43 @@ def test_every_549_row_is_in_the_guard():
         "rules-exactly-full-at-the-cap", "listing-exactly-full-at-the-cap",  # item 7
     ):
         assert row in READ_FAULTS, row
+
+
+def test_every_578_row_is_in_the_guard():
+    """The acceptance criterion of #578: a falsy non-list `branches` and an empty `full_name` have their rows."""
+    for row in (
+        "settings-shape-branches-an-empty-mapping", "settings-shape-branches-zero",
+        "settings-shape-branches-an-empty-string", "settings-shape-branches-false",
+        "commons-shape-branches-an-empty-mapping", "commons-shape-branches-zero",
+        "listing-a-full-name-empty",
+    ):
+        assert row in READ_FAULTS, row
+
+
+@pytest.mark.parametrize("branches", [{}, 0, "", False, "develop", {"develop": {}}],
+                         ids=["an-empty-mapping", "zero", "an-empty-string", "false", "a-string", "a-mapping"])
+def test_a_non_list_branches_is_not_a_settings_mapping(branches):
+    """#578: read with `or []`, a falsy one declared nothing and the repository ended `ok`."""
+    assert not audit.is_settings_mapping({"branches": branches}, BRANCH)
+    assert not audit.is_settings_mapping({"_extends": "x", "branches": branches}, BRANCH)
+
+
+@pytest.mark.parametrize("settings", [{}, {"branches": None}, {"branches": []}, {"_extends": "x", "branches": None}],
+                         ids=["absent", "null", "an-empty-list", "extends-null"])
+def test_an_absent_or_null_branches_still_declares_nothing(settings):
+    """#578 refuses a non-list `branches`; absent and null keep meaning "nothing declared"."""
+    assert audit.is_settings_mapping(settings, BRANCH)
+
+
+@pytest.mark.parametrize("item, readable", [
+    ({"full_name": "nolte/a", "archived": False, "fork": False}, True),
+    ({"full_name": "", "archived": False, "fork": False}, False),
+    ({"full_name": None, "archived": False, "fork": False}, False),
+    ("nolte/a", False),
+], ids=["a-name", "an-empty-name", "a-null-name", "a-string"])
+def test_a_listing_entry_has_a_full_name(item, readable):
+    """#578: an empty `full_name` passed as a string and was audited as a repository named ""."""
+    assert audit.is_listing_entry(item) is readable
 
 
 def test_a_json_null_is_not_a_404(monkeypatch):

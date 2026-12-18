@@ -331,8 +331,13 @@ LISTING_FORBIDDEN = (
 
 
 def is_listing_entry(item) -> bool:
-    """A listing element main() can read: a mapping with a string `full_name`, `archived` and `fork`."""
-    return (isinstance(item, dict) and isinstance(item.get("full_name"), str)
+    """A listing element main() can read: a mapping with a string `full_name`, `archived` and `fork`.
+
+    The `full_name` not empty: no repository is named "", and auditing one
+    under that name reads nothing the listing meant (#578).
+    """
+    full_name = item.get("full_name") if isinstance(item, dict) else None
+    return (isinstance(full_name, str) and full_name != ""
             and "archived" in item and "fork" in item)
 
 
@@ -592,11 +597,16 @@ def is_settings_mapping(doc, branch: str) -> bool:
     empty name, so it declares nothing that can be enforced (#563). Each may
     be absent, and null or empty where the reads allow it. Anything else made
     declared_contexts(), entry_findings() or audit_repo() raise, or read a
-    string as a list of one-letter contexts (#538).
+    string as a list of one-letter contexts (#538). Absent and null
+    `branches` declare nothing; any other value that isn't a list, `0`, `{}`,
+    `""` and `false` included, is a fault: read with `or []`, they declared
+    nothing too (#578).
     """
     if not isinstance(doc, dict):
         return False
-    entries = doc.get("branches") or []
+    entries = doc.get("branches")
+    if entries is None:
+        entries = []
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         return False
     for entry in entries:
