@@ -5683,7 +5683,9 @@ def substitution_depth(text: str, heredoc: bool = False) -> int:
             if not is_heredoc:
                 _, comment = context_scan(part)
                 if comment is not None:
-                    scanning = part[:comment]
+                    open_end, _, _ = nested_walk(part[:comment])
+                    if subscript_depth(open_end) == 0:
+                        scanning = part[:comment]
             for kind, start, stop in substitutions(scanning, is_heredoc):
                 if kind in "$`<>":
                     inner.append((scanning[start:stop], False))
@@ -5936,7 +5938,12 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             # in a `<(...)` nothing reads to the log, only those that send
             # their own stdout to stderr or a standard stream.
             body = text[start:stop]
-            for m, end in logged_prints(body):
+            token = PRINTS_DEPTH.set(PRINTS_DEPTH.get() + 1)
+            try:
+                body_prints = logged_prints(body)
+            finally:
+                PRINTS_DEPTH.reset(token)
+            for m, end in body_prints:
                 if not read and not (sends(start + m.start(1), start + end)
                                      and to_std_stream(body[m.start(1):end])):
                     continue
@@ -10474,10 +10481,14 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 uses: Uses) -> list[dict]:
     checker = Checker(body, siblings if siblings is not None else [body], entries, set())
     findings = []
+    tight = tight_lines(body.lines) if "<" in "\n".join(body.lines) or "\\" in "\n".join(body.lines) else {}
     deep = sorted({
         unit.index
         for unit in checker.units
-        if unit.lang in ("sh", "sh-heredoc") and substitution_depth(unit.text, unit.lang == "sh-heredoc") > SUBSTITUTION_DEPTH
+        if unit.lang in ("sh", "sh-heredoc") and (
+            substitution_depth(unit.text, unit.lang == "sh-heredoc") > SUBSTITUTION_DEPTH
+            or (unit.text in tight and substitution_depth(tight[unit.text][0]) > SUBSTITUTION_DEPTH)
+        )
     })
     for index in deep:
         findings.append(finding(
