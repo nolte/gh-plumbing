@@ -39,4 +39,19 @@ The defect class is "release text reaches its only prose check at the irreversib
 
 ## Findings
 
-(filled after the diff review)
+Reviewed head 72b3612 (security-briefed read-only review, general-purpose agent; stat 6 files +514/-1). Nothing blocking.
+
+| Finding | Severity | Triage |
+|---|---|---|
+| No `timeout-minutes` on the new steps; a hung `vale sync` holds the serialised drafter queue | non-blocking | fixed in lane, 66c2fe7 (5 min per step, test `test_new_steps_are_bounded_in_time`) |
+| Exit test only refused `exit 1` | nit | fixed in lane, 66c2fe7 (every code exit must be 0; mutation `exit 2` turns it red) |
+| `GH_TOKEN` in the env while `vale sync` fetches the caller's packages | non-blocking | accepted: same pattern as the publish gate (`reusable-release-publish.yml:997-1049`); Vale scripts can't read env (Tengo modules text/fmt/math/vale only); new is the frequency (every develop push) — stated in Risk notes |
+| Extra caller checkout on every push, even without `.vale.ini` | non-blocking | accepted, stated in Risk notes |
+| Suggested fix command quotes the tag with `'...'` | nit | accepted: tag editable only with write access; publish gate prints the same |
+| `neutralise` lets a mid-message `::cmd::` after LF through | nit | accepted: needs a caller-written rule; last step of the job; same as publish gate; masking guard clean |
+| `.vale.ini` symlink out of the workspace gives an empty-result warning | nit | accepted, cosmetic |
+
+Deviation: P2 (two doc paragraphs) was written by the orchestrator, not `audience-doc-author` (that agent needs an audience artifact; the change is two paragraphs). Checks: mkdocs --strict 0, Vale EN 0 errors.
+
+Verification on 66c2fe7: pytest drafter+publish Vale+checkout tests 64 passed; masking guard rc 0; checkout guard rc 0; actionlint rc 0 with CI's `workflow_(repository|sha)` ignore. Not run: ShellCheck locally (not installed; actionlint's ShellCheck pass runs in CI); a real runner run.
+
