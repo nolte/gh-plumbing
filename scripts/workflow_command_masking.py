@@ -3699,6 +3699,16 @@ def context_scan(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
     return open_, cut
 
 
+def _escaped_at(text: str, pos: int) -> bool:
+    """Whether the character at `pos` is escaped by an odd number of backslashes before it."""
+    slashes = 0
+    i = pos - 1
+    while i >= 0 and text[i] == "\\":
+        slashes += 1
+        i -= 1
+    return bool(slashes % 2)
+
+
 def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None, int]:
     """`context_scan`, and the fewest contexts open at any point of the text (`stack`'s own count at most)."""
     open_ = list(stack)
@@ -3738,7 +3748,10 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
                 open_.append(text[i + 1])
                 kinds.append("sub" if text[i + 1] == "(" else None)
                 i += 1
-        elif c == "#" and top != "{" and (i == 0 or (text[i - 1] in " \t;&|()" and closed_subst_at != i - 1)):
+        elif c == "#" and top != "{" and (
+            i == 0 or (text[i - 1] in " \t;&|()" and not _escaped_at(text, i - 1)
+                       and closed_subst_at != i - 1)
+        ):
             return tuple(open_), i, low  # a comment to the line end: what is open stays open
         elif text.startswith("$'", i):
             open_.append("$'")
@@ -5633,6 +5646,12 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
             continue
         if quote == "'":
             quote = None if c == "'" else quote
+        elif quote == "$'":
+            quote = None if c == "'" else quote
+        elif quote is None and not heredoc and text.startswith("$'", i):
+            quote = "$'"
+            i += 2
+            continue
         elif text.startswith("$(", i) or (quote is None and not heredoc and text.startswith(("<(", ">("), i)):
             stop = _skip_balanced(text, i + 2, "(", ")")
             closed = text[stop - 1:stop] == ")" and stop > i + 2
@@ -5647,7 +5666,7 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
             continue
         elif quote == '"':
             quote = None if c == '"' else quote
-        elif c in "'\"" and not heredoc:
+        elif c in "'\"" and not heredoc and quote is None:
             quote = c
         i += 1
     return out
