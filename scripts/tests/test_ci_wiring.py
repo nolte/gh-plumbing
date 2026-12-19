@@ -21,6 +21,7 @@ def _wired():
         args = (job.get("with") or {})
         if args.get("working-directory") != "scripts":
             continue
+        # Filter options are refused below, so a non-option token is a path.
         wired.update(a for a in str(args.get("pytest-args", "")).split()
                      if not a.startswith("-"))
     return wired
@@ -28,6 +29,11 @@ def _wired():
 
 def test_every_test_module_runs_in_a_job():
     wired = _wired()
+    args = " ".join(str((j.get("with") or {}).get("pytest-args", ""))
+                    for j in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"].values())
+    # Deselecting filters hide tests without naming a file; refuse them here.
+    assert not {"-k", "--deselect", "--ignore", "--ignore-glob"} & {
+        a.split("=", 1)[0] for a in args.split()}, "filter options hide tests from this guard"
     if "tests" in wired:  # a job running the whole directory covers them all
         return
     unwired = sorted(f"tests/{p.name}" for p in TESTS.glob("test_*.py")
@@ -40,6 +46,6 @@ def test_every_test_module_runs_in_a_job():
 def test_every_wired_module_exists():
     # The other direction: a renamed or deleted file left in pytest-args
     # fails the job with "file not found", but only once a pull request runs it.
-    missing = sorted(a for a in _wired()
-                     if a.startswith("tests/") and not (ROOT / "scripts" / a).exists())
-    assert missing == []
+    missing = sorted(a for a in _wired() if a.startswith("tests/")
+                     and not (ROOT / "scripts" / a.split("::", 1)[0]).exists())
+    assert missing == [], f"{', '.join(missing)} named in {WORKFLOW.name} but missing"

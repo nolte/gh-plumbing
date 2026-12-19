@@ -98,8 +98,10 @@ def test_the_runner_matrix_labels_are_read():
     text = (WORKFLOWS / "reusable-tf-lint.yaml").read_text(encoding="utf-8")
     lists = outer.findall(text)
     assert len(lists) == 1
-    labels = [(m["depName"], m["currentValue"]) for m in inner.finditer(lists[0])]
-    assert sorted(labels) == [("macos", "26"), ("ubuntu", "26.04"), ("windows", "2025")]
+    hits = list(inner.finditer(lists[0]))
+    # Families only: Renovate raises the version, as with the annotations above.
+    assert sorted(m["depName"] for m in hits) == ["macos", "ubuntu", "windows"]
+    assert all(re.fullmatch(r"\d+(\.\d+)*", m["currentValue"]) for m in hits)
 
 
 def test_no_workflow_runs_on_a_latest_label():
