@@ -3729,6 +3729,9 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
         if c == "\\":
             i += 2
             continue
+        if c == "$" and text.startswith("$$", i):
+            i += 2
+            continue
         if top == "$'":
             if c == "'":
                 open_.pop()
@@ -3757,6 +3760,10 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
             open_.append("$'")
             kinds.append(None)
             i += 1
+        elif c in "@*+?!" and text.startswith("(", i + 1):
+            open_.append("(")
+            kinds.append("pattern")
+            i += 1
         elif text.startswith(("$(", "<(", ">(", "${"), i):
             open_.append(text[i + 1])
             kinds.append("sub" if text[i + 1] == "(" else None)
@@ -3770,7 +3777,7 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
                 kinds.append("paren")
             else:
                 open_.pop()
-                if kinds.pop() == "sub":
+                if kinds.pop() in ("sub", "pattern"):
                     closed_subst_at = i
         elif top == "{" and c == "}":
             open_.pop()
@@ -5646,6 +5653,9 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
             continue
         if quote == "'":
             quote = None if c == "'" else quote
+        elif c == "$" and text.startswith("$$", i):
+            i += 2
+            continue
         elif quote == "$'":
             quote = None if c == "'" else quote
         elif quote is None and not heredoc and text.startswith("$'", i):
@@ -5681,11 +5691,17 @@ def substitution_depth(text: str, heredoc: bool = False) -> int:
         for part, is_heredoc in parts:
             scanning = part
             if not is_heredoc:
-                _, comment = context_scan(part)
-                if comment is not None:
-                    open_end, _, _ = nested_walk(part[:comment])
+                start = 0
+                while True:
+                    _, comment = context_scan(part[start:])
+                    if comment is None:
+                        break
+                    at = start + comment
+                    open_end, _, _ = nested_walk(part[:at])
                     if subscript_depth(open_end) == 0:
-                        scanning = part[:comment]
+                        scanning = part[:at]
+                        break
+                    start = at + 1
             for kind, start, stop in substitutions(scanning, is_heredoc):
                 if kind in "$`<>":
                     inner.append((scanning[start:stop], False))
