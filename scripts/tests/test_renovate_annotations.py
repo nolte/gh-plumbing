@@ -13,22 +13,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-# Every pin the comment manager must see, as (file, depName, currentValue).
+# Every pin the comment manager must see, as (file, depName). The version is
+# left out on purpose: Renovate raises it, so a pinned value here goes stale
+# with the first bump and fails a test that guards the manager, not the pin.
 EXPECTED_ANNOTATIONS = sorted([
-    (".github/workflows/reusable-docs-freshness.yaml", "python", "3.14"),
-    (".github/workflows/reusable-mkdocs-build.yaml", "python", "3.14"),
-    (".github/workflows/reusable-mkdocs.yaml", "python", "3.14"),
-    (".github/workflows/reusable-nodejs-coverage.yaml", "node", "24"),
-    (".github/workflows/reusable-pr-lint.yaml", "python", "3.14"),
-    (".github/workflows/reusable-python-coverage.yaml", "python", "3.14"),
-    (".github/workflows/reusable-release-archive.yml", "go-task/task", "3.52.0"),
-    (".github/workflows/reusable-shellcheck.yaml", "koalaman/shellcheck", "0.11.0"),
-    (".github/workflows/reusable-spelling-vale.yaml", "vale-cli/vale", "3.15.2"),
-    (".github/workflows/reusable-tf-lint.yaml", "terraform-linters/tflint", "v0.44.1"),
-    ("docs/de/workflows/pr-lint.md", "python", "3.14"),
-    ("docs/de/workflows/release-archive.md", "go-task/task", "3.52.0"),
-    ("docs/en/workflows/pr-lint.md", "python", "3.14"),
-    ("docs/en/workflows/release-archive.md", "go-task/task", "3.52.0"),
+    (".github/workflows/reusable-docs-freshness.yaml", "python"),
+    (".github/workflows/reusable-mkdocs-build.yaml", "python"),
+    (".github/workflows/reusable-mkdocs.yaml", "python"),
+    (".github/workflows/reusable-nodejs-coverage.yaml", "node"),
+    (".github/workflows/reusable-pr-lint.yaml", "python"),
+    (".github/workflows/reusable-python-coverage.yaml", "python"),
+    (".github/workflows/reusable-release-archive.yml", "go-task/task"),
+    (".github/workflows/reusable-shellcheck.yaml", "koalaman/shellcheck"),
+    (".github/workflows/reusable-spelling-vale.yaml", "vale-cli/vale"),
+    (".github/workflows/reusable-tf-lint.yaml", "terraform-linters/tflint"),
+    ("docs/de/workflows/pr-lint.md", "python"),
+    ("docs/de/workflows/release-archive.md", "go-task/task"),
+    ("docs/en/workflows/pr-lint.md", "python"),
+    ("docs/en/workflows/release-archive.md", "go-task/task"),
 ])
 
 
@@ -66,8 +68,10 @@ def _annotation_hits():
 
 def test_every_annotated_pin_is_read():
     hits = _annotation_hits()
-    found = sorted((name, m["depName"], m["currentValue"]) for name, m in hits)
+    found = sorted((name, m["depName"]) for name, m in hits)
     assert found == EXPECTED_ANNOTATIONS
+    # The manager must still read a version, or Renovate has nothing to raise.
+    assert all(re.fullmatch(r"v?\d+(\.\d+)*", m["currentValue"]) for _, m in hits)
 
 
 def test_no_renovate_comment_goes_unread():
