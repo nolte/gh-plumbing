@@ -37,6 +37,14 @@ A repository without a published release needs a comparison baseline. release-dr
 
 The reusable passes `from` to release-drafter only while every release of the repository is a draft or a prerelease, or there is none. After the first full release it ignores the input, and the last release is the baseline again, so you can leave the line in place. The check looks at the releases only, not at your release-drafter configuration: a repository that sets `include-pre-releases`, `prerelease`, `filter-by-commitish`, or `tag-prefix` may have release-drafter select its last release differently, and then `from` is passed or dropped at the wrong time.
 
+After each update, the workflow checks the draft notes with the same pinned
+Vale that the publish gate uses, at error level. It only warns: a finding
+shows up as an annotation on the release-drafter run, with the
+`gh release edit` command to fix the draft, and never fails the run. The
+publish gate still refuses notes with Vale errors, so fix them before you
+dispatch the publish. A repository without a `.vale.ini` in its root skips
+the check.
+
 ### Probot
 
 ```yaml title=".github/release-drafter.yml"
