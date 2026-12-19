@@ -285,6 +285,8 @@ jobs:
       - name: Check out the repository for its Vale configuration
         id: checkout
         continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -298,6 +300,8 @@ jobs:
       - name: Check out gh-plumbing at the pinned commit
         if: ${{ hashFiles('.vale.ini') != '' }}
         continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -312,6 +316,8 @@ jobs:
         id: vale
         if: ${{ hashFiles('.vale.ini') != '' }}
         continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
         uses: ./.gh-plumbing/actions/setup-vale
         with:
           version-file: .gh-plumbing/.vale-version
@@ -324,6 +330,8 @@ jobs:
       # where the gate would block, and on nothing softer.
       - name: Check the draft notes with Vale
         continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.token }}
           REPO: ${{ github.repository }}

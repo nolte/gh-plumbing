@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import pathlib
 import subprocess
 
@@ -286,7 +287,17 @@ def test_check_reads_the_drafters_release_id():
     assert env["VALE_OUTCOME"] == "${{ steps.vale.outcome }}"
     assert env["VALE_RESULT"] == "${{ steps.vale.outputs.result }}"
     assert "--minAlertLevel=error" in step(CHECK)["run"]
-    assert "exit 1" not in step(CHECK)["run"]
+    # Every exit is 0: the check warns, it never fails the drafter.
+    code = "\n".join(line for line in step(CHECK)["run"].splitlines()
+                     if not line.lstrip().startswith("#"))
+    assert set(re.findall(r"\bexit\b\s*(\S*)", code)) == {"0"}
+
+
+def test_new_steps_are_bounded_in_time():
+    for name in (CHECK, "Install Vale (checksum-verified)",
+                 "Check out gh-plumbing at the pinned commit",
+                 "Check out the repository for its Vale configuration"):
+        assert step(name)["timeout-minutes"] == 5
 
 
 def test_job_permissions_are_unchanged():
