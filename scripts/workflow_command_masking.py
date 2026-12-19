@@ -3715,6 +3715,8 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
     kinds: list[str | None] = [None] * len(open_)
     closed_subst_at = -1
     low = len(open_)
+    in_cond = False
+    regex_cond = False
     i = 0
     while i < len(text):
         c = text[i]
@@ -3751,6 +3753,23 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
                 open_.append(text[i + 1])
                 kinds.append("sub" if text[i + 1] == "(" else None)
                 i += 1
+        elif c == "[" and not in_cond and text.startswith("[[", i) \
+                and (i == 0 or text[i - 1] in " \t;&|()") \
+                and (i + 2 == len(text) or text[i + 2] in " \t"):
+            in_cond, regex_cond = True, False
+            i += 1
+        elif c == "]" and in_cond and text.startswith("]]", i) \
+                and (i == 0 or text[i - 1] in " \t;&|()"):
+            in_cond, regex_cond = False, False
+            i += 1
+        elif in_cond and not regex_cond and c == "=" and text.startswith("=~", i) \
+                and (i == 0 or text[i - 1] in " \t") \
+                and (i + 2 == len(text) or text[i + 2] in " \t"):
+            regex_cond = True
+            i += 1
+        elif regex_cond and c == "(":
+            open_.append("(")
+            kinds.append("pattern")
         elif c == "#" and top != "{" and (
             i == 0 or (text[i - 1] in " \t;&|()" and not _escaped_at(text, i - 1)
                        and closed_subst_at != i - 1)
@@ -10498,14 +10517,26 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
     checker = Checker(body, siblings if siblings is not None else [body], entries, set())
     findings = []
     tight = tight_lines(body.lines) if "<" in "\n".join(body.lines) or "\\" in "\n".join(body.lines) else {}
-    deep = sorted({
-        unit.index
-        for unit in checker.units
-        if unit.lang in ("sh", "sh-heredoc") and (
-            substitution_depth(unit.text, unit.lang == "sh-heredoc") > SUBSTITUTION_DEPTH
-            or (unit.text in tight and substitution_depth(tight[unit.text][0]) > SUBSTITUTION_DEPTH)
-        )
-    })
+    carry: tuple[str, ...] = ()
+    deep = set()
+    for unit in checker.units:
+        if unit.lang not in ("sh", "sh-heredoc"):
+            carry = ()
+            continue
+        if unit.lang == "sh-heredoc":
+            carry = ()
+            if substitution_depth(unit.text, True) > SUBSTITUTION_DEPTH or (
+                    unit.text in tight and substitution_depth(tight[unit.text][0]) > SUBSTITUTION_DEPTH):
+                deep.add(unit.index)
+            continue
+        prefix = "".join(CONTEXT_OPENER[c] for c in carry)
+        measured = prefix + unit.text
+        if substitution_depth(measured) > SUBSTITUTION_DEPTH or (
+                unit.text in tight
+                and substitution_depth(prefix + tight[unit.text][0]) > SUBSTITUTION_DEPTH):
+            deep.add(unit.index)
+        carry = context_scan(unit.text, carry)[0]
+    deep = sorted(deep)
     for index in deep:
         findings.append(finding(
             body.path, body.first_line + index, body.step,

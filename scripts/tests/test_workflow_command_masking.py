@@ -9181,3 +9181,20 @@ def test_issue_601_ansi_c_quoted_substitution_text_stays_literal():
     body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
     found = guard.audit_body(body, entries=())
     assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def test_issue_601_regex_group_hash_stays_in_the_regex_word():
+    deep = "x=$(" * 65 + 'echo "prefix $VALUE" >&2' + ")" * 65
+    line = "[[ foo =~ (foo)#$(" + deep + ") ]] || true"
+    assert guard.context_scan("[[ foo =~ (foo)#abc ]]") == ((), None)
+    assert guard.substitution_depth(line) > guard.SUBSTITUTION_DEPTH
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def test_issue_601_multiline_single_quoted_depth_text_stays_literal():
+    lines = [": '", "x=$(" * 65 + "true" + ")" * 65, "'"]
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    found = guard.audit_body(body, entries=())
+    assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
