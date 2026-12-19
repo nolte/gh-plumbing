@@ -9093,7 +9093,33 @@ def test_issue_601_print_at_the_depth_limit_is_still_found():
     line = "x=$(" * 64 + 'echo "prefix $VALUE" >&2' + ")" * 64
     body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
     found = guard.audit_body(body, entries=())
-    assert any(f["message"] and "VALUE" in str(f) for f in found)
+    assert any(f["message"].startswith("`VALUE`") for f in found)
+
+
+def test_issue_601_deep_substitution_on_a_tightly_joined_line_is_refused():
+    deep = "x=$(" * 65 + 'echo "prefix $VALUE" >&2' + ")" * 65
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["x=\\", "#$(" + deep + ")"], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["line"] == 1 and f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def test_issue_601_deep_substitution_inside_an_array_subscript_is_refused():
+    deep = "x=$(" * 65 + 'echo "prefix $VALUE" >&2' + ")" * 65
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["declare -A a", "a[ #$(" + deep + ")]=value"], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["line"] == 2 and f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+@pytest.mark.parametrize("line", [
+    "cat <(" * 300 + 'echo "$VALUE" >&2' + ")" * 300,
+    "true > >(" * 300 + 'echo "$VALUE" >&2' + ")" * 300,
+])
+def test_issue_601_deep_process_substitution_is_refused_not_recursed(line):
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["message"].startswith("`<deep substitution>`") for f in found)
 
 
 def test_issue_601_a_comment_does_not_poison_the_memo_for_a_shallow_print():
