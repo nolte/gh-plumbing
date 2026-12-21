@@ -150,6 +150,13 @@
       ],
       "groupName": "vale",
       "groupSlug": "vale"
+    },
+    {
+      "description": "Hold release-drafter/release-drafter on v6. The v7 line drops the disable-releaser and disable-autolabeler inputs (present in v7.0.0, gone by v7.11.0), which reusable-release-drafter-autolabel.yml needs to label a pull request without rewriting the draft, and adds a token input next to the GITHUB_TOKEN environment variable the workflows pass. The newer lines also resolve an _extends target relative to .github/ on their own (documented for v7.11.0, observed on v8.0.0), so the documented pointer gh-plumbing:.github/commons-release-drafter.yml ends at .github/.github/commons-release-drafter.yml and every run fails with a 404. The v8 bump (#622) broke both reusable workflows for this repository and every consumer and was reverted. Remove this rule in the pull request that migrates the autolabel step, the token handling and the pointers of all consumers.",
+      "matchPackageNames": [
+        "release-drafter/release-drafter"
+      ],
+      "allowedVersions": "<7.0.0"
     }
   ]
 }
