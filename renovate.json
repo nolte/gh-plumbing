@@ -150,6 +150,13 @@
       ],
       "groupName": "vale",
       "groupSlug": "vale"
+    },
+    {
+      "description": "Hold release-drafter/release-drafter below v8. v8.0.0 resolves an _extends target relative to .github/ on its own, so the documented pointer gh-plumbing:.github/commons-release-drafter.yml ends at .github/.github/commons-release-drafter.yml and every run fails with a 404; it also drops the disable-releaser input that keeps reusable-release-drafter-autolabel.yml from rewriting the draft. The bump (#622) broke both reusable workflows for this repository and every consumer and was reverted. Remove this rule in the pull request that migrates the pointers of all consumers and the autolabel step to v8.",
+      "matchPackageNames": [
+        "release-drafter/release-drafter"
+      ],
+      "allowedVersions": "<8.0.0"
     }
   ]
 }
