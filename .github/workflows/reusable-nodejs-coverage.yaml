@@ -10,7 +10,7 @@ on:
         # Concrete rather than "lts/*": that alias moves whenever a new LTS is
         # promoted, so a green pipeline can turn red without any commit.
         # renovate: datasource=github-releases depName=node packageName=actions/node-versions versioning=node extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
-        default: "24"
+        default: "26"
       working-directory:
         description: Directory the install and test commands run in.
         required: false
