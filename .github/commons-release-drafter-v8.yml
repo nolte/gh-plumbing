@@ -1,0 +1,28 @@
+---
+# release-drafter v8 form of the portfolio-wide commons. Extend this file from
+# a repository whose release-drafter workflows call the gh-plumbing reusables
+# at a version that runs release-drafter v8:
+# `_extends: gh-plumbing:.github/commons-release-drafter-v8.yml`.
+#
+# It exists because one `change-template` cannot serve both versions. v8
+# refuses to run with the unprefixed change variables (`$TITLE`, `$NUMBER`,
+# `$AUTHOR`), and v6 doesn't know the `$CHANGE_*` ones and prints them into
+# the notes as written. Consumers pin the reusable workflows by tag or commit
+# but read this configuration from gh-plumbing's default branch, so the two
+# don't change together: both files must exist until every consumer has moved
+# to a v8 reusable.
+#
+# Everything else is inherited. Edit categories, the version resolver and the
+# autolabeler in commons-release-drafter.yml only; this file carries nothing
+# but the keys whose syntax differs on v8.
+
+# The leading `/` starts at the repository root. Without it release-drafter v8
+# resolves the target against this file's directory when it reads the chain
+# inside gh-plumbing itself.
+_extends: /.github/commons-release-drafter.yml
+
+# Renders the same line as the v6 template in commons-release-drafter.yml:
+# the escaped title in a code span, `#<number>`, and the pull request's author
+# without co-authors. Keep the two in step. `change-title-escapes` is
+# inherited and applies to `$CHANGE_TITLE`.
+change-template: '- `$CHANGE_TITLE` ($CHANGE_REFERENCE) @$CHANGE_AUTHOR'

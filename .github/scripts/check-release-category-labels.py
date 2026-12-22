@@ -14,6 +14,14 @@ Predicate: no label in any `categories[*].labels` or
 `labelPRBasedOnFilePath` in commons-boring-cyborg.yml. The selector is the
 whole path-label map, so an area label added to boring-cyborg later is covered
 without anyone listing it here.
+
+commons-release-drafter-v8.yml extends that file for callers on release-drafter
+v8 and replaces only the keys whose syntax differs there. A key it sets
+replaces the inherited one as a whole, so `categories` or `version-resolver`
+in it would take the v8 callers past the predicate above. Second predicate:
+when that file exists, it sets none of `categories`, `version-resolver`,
+`autolabeler` and `exclude-labels`; commons-release-drafter.yml stays the only
+place that decides which labels select a category.
 """
 
 import sys
@@ -22,6 +30,8 @@ from pathlib import Path
 import yaml
 
 DRAFTER = Path(".github/commons-release-drafter.yml")
+DRAFTER_V8 = Path(".github/commons-release-drafter-v8.yml")
+INHERITED_ONLY = ("categories", "version-resolver", "autolabeler", "exclude-labels")
 CYBORG = Path(".github/commons-boring-cyborg.yml")
 
 
@@ -46,7 +56,26 @@ def findings(drafter: Path, areas: set[str]) -> list[str]:
     return out
 
 
+def overrides(drafter_v8: Path) -> list[str]:
+    if not drafter_v8.exists():
+        return []
+    data = yaml.safe_load(drafter_v8.read_text()) or {}
+    return [key for key in INHERITED_ONLY if key in data]
+
+
 def main() -> int:
+    status = 0
+    overridden = overrides(DRAFTER_V8)
+    if overridden:
+        print(
+            f"{DRAFTER_V8}: must inherit these keys from {DRAFTER}, not set them "
+            "-- a key set here replaces the checked one for every caller on "
+            "release-drafter v8:",
+            file=sys.stderr,
+        )
+        for key in overridden:
+            print(f"  {key}", file=sys.stderr)
+        status = 1
     errors = findings(DRAFTER, area_labels(CYBORG))
     if errors:
         print(
@@ -57,8 +86,8 @@ def main() -> int:
         )
         for e in errors:
             print(f"  {e}", file=sys.stderr)
-        return 1
-    return 0
+        status = 1
+    return status
 
 
 if __name__ == "__main__":
