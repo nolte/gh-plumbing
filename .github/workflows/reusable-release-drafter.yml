@@ -407,7 +407,21 @@ jobs:
           # and the publish gate for the same text.
           notes=draft-notes.vale.md
           trap 'rm -f "$notes"' EXIT
-          printf '%s\n' "$body" > "$notes"
+          # The same stand-in as the publish gate (#630), so this check warns
+          # where the gate would block and nowhere else: a bot's handle is an
+          # identifier, not prose. release-drafter writes
+          # `@[renovate[bot]](https://github.com/apps/renovate)`, and a style
+          # that knows the product name reports the handle's spelling on every
+          # entry the bot authored. In the copy Vale reads, the plain word `bot`
+          # stands in for such a handle; the draft itself is not touched. Keep
+          # the two expressions identical to the gate's
+          # (tests/test_release_drafter_vale.py compares them).
+          bot_handles() {
+            sed -E \
+              -e 's/@\[[A-Za-z0-9-]+\[bot\]\]\(https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\)/bot/g' \
+              -e 's/(^|[ (,])@[A-Za-z0-9-]+\[bot\]/\1bot/g'
+          }
+          printf '%s\n' "$body" | bot_handles > "$notes"
 
           # Vale exits 1 for findings and 2 when it can't run; the two mean
           # different things to the reader of the warning.

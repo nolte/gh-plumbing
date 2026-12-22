@@ -27,6 +27,7 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "reusable-release-drafter.yml"
+PUBLISH = REPO_ROOT / ".github" / "workflows" / "reusable-release-publish.yml"
 CHECK = "Check the draft notes with Vale"
 
 GH_STUB = """#!/usr/bin/env bash
@@ -38,6 +39,7 @@ exit "$STUB_GH_EXIT"
 VALE_STUB = """#!/usr/bin/env bash
 echo "vale $*" >> "$STUB_LOG"
 if [[ "$1" == "sync" ]]; then exit "$STUB_SYNC_EXIT"; fi
+cp "$2" "$STUB_SEEN"
 printf '%s\\n' "$STUB_VALE_OUT"
 exit "$STUB_CHECK_EXIT"
 """
@@ -86,6 +88,7 @@ def run(tmp_path):
             "VALE_OUTCOME": outcome,
             "VALE_RESULT": result,
             "STUB_LOG": str(log),
+            "STUB_SEEN": str(tmp_path / "seen.md"),
             "STUB_RELEASE": json.dumps({"id": 4242, "tag_name": tag, "body": body, "draft": True}),
             "STUB_GH_EXIT": str(gh_exit),
             "STUB_SYNC_EXIT": str(sync),
@@ -175,6 +178,49 @@ def test_vale_output_is_neutralised(run):
     assert "\r" not in proc.stdout
     assert "##[" not in proc.stdout
     assert "x?::error::forged #?[error]forged" in proc.stdout
+
+
+# --- bot handles are read as the publish gate reads them (#630) -------------
+
+
+@pytest.mark.parametrize(
+    ("line", "seen"),
+    [
+        (
+            "- `chore(deps): update x` (#1) @[renovate[bot]](https://github.com/apps/renovate)",
+            "- `chore(deps): update x` (#1) bot",
+        ),
+        ("- `chore(deps): update x` (#1) @dependabot[bot]", "- `chore(deps): update x` (#1) bot"),
+        (
+            "Thanks (@renovate[bot], @[github-actions[bot]](https://github.com/apps/github-actions))",
+            "Thanks (bot, bot)",
+        ),
+        # Left alone: a link destination that is no App page, a human handle.
+        ("@[renovate[bot]](https://example.com/apps/renovate)", "@[renovate[bot]](https://example.com/apps/renovate)"),
+        ("- `fix: y` (#2) @nolte", "- `fix: y` (#2) @nolte"),
+    ],
+)
+def test_vale_does_not_read_a_bot_handle(run, tmp_path, line, seen):
+    proc, _ = run(body=f"## Changes\n\n{line}\n")
+    assert proc.returncode == 0
+    assert (tmp_path / "seen.md").read_text(encoding="utf-8") == f"## Changes\n\n{seen}\n"
+
+
+def bot_handle_expressions(run_body: str) -> list[str]:
+    [body] = re.findall(r"bot_handles\(\) \{\n(.*?)\n\s*\}", run_body, flags=re.S)
+    return re.findall(r"-e '([^']*)'", body)
+
+
+def test_bot_handle_stand_in_matches_the_publish_gate():
+    # This check is only worth its warning while it reads the notes the way
+    # the gate does: a difference warns on text the gate accepts, or stays
+    # quiet on text it refuses.
+    publish = yaml.safe_load(PUBLISH.read_text(encoding="utf-8"))
+    [gate] = [s for job in publish["jobs"].values() for s in job.get("steps", [])
+              if s.get("name") == "Check the release notes with Vale"]
+    here = bot_handle_expressions(step(CHECK)["run"])
+    assert len(here) == 2
+    assert here == bot_handle_expressions(gate["run"])
 
 
 # --- skips -----------------------------------------------------------------
