@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `gh-plumbing` is a **configuration-only** repository (no application code). It centralizes two kinds of assets so downstream GitHub projects can consume them and avoid boilerplate:
 
-1. **Reusable GitHub Actions workflows** — `.github/workflows/reusable-*.y{a}ml`, called from other repos via `uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@develop`.
+1. **Reusable GitHub Actions workflows** — `.github/workflows/reusable-*.y{a}ml`, called from other repos via `uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<tag or commit SHA>`. Downstream repos pin a release tag or a commit, not `@develop`; a workflow change reaches a consumer only when it bumps that pin.
 2. **Shared Probot / tool configurations** — `.github/commons-*.yml` (consumed via Probot's `_extends:` mechanism) and `renovate-configs/common.json` (consumed via `github>nolte/gh-plumbing//renovate-configs/common`).
 
 Changes here propagate automatically to every repo that references them. Treat every edit as a public API change.
@@ -49,7 +49,7 @@ Non-reusable workflows (`build-static-tests.yaml`, `release-cd-refresh-master.ym
 
 ### Shared Probot configs (`_extends`)
 
-`.github/settings.yml`, `.github/boring-cyborg.yml`, `.github/release-drafter.yml` each use `_extends: gh-plumbing:.github/commons-<name>.yml`. Downstream repos do the same. Editing a `commons-*.yml` file changes behavior for every consumer — the local `settings.yml` / `boring-cyborg.yml` / `release-drafter.yml` only contain repo-specific overrides.
+`.github/settings.yml` and `.github/boring-cyborg.yml` each use `_extends: gh-plumbing:.github/commons-<name>.yml`. `.github/release-drafter.yml` uses `_extends: gh-plumbing:/.github/commons-release-drafter-v8.yml`: release-drafter v8 needs the `-v8` file, and the leading `/` because it resolves a relative same-repository target against the extending file's directory. Downstream repos do the same without the leading `/` (`gh-plumbing:.github/commons-release-drafter-v8.yml` on a v8 reusable, `commons-release-drafter.yml` while their pin still runs v6). A `commons-*.yml` file is read from this repository's default branch on every run, whatever reusable version the consumer pins, so editing one changes behavior for every consumer at once — the local `settings.yml` / `boring-cyborg.yml` / `release-drafter.yml` only contain repo-specific overrides.
 
 ### Docs composition
 
