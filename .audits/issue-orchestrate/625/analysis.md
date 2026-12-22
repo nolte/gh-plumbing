@@ -126,6 +126,10 @@ P1 → P2 → P3 → P4
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| v8 rejects `$TITLE`/`$NUMBER`/`$AUTHOR` in `change-template` | specialist result (P1) | plan revision 1, fixed by P1b | `packages/core/src/config/merge-input-and-config.ts:231-246` @ 219950e | none |
+| category-label guard and its pre-commit hook didn't see the `-v8` file | specialist result (P1b) | fixed directly | scratch copy with `categories: []` in the `-v8` file: rc=1 after the fix; `.pre-commit-config.yaml:23` | none |
+| `AUDIENCES.md:143` revisit trigger (new `commons-*.yml`) fires | specialist result (P3) | noted in Risk / rollout notes; artifact owned by `audience-identify`, fails (a) | `AUDIENCES.md:143` | none |
+| v8 logs deprecation warnings for `categories[*].labels`, `exclude-labels`, top-level `version-resolver` | specialist result (P1) | noted in Risk / rollout notes; rewriting them would break v6 callers of the base file, fails (b) | `parse-categories.ts:105-112,223-233` @ 219950e | none |
 
 ## Plan revision 1 (2026-12-22, operator answer "Zweite Commons-Datei")
 
@@ -138,3 +142,6 @@ P1 → P2 → P3 → P4
 ## Dispatch log
 
 2026-12-22 P1 dispatched to general-purpose applying nolte-shared:cicd-pipeline-design — three files patched (both reusables on v8.0.0 with `with: token`, own pointer absolute); hypotheses 1-4 confirmed; refutation: `change-template` rejected by v8 (see Plan revision 1); actionlint rc=0 (shellcheck integration not run), pytest 1 failed (known baseline) / 5912 passed, pre-commit rc=0.
+2026-12-22 P1b dispatched to general-purpose applying nolte-shared:cicd-pipeline-design — `.github/commons-release-drafter-v8.yml` added, own pointer switched, commons comments reworded; chain resolution confirmed with the upstream functions for gh-plumbing (push, pull_request) and a consumer; pytest -k "drafter or commons or release": 156 passed; not run against the API (P4).
+2026-12-22 P2 dispatched to nolte-shared:renovate-config-author — hold rule removed; `renovate-config-validator --strict` exit 0; extract reads both pins as `release-drafter/release-drafter` v8.0.0; lookup dry-run and same-branch grouping NOT run (no token).
+2026-12-22 P3 dispatched to nolte-shared:audience-doc-author — en/de `docs/*/workflows/release.md`: v8 pointer, pin/pointer table, upgrade section, second include tab; vale 3.15.2 (not the pinned 3.32.0) 0 errors; `mkdocs build --strict` rc=0 with unpinned local versions.
