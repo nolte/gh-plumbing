@@ -131,18 +131,29 @@ def test_clean_notes_pass(run):
     [
         (
             "- `chore(deps): update x` (#1) @[renovate[bot]](https://github.com/apps/renovate)",
-            "- `chore(deps): update x` (#1) `@renovate[bot]`",
+            "- `chore(deps): update x` (#1) ",
         ),
-        ("- `chore(deps): update x` (#1) @dependabot[bot]", "- `chore(deps): update x` (#1) `@dependabot[bot]`"),
-        ("Thanks (@renovate[bot], @[github-actions[bot]](https://github.com/apps/github-actions))",
-         "Thanks (`@renovate[bot]`, `@github-actions[bot]`)"),
-        # Left alone: a human handle, an `@` inside a code span, an address.
+        ("- `chore(deps): update x` (#1) @dependabot[bot]", "- `chore(deps): update x` (#1) "),
+        ("@renovate[bot] opened it", " opened it"),
+        (
+            "Thanks (@renovate[bot], @[github-actions[bot]](https://github.com/apps/github-actions))",
+            "Thanks (, )",
+        ),
+        # Inside a code span the handle goes too, and no backtick is added.
+        ("- `ci: skip automerge for @renovate[bot] pulls` (#5) @nolte", "- `ci: skip automerge for  pulls` (#5) @nolte"),
+        # Left alone: text in a link destination that is no App page, a human
+        # handle, an `@` that is no handle, an address.
+        (
+            "@[renovate[bot]]( sentense with speling erors ) tail",
+            "@[renovate[bot]]( sentense with speling erors ) tail",
+        ),
+        ("@[renovate[bot]](https://example.com/apps/renovate)", "@[renovate[bot]](https://example.com/apps/renovate)"),
         ("- `fix: y` (#2) @nolte", "- `fix: y` (#2) @nolte"),
         ("Pin `owner/repo/.github/workflows/x.yaml@v3.0.0`.", "Pin `owner/repo/.github/workflows/x.yaml@v3.0.0`."),
         ("Mail 49699333+dependabot[bot]@users.noreply.github.com", "Mail 49699333+dependabot[bot]@users.noreply.github.com"),
     ],
 )
-def test_vale_reads_a_bot_handle_as_code(run, tmp_path, line, seen):
+def test_vale_does_not_read_a_bot_handle(run, tmp_path, line, seen):
     proc, _ = run("success", "installed", body=f"## Changes\n\n{line}\n")
     assert proc.returncode == 0
     assert (tmp_path / "seen.md").read_text(encoding="utf-8") == f"## Changes\n\n{seen}\n"
