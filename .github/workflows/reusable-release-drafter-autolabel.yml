@@ -24,11 +24,11 @@ name: Release Drafter Autolabel
 # checkout, and release-drafter reads only metadata -- the title, head branch
 # name and body from the event payload, and the changed file names through the
 # API -- matching them against rules from the configuration on the ref the
-# workflow runs for. Under `pull_request_target` that is the pull request's
-# base branch, never its head. The removal step reads the title through `env:`
-# only and matches it with bash regexes; it never evaluates it or passes it to
-# a command. Keep it that way: never add a checkout of the pull request head
-# to this workflow.
+# workflow runs for. Under `pull_request_target` that is a branch of the base
+# repository and never the pull request's head. The removal step reads the
+# title through `env:` only and matches it with bash regexes; it never
+# evaluates it or passes it to a command. Keep it that way: never add a
+# checkout of the pull request head to this workflow.
 #
 # Separate from `reusable-release-drafter.yml` on purpose. That workflow's job
 # needs `contents: write`, this one `pull-requests: write`, and a called

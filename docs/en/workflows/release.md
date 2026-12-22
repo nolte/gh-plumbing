@@ -49,7 +49,7 @@ Both files hold the same categories, labels, and version rules. The v8 file exte
 
 The categories match *type* labels only: `feat`, `fix`, `chore`, `docs`. The `autolabeler:` block in the shared configuration derives that label from the Conventional-Commits title. release-drafter runs it only on pull-request events, never on the push that updates the draft. Without the workflow below, a pull request merged without a hand-applied type label lands under no category.
 
-release-drafter only ever adds labels. When a title changes type, for example from `feat:` to `fix:`, the old label would stay and the changelog would list the pull request twice. So once release-drafter has run, the reusable removes every other type label from the pull request. A title that implies no type label, such as `refactor:`, `ci:`, or free text, removes nothing, so a label set by hand stays. Other labels, such as `documentation`, `release`, or `experimental`, are never removed. If the pull request lacks the label its title implies, the step logs that and removes nothing. That's the normal case for a repository whose own release-drafter configuration uses other label names. A repository whose configuration assigns `feat`, `fix`, `chore`, or `docs` by file path or branch loses that label when the title implies a different one and the pull request carries it. Removing a label needs no extra permission: `pull-requests: write` covers it.
+release-drafter only adds labels unless its configuration sets `sync-labels: true`, which the shared configuration doesn't. When a title changes type, for example from `feat:` to `fix:`, the old label would stay and the changelog would list the pull request twice. So once release-drafter has run, the reusable removes every other type label from the pull request. A title that implies no type label, such as `refactor:`, `ci:`, or free text, removes nothing, so a label set by hand stays. Other labels, such as `documentation`, `release`, or `experimental`, are never removed. If the pull request lacks the label its title implies, the step logs that and removes nothing. That's the normal case for a repository whose own release-drafter configuration uses other label names. A repository whose configuration assigns `feat`, `fix`, `chore`, or `docs` by file path or branch loses that label when the title implies a different one and the pull request carries it. Removing a label needs no extra permission: `pull-requests: write` covers it.
 
 ```yaml title=".github/workflows/release-drafter-autolabel.yml"
 on:
@@ -89,13 +89,19 @@ Your pin decides which release-drafter version runs. The shared configuration do
     ```
 
 !!! warning "Change the pin and the pointer together"
-    With the new pin and the old pointer, the Release Drafter run fails with `'change-template' uses variables removed from change-entry templates`. With the new pointer and the old pin, the draft shows `$CHANGE_TITLE` as plain text instead of the pull request title.
+    With the new pin and the old pointer, the Release Drafter run fails with `'change-template' uses variables removed from change-entry templates`. The other way round doesn't work either: release-drafter v6 can't use the v8 file. So switch the pointer in the same pull request as the pin, not before.
 
 !!! note "Templates of your own"
     A repository that overrides `change-template`, `pr-template`, or `commit-template` in its own `.github/release-drafter.yml` uses the `$CHANGE_*` names under v8, for example `$CHANGE_TITLE` instead of `$TITLE`.
 
 !!! note "Extending a file in the same repository"
     Under v8, release-drafter resolves a relative `_extends` target in the same repository and ref starting from the folder of the extending file. A target in another repository still starts at that repository's root, so the pointer in the preceding steps needs no change. A repository that extends a file of its own writes a leading `/`, which starts at the repository root: `/.github/<file>`. This repository itself uses `gh-plumbing:/.github/commons-release-drafter-v8.yml`.
+
+!!! note "Where v8 reads your configuration"
+    Under v8, release-drafter reads the repository's own `.github/release-drafter.yml` from the ref the workflow runs for. Under v6, it always came from the default branch. For a push to the default branch and for `pull_request_target`, both are the same ref.
+
+!!! note "Deprecation warnings in the log"
+    On every run, v8 logs deprecation warnings for `categories[*].labels`, `exclude-labels`, and `version-resolver.*.labels`. They come from the shared base file, which still serves callers on v6. They're expected and need no action.
 
 The workflow files need no other change. Under v8, the action takes its token from an input, and both reusable workflows pass it. `secrets.token`, `app-id`, and the `permissions:` of the calling job stay as they are.
 

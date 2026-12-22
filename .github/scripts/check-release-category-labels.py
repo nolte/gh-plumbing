@@ -20,8 +20,10 @@ v8 and replaces only the keys whose syntax differs there. A key it sets
 replaces the inherited one as a whole, so `categories` or `version-resolver`
 in it would take the v8 callers past the predicate above. Second predicate:
 when that file exists, it sets none of `categories`, `version-resolver`,
-`autolabeler` and `exclude-labels`; commons-release-drafter.yml stays the only
-place that decides which labels select a category.
+`autolabeler` and `exclude-labels`, and its `_extends` is exactly
+`/.github/commons-release-drafter.yml`; commons-release-drafter.yml stays the
+only place that decides which labels select a category, and the v8 callers
+can't be pointed past it.
 """
 
 import sys
@@ -32,6 +34,7 @@ import yaml
 DRAFTER = Path(".github/commons-release-drafter.yml")
 DRAFTER_V8 = Path(".github/commons-release-drafter-v8.yml")
 INHERITED_ONLY = ("categories", "version-resolver", "autolabeler", "exclude-labels")
+V8_EXTENDS = f"/{DRAFTER.as_posix()}"
 CYBORG = Path(".github/commons-boring-cyborg.yml")
 
 
@@ -63,6 +66,13 @@ def overrides(drafter_v8: Path) -> list[str]:
     return [key for key in INHERITED_ONLY if key in data]
 
 
+def extends_elsewhere(drafter_v8: Path) -> bool:
+    if not drafter_v8.exists():
+        return False
+    data = yaml.safe_load(drafter_v8.read_text()) or {}
+    return data.get("_extends") != V8_EXTENDS
+
+
 def main() -> int:
     status = 0
     overridden = overrides(DRAFTER_V8)
@@ -75,6 +85,14 @@ def main() -> int:
         )
         for key in overridden:
             print(f"  {key}", file=sys.stderr)
+        status = 1
+    if extends_elsewhere(DRAFTER_V8):
+        print(
+            f"{DRAFTER_V8}: `_extends` must be exactly '{V8_EXTENDS}' -- any "
+            "other target takes every caller on release-drafter v8 past the "
+            "checked file.",
+            file=sys.stderr,
+        )
         status = 1
     errors = findings(DRAFTER, area_labels(CYBORG))
     if errors:

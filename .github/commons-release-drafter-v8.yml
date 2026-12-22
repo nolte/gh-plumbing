@@ -16,9 +16,11 @@
 # autolabeler in commons-release-drafter.yml only; this file carries nothing
 # but the keys whose syntax differs on v8.
 
-# The leading `/` starts at the repository root. Without it release-drafter v8
-# resolves the target against this file's directory when it reads the chain
-# inside gh-plumbing itself.
+# The leading `/` starts at the repository root, and every caller needs it. At
+# this step both files are in gh-plumbing at the same ref -- the default
+# branch for a consumer, the run's ref for gh-plumbing itself -- and
+# release-drafter v8 resolves a relative target in the same repository and ref
+# against this file's directory.
 _extends: /.github/commons-release-drafter.yml
 
 # Renders the same line as the v6 template in commons-release-drafter.yml:

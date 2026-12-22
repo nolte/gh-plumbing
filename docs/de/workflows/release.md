@@ -49,7 +49,7 @@ Beide Dateien enthalten dieselben Kategorien, Labels und Versionsregeln. Die v8-
 
 Die Kategorien greifen nur auf *Typ*-Labels: `feat`, `fix`, `chore`, `docs`. Der Block `autolabeler:` in der geteilten Konfiguration leitet dieses Label aus dem Conventional-Commits-Titel ab. Release-Drafter führt ihn nur bei Pull-Request-Events aus, nie beim Push, der den Entwurf aktualisiert. Ohne den folgenden Workflow landet ein Pull Request, der ohne von Hand gesetztes Typ-Label gemerged wird, unter keiner Kategorie.
 
-Release-Drafter fügt Labels nur hinzu. Wechselt ein Titel den Typ, etwa von `feat:` zu `fix:`, bliebe das alte Label stehen, und der Changelog führte den Pull Request zweimal. Deshalb entfernt der Reusable nach Release-Drafter jedes andere Typ-Label vom Pull Request. Ein Titel, der kein Typ-Label ergibt, etwa `refactor:`, `ci:` oder freier Text, entfernt nichts, ein von Hand gesetztes Label bleibt also stehen. Andere Labels wie `documentation`, `release` oder `experimental` werden nie entfernt. Fehlt dem Pull Request das Label, das sein Titel ergibt, protokolliert der Schritt das und entfernt nichts. Das ist der Normalfall für ein Repository, dessen eigene Release-Drafter-Konfiguration andere Label-Namen verwendet. Ein Repository, dessen Konfiguration `feat`, `fix`, `chore` oder `docs` über Dateipfad oder Branch vergibt, verliert dieses Label, wenn der Titel ein anderes ergibt und der Pull Request dieses trägt. Das Entfernen braucht keine zusätzliche Berechtigung: `pull-requests: write` deckt es ab.
+Release-Drafter fügt Labels nur hinzu, solange seine Konfiguration nicht `sync-labels: true` setzt, und die geteilte Konfiguration setzt es nicht. Wechselt ein Titel den Typ, etwa von `feat:` zu `fix:`, bliebe das alte Label stehen, und der Changelog führte den Pull Request zweimal. Deshalb entfernt der Reusable nach Release-Drafter jedes andere Typ-Label vom Pull Request. Ein Titel, der kein Typ-Label ergibt, etwa `refactor:`, `ci:` oder freier Text, entfernt nichts, ein von Hand gesetztes Label bleibt also stehen. Andere Labels wie `documentation`, `release` oder `experimental` werden nie entfernt. Fehlt dem Pull Request das Label, das sein Titel ergibt, protokolliert der Schritt das und entfernt nichts. Das ist der Normalfall für ein Repository, dessen eigene Release-Drafter-Konfiguration andere Label-Namen verwendet. Ein Repository, dessen Konfiguration `feat`, `fix`, `chore` oder `docs` über Dateipfad oder Branch vergibt, verliert dieses Label, wenn der Titel ein anderes ergibt und der Pull Request dieses trägt. Das Entfernen braucht keine zusätzliche Berechtigung: `pull-requests: write` deckt es ab.
 
 ```yaml title=".github/workflows/release-drafter-autolabel.yml"
 on:
@@ -89,13 +89,19 @@ Dein Pin entscheidet, welche Release-Drafter-Version läuft. Die geteilte Konfig
     ```
 
 !!! warning "Pin und Zeiger gemeinsam ändern"
-    Mit neuem Pin und altem Zeiger scheitert der Release-Drafter-Lauf mit `'change-template' uses variables removed from change-entry templates`. Mit neuem Zeiger und altem Pin zeigt der Entwurf `$CHANGE_TITLE` als reinen Text statt des Pull-Request-Titels.
+    Mit neuem Pin und altem Zeiger scheitert der Release-Drafter-Lauf mit `'change-template' uses variables removed from change-entry templates`. Umgekehrt geht es ebenso wenig: Release-Drafter v6 kann die v8-Datei nicht verwenden. Stelle den Zeiger deshalb im selben Pull Request um wie den Pin, nicht vorher.
 
 !!! note "Eigene Templates"
     Ein Repository, das `change-template`, `pr-template` oder `commit-template` in seiner eigenen `.github/release-drafter.yml` überschreibt, verwendet unter v8 die `$CHANGE_*`-Namen, zum Beispiel `$CHANGE_TITLE` statt `$TITLE`.
 
 !!! note "Eine Datei im selben Repository erweitern"
     v8 löst ein relatives `_extends`-Ziel im selben Repository und Ref gegen das Verzeichnis der erweiternden Datei auf. Ein Ziel in einem anderen Repository beginnt weiterhin an dessen Wurzel, der Zeiger aus den vorstehenden Schritten braucht also keine Änderung. Ein Repository, das eine eigene Datei erweitert, schreibt einen führenden `/`, der an der Repository-Wurzel beginnt: `/.github/<file>`. gh-plumbing selbst verwendet `gh-plumbing:/.github/commons-release-drafter-v8.yml`.
+
+!!! note "Woher v8 deine Konfiguration liest"
+    Unter v8 liest Release-Drafter die eigene `.github/release-drafter.yml` des Repositorys von dem Ref, für den der Workflow läuft. v6 las sie immer vom Default-Branch. Bei einem Push auf den Default-Branch und bei `pull_request_target` ist beides derselbe Ref.
+
+!!! note "Deprecation-Warnungen im Log"
+    v8 protokolliert bei jedem Lauf Deprecation-Warnungen für `categories[*].labels`, `exclude-labels` und `version-resolver.*.labels`. Sie stammen aus der geteilten Basisdatei, die weiterhin Aufrufer auf v6 bedient. Sie sind erwartet und erfordern keine Aktion.
 
 Die Workflow-Dateien brauchen keine weitere Änderung. v8 bezieht sein Token aus einem Input der Action, und beide Reusable-Workflows übergeben ihn. `secrets.token`, `app-id` und die `permissions:` des aufrufenden Jobs bleiben, wie sie sind.
 
