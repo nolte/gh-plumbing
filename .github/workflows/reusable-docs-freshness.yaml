@@ -19,7 +19,8 @@ on:
         description: Python version for the checker.
         required: false
         type: string
-        default: "3.14"
+        # renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
+        default: "3.15"
       root:
         description: |
           Directory to audit, relative to the caller's checkout. It must contain
@@ -50,17 +51,17 @@ permissions:
 jobs:
   docs-freshness:
     name: Docs Freshness
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
       - name: Checkout the caller's documentation
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out the checker at the pinned commit
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -68,7 +69,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python-version }}
 

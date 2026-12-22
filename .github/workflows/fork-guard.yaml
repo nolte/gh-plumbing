@@ -28,4 +28,7 @@ jobs:
     permissions:
       contents: read
       statuses: write # the called job posts the `fork-guard` commit status
+    # The called workflow uses no cache. An explicit limit keeps a callee from
+    # requesting cache writes under this low-trust trigger (cache poisoning).
+    cache-mode: none
     uses: ./.github/workflows/reusable-fork-guard.yaml

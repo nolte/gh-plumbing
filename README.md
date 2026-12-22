@@ -17,6 +17,7 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 <!--td-workflows-start-->
 | Workflow                                      | description                                                                                                                                                      |
 |-----------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| ```reusable-actionlint.yaml```               | Lint every workflow file with [actionlint](https://github.com/rhysd/actionlint), the shell in its `run:` blocks included, so an invalid workflow fails the pull request instead of sitting broken on the default branch. |
 | ```reusable-ansible-galaxy-push.yaml```      | Publish an Ansible role to [Ansible Galaxy](https://galaxy.ansible.com/) via [robertdebock/galaxy-action](https://github.com/robertdebock/galaxy-action).        |
 | ```reusable-ansible-molecule.yaml```         | Run a [Molecule](https://molecule.readthedocs.io/) test scenario via [gofrolist/molecule-action](https://github.com/gofrolist/molecule-action).                  |
 | ```reusable-automerge.yaml```                | Auto-merge pull requests via [pascalgn/automerge-action](https://github.com/pascalgn/automerge-action).                                                          |
@@ -41,10 +42,10 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 | ```reusable-release-publish.yml```           | Promote an open release-drafter draft to a published release for a given tag, with an optional dry-run validation gate; for HACS integrations it attaches a `<domain>.zip` asset to the draft before publish. |
 | ```reusable-shellcheck.yaml```               | Lint shell scripts with a pinned, checksum-verified [ShellCheck](https://www.shellcheck.net/), as a pre-merge check or as a gate in a release path. |
 | ```reusable-spelling-vale.yaml```            | Lint Markdown prose via [errata-ai/vale-action](https://github.com/errata-ai/vale-action) with inline reviewdog annotations on pull requests.                    |
-| ```reusable-sphinx.yaml```                   | Build and publish a [Sphinx](https://www.sphinx-doc.org/en/master) documentation site to [GitHub Pages](https://pages.github.com/).                              |
 | ```reusable-stale.yaml```                    | Mark and close stale issues and pull requests via [actions/stale](https://github.com/actions/stale).                                                             |
-| ```reusable-trivy.yaml```                    | Scan the repository with [aquasecurity/trivy-action](https://github.com/aquasecurity/trivy-action).                                                              |
+| ```reusable-terraform-checks.yaml```         | Run `terraform fmt -check`, `validate` and `test` on one Terraform module with a pinned Terraform release, credential-free, so tests that use `mock_provider` run on every pull request. |
 | ```reusable-tf-lint.yaml```                  | Lint Terraform sources with [terraform-linters/setup-tflint](https://github.com/terraform-linters/setup-tflint).                                                 |
+| ```reusable-trivy.yaml```                    | Scan the repository with [aquasecurity/trivy-action](https://github.com/aquasecurity/trivy-action).                                                              |
 
 <!--td-workflows-end-->
 
@@ -85,14 +86,14 @@ The file holds two keys and comment lines. The format matches the one in [`nolte
 
 ```text
 # Comment lines start with a hash.
-VALE_VERSION=3.15.2
-VALE_SHA256=fc72e64454d6bd7af91905d4faebbf411bae3eec17bb572f4101311212bc0d9e  vale_3.15.2_Linux_64-bit.tar.gz
+VALE_VERSION=3.32.0
+VALE_SHA256=2ef171fe912ba94b3d0c41460920140484704c78d5fcb21207b7279938124252  vale_3.32.0_Linux_64-bit.tar.gz
 ```
 
 The `VALE_SHA256` value is the `Linux_64-bit` line of `vale_<version>_checksums.txt` from the [Vale release](https://github.com/vale-cli/vale/releases), copied verbatim with its two spaces. The action refuses a line that names another version than `VALE_VERSION`. Read the checksum from the release itself, then compare it with the hash of the downloaded asset:
 
 ```sh
-v=3.15.2
+v=3.32.0
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_checksums.txt"
 grep Linux_64-bit "vale_${v}_checksums.txt"
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_Linux_64-bit.tar.gz"

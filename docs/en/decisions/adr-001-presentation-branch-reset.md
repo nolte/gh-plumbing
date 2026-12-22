@@ -1,6 +1,6 @@
 # ADR-001: Choose the presentation-branch write strategy from the target
 
-**Status:** Revised (2026-09-14) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414)
+**Status:** Revised (2026-09-14, 2026-12-09, 2026-12-11) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540)
 
 !!! warning "What this revision changes"
     The original decision—always reset with a force-with-lease push—held
@@ -11,6 +11,42 @@
     `v1.1.26`. The decision below now selects per target. A quoted section at
     the end preserves the original text, because its reasoning still explains
     why the merge alone isn't enough either.
+
+!!! warning "What the #524 revision changes (2026-12-09)"
+    The workflow now tries a fast-forward before anything else. A target that
+    is an ancestor of the release commit moves with a plain push: no force, no
+    merge commit. Linear history and a ban on force pushes both permit that
+    push, so the strategy no longer depends on what the step can read about
+    the target. The step judges each protection read by the exit status of
+    `gh api`, not by its output. Before, an unreadable classic protection
+    looked like it had no restrictions. The workflow then tried a merge on a
+    linear-history branch, and GitHub rejected it with 409, although a
+    fast-forward would have moved it. That happened on the `v0.1.0` release
+    of `kamerplanter-appliance` on 2026-12-07. This doesn't reverse the
+    rejected "Fast-forward only" alternative below: the fast-forward is now
+    the first choice, and merge and reset remain the fallbacks for a target
+    that has diverged.
+
+!!! warning "What the #525 revision changes (2026-12-09)"
+    A pull-request requirement no longer stops the workflow before it writes.
+    That covers a `pull_request` ruleset rule and classic required pull
+    request reviews. GitHub accepts a direct push under either from an actor
+    that may bypass it. The workflow can't see bypass actors, so it attempts
+    the write and lets GitHub decide. When GitHub rejects the write, the run
+    fails with a diagnosis. It names the requirement it read and a fix that
+    can lift it. Before, the run refused at once and recommended a bypass
+    actor, which then had no effect. A target that already contains the
+    release commit now stays put. Before, a re-run of an older
+    tag's release reset such a target backwards or called `/merges` with
+    nothing to merge. The ruleset rules are now read across all pages.
+
+!!! warning "What the #540 revision changes (2026-12-11)"
+    A target protected by rulesets alone no longer counts as having
+    unreadable classic protection. The branch response reports
+    `protection.enabled: false` for it, and the workflow takes that as no
+    classic protection. Such a target now merges where its rules permit merge
+    commits, and resets where they forbid merges but permit force pushes.
+    Before, the merge ran as unverified, and the reset was refused.
 
 ## Context
 
@@ -40,7 +76,7 @@ Two real consumer configurations forbid opposite things:
 |---|---|---|
 | linear history | merge commits | the `/merges` API call |
 | no force pushes | history rewrites | the force-with-lease push |
-| `pull_request` ruleset rule | every direct write | both |
+| `pull_request` ruleset rule or classic required reviews | direct writes from an actor without a bypass | all three writes, fast-forward included |
 
 A survey of the four presentation branches in the portfolio found three
 carrying a `pull_request` rule. Two of those have **no bypass actor at all**.
@@ -48,27 +84,96 @@ No credential this workflow can hold will write to them.
 
 ## Decision
 
-Read the target's protection and pick the strategy from it:
+Fast-forward first. When the target is an ancestor of the release commit, push
+the release commit without `--force`. That needs no merge commit and no
+rewrite, so it doesn't depend on the target's protection. A target that
+already contains the release commit isn't moved at all. That happens when an
+older tag's release runs again. Moving it would rewind the branch, and a merge
+would have nothing to add.
+
+A pull-request requirement doesn't skip the write. Such a requirement is a
+`pull_request` ruleset rule or classic required pull request reviews. GitHub
+accepts a direct write under it from an actor on its bypass list, and the
+workflow doesn't read that list. So it attempts the fast-forward, or the
+fallback below, and GitHub decides. A failed write fails the run with a
+diagnosis. It names the requirement as the likely cause. If it's the cause,
+add the token's actor to the bypass list, relax the requirement, or stop
+refreshing the branch. The diagnosis also quotes the response, because a merge
+conflict, a moved target or a network error fails the write as well. When the
+workflow read no such requirement, the diagnosis names what it couldn't read
+as a possible cause.
+
+When the target has diverged, read its protection and pick the fallback from it:
 
 - **merge commits permitted** → the `/merges` API. Preferred when both work,
   because it adds to the branch instead of rewriting it.
 - **merge forbidden, force push permitted** → force-with-lease push of the
-  release tag, the strategy this record originally chose.
-- **neither** → refuse, with a diagnosis naming the rule that blocked it, and
-  fail the run.
+  release tag, the strategy this record originally chose. Only when the
+  classic protection and the rulesets were both read: a reset discards
+  history, so it never runs on an unknown.
+- **classic protection unreadable, rulesets readable and without a
+  linear-history rule** → the `/merges` API all the same. The merge only adds
+  to the branch, and GitHub enforces linear history on the server, so the
+  worst case is a rejected merge. Its error names the unreadable protection
+  as the likely cause.
+- **otherwise** → refuse without writing, with a diagnosis naming the rule or
+  the unreadable endpoint that blocked it, and fail the run. Unreadable
+  rulesets leave only the fast-forward.
 
 The step consults both mechanisms. Classic branch protection and rulesets work
 independently, and either can forbid either operation. An unreadable endpoint
-counts as restrictive rather than permissive: assuming "unprotected" from a
+counts as unknown, never as permissive: assuming "unprotected" from a
 failed read is the mistake [#421](https://github.com/nolte/gh-plumbing/issues/421)
-found in the branch-protection audit.
+found in the branch-protection audit. A read counts as successful by the exit
+status of `gh api`, because on an HTTP error `gh` prints the error body to
+standard output ([#524](https://github.com/nolte/gh-plumbing/issues/524)).
+The ruleset rules are read across all pages. A page that isn't a list makes the
+whole read unknown ([#525](https://github.com/nolte/gh-plumbing/issues/525)).
+
+A branch protected by rulesets alone has no classic protection, and the step
+learns that from the branch response: it reports `protected: true`, because a
+ruleset applies, and `protection.enabled: false`
+([#540](https://github.com/nolte/gh-plumbing/issues/540)). Only the JSON
+boolean `false` counts. A missing field, `null` or any other value falls
+through to the protection endpoint, as before. Classic protection therefore
+stays unreadable only where it exists and the token lacks
+`administration: read`.
+
+If that field were ever wrong, the step would pick a write the classic
+protection might forbid. For most tokens GitHub rejects such a write on the
+server, and the run fails: a rejected push through the refusal step, which
+reports the refresh as not confirmed, a rejected merge through the refresh
+step's own error. A token whose actor may bypass the protection is the
+exception, such as an admin token while the protection doesn't apply to
+administrators, or an actor on a bypass allowance. GitHub may accept from it a
+write the protection forbids others. Before this revision, an admin token read
+the protection endpoint and the step honoured what it read, and a token that
+couldn't read it never reset.
+
+### What each read needs and how it was established
+
+| Read | Permission | Evidence |
+|---|---|---|
+| `GET /repos/{owner}/{repo}/branches/{branch}`, including `protection.enabled` | "Contents" repository permission (read), per GitHub's REST docs "Get a branch"; none for a public repository | Measured 2026-12-11 without a token: `nolte/vale-style` `develop`, rulesets only, reports `protected: true` and `protection.enabled: false`; `nolte/gh-plumbing` `master` and `develop`, classic protection, report `protected: true` and `protection.enabled: true`. Measured 2026-12-11 across 66 protected branches in 38 public repositories of one account: the 59 with classic protection all report `enabled: true`, 27 of them without required status checks; the 7 protected by rulesets alone all report `enabled: false`, and `/protection` answers 404 for each. **Not measured:** private repositories, including with a token that holds contents read only; organisation repositories; classic rules with a wildcard pattern; GitHub Enterprise Server. |
+| `GET /repos/{owner}/{repo}/branches/{branch}/protection` | "Administration" repository permission (read), per GitHub's REST docs "Get branch protection" | Measured 2026-12-11 on `nolte/vale-style` `develop`, rulesets only: 404 "Branch not protected" for an admin, 401 without a token. |
+| `GET /repos/{owner}/{repo}/rules/branches/{branch}` | "Metadata" repository permission (read), per GitHub's REST docs "Get rules for a branch"; none for a public repository | Measured 2026-12-11 on `nolte/vale-style` `develop`: 200 without a token. |
 
 ## Alternatives considered
 
 **Exempt the release App from the ruleset.** Rejected in the original decision,
 and still rejected as the *only* answer—it hollows out a rule the consumer
 chose, and every repository needs the same exemption. It remains the right
-operator action for a specific target, and the refusal message says so.
+operator action for a specific target, and the refusal message says so. Since
+#525 the workflow attempts the write under a pull-request requirement, so such
+an exemption takes effect.
+
+**Read the bypass actors before the write.** Rejected in #525. GitHub returns
+a ruleset's `bypass_actors` only to a caller with write access to that
+ruleset. The same response carries `current_user_can_bypass`, with the values
+`always`, `pull_requests_only`, `never` or `exempt`. Whether that field gives
+a usable answer for `GITHUB_TOKEN` or an App installation token wasn't
+verified. Attempting the write needs neither: GitHub applies its own rules,
+and a failed write still fails the run with a diagnosis.
 
 **Document that consumers must not apply a linear-history ruleset.** Rejected.
 It moves a constraint onto the consumer instead of repairing the shared tool.
@@ -81,7 +186,9 @@ record governs.
 
 **Fast-forward only.** Rejected. It works only if the presentation branch never
 diverges, and this repository's `master` already carries synthetic merge commits
-that `develop` never had.
+that `develop` never had. The #524 revision makes the fast-forward the first
+choice, not the only one: a diverged target still falls back to the merge or
+the reset, so this rejection stands.
 
 ## Consequences
 
@@ -90,9 +197,32 @@ names the blocking rule. Before, it left a stale presentation branch behind a
 green release—the state `v2.0.0` and `v2.0.1` both reached, unnoticed for six
 weeks.
 
+Under a pull-request requirement, a run without a bypass makes one rejected
+write attempt before it fails. Nothing is written. With a bypass, the branch
+moves. A re-run of an older tag's release doesn't move the branch and stays
+green.
+
 Consumers whose presentation branch permits merge commits stop seeing a history
 rewrite at each release. They get a merge commit again, as before #404. Only the
 branches that forbid merges keep the rewrite.
+
+A caller that passes only `GITHUB_TOKEN` usually can't read classic branch
+protection, because that endpoint needs `administration: read`. The portfolio
+App token can't read it either: the App holds no `administration` permission on
+purpose, see the [setup](../portfolio-app/setup.md). That concerns only a target
+that has classic protection: a target protected by rulesets alone is recognised
+from the branch response as having none. For a target that can still
+fast-forward, it doesn't matter either. For a diverged target whose classic
+protection the run can't read, it attempts the merge when the readable rulesets
+require no linear history, and never resets. When GitHub rejects that merge, or
+a ruleset requires linear history, the run fails and names the likely cause and
+what the caller can do about it. A target brought back onto the release history
+fast-forwards again, unless a requirement forbids direct writes to it.
+
+A target refreshed by a merge stays diverged: the merge commit never reaches
+`develop`, so every later release takes the merge path again. Refusing the
+unverified merge would therefore fail every release of such a consumer, which
+is why the workflow attempts it.
 
 Dropping `devmasx/merge-branch` survives the revision: the merge path calls the
 `/merges` API directly, so the third-party action stays out of a step that holds

@@ -59,7 +59,9 @@ concurrency:
 jobs:
   audit:
     name: Branch Protection Audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    # A second bound beside the script's 30 s request timeout, which alone still allows hours over a portfolio (#539).
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -69,20 +71,22 @@ jobs:
         # Not continue-on-error, unlike the release workflows: there the
         # fallback still does useful work, whereas here a degraded token makes
         # every repository look unreadable or unprotected. A wrong answer is
-        # worse than no answer for an audit.
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        # worse than no answer for an audit. (Unreadable alone is reported
+        # with a warning and doesn't fail the run, #490; a token that reads
+        # no repository's settings does.)
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ inputs.app-id }}
           private-key: ${{ secrets.app-private-key }}
           owner: ${{ inputs.owner }}
 
       - name: Checkout sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 

@@ -1,7 +1,12 @@
 ---
-# Portfolio-wide release-drafter commons. Every repository extends this via
-# `_extends: gh-plumbing:.github/commons-release-drafter.yml`, so a change here
-# reaches the whole portfolio on the next Probot sync.
+# Portfolio-wide release-drafter commons, so a change here reaches the whole
+# portfolio the next time release-drafter runs in a repository.
+#
+# A repository whose release-drafter workflows call the gh-plumbing reusables
+# at a version that still runs release-drafter v6 extends this file directly:
+# `_extends: gh-plumbing:.github/commons-release-drafter.yml`. One on a v8
+# reusable extends commons-release-drafter-v8.yml instead, which inherits
+# everything from here and replaces only the keys whose syntax differs on v8.
 
 # $RESOLVED_VERSION, not $NEXT_PATCH_VERSION. Before the resolver below existed
 # every release was a patch regardless of what landed, so a `breaking-change`
@@ -118,9 +123,11 @@ exclude-labels:
 # `fix(ci): update actionlint and reviewdog` otherwise triggers Vale's spelling
 # and terminology rules and blocks publishing. Escape literal backticks so a
 # title cannot terminate the inline code span.
-# `@$AUTHOR`, not `$AUTHORS`: the reusable pins release-drafter v6.4.0, and
-# `$AUTHORS` only exists from v7.6.0 on -- v6 leaves it in the notes verbatim.
-# Switch to `$AUTHORS` (co-authors included) together with the v7 bump.
+# This is the release-drafter v6 form. v8 refuses these unprefixed variables,
+# so its form of the same line lives in commons-release-drafter-v8.yml; keep
+# the two in step. `@$AUTHOR` names the pull request's author only, and the v8
+# form keeps that on purpose: listing co-authors would change the format of
+# every release note.
 change-template: '- `$TITLE` (#$NUMBER) @$AUTHOR'
 change-title-escapes: '`'
 

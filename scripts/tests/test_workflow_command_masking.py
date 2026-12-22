@@ -19,9 +19,13 @@ workflows and would see the regression.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import pathlib
+import re
 import shutil
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -1369,6 +1373,9 @@ def test_a_source_entry_goes_stale_with_its_check(tmp_path):
     findings, stale = guard.audit(tmp_path, (entry,))
     assert len(findings) == 1 and stale == [entry], "a comment is not a check"
     write(tmp_path, REL, workflow(': check-line\necho "::error::$VALUE"'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry], "the words of a no-op are not a check (#558)"
+    write(tmp_path, REL, workflow('test check-line\necho "::error::$VALUE"'))
     assert guard.audit(tmp_path, (entry,)) == ([], [])
 
 
@@ -1540,7 +1547,6 @@ def test_a_log_line_must_not_begin_with_a_value(tmp_path, line):
     f'{HELPER}\necho "x $(shown "$VALUE")"',
     f'{HELPER}\nprintf \'gh: %s\\n\' "$(shown "$VALUE")" >&2',
     f'{HELPER}\nprintf \'%s\\n\' "$(shown "$VALUE")" >> out.txt',
-    f'{HELPER}\n{{\n  echo "uploaded<<EOF"\n  printf \'%s\\n\' "$(shown "$VALUE")"\n}} >> "$GITHUB_OUTPUT"',
     'echo "::error::$(shown "$VALUE")"\n' + HELPER,
 ])
 def test_a_literal_first_or_a_non_log_line_is_fine(tmp_path, line):
@@ -4128,3 +4134,4914 @@ def test_issue_515_a_stderr_print_on_a_heredoc_line_that_begins_with_a_value_lea
 
 def test_issue_515_a_masked_stderr_print_after_a_literal_on_a_heredoc_line_is_clean(tmp_path):
     assert check(tmp_path, f'{HELPER}\ncat > f <<EOF\n$(echo "x $(shown "$VALUE")" >&2)\nEOF') == []
+
+
+# --- #517: comment redirects, a stream redirect before a pipe, unreadable targets ------
+
+
+@pytest.mark.parametrize("run", [
+    # A redirect in the line's trailing comment is no redirect.
+    'echo "x $VALUE" # > f.txt',
+    'echo "x $VALUE" #> f.txt',
+    'echo "x $VALUE"; # > f.txt',
+    'cat <<EOF #> f.txt\nx $VALUE\nEOF',
+    '{ echo "x $VALUE"; } # > f.txt',
+    '{\necho "x $VALUE"\n} # > f.txt',
+])
+def test_issue_517_a_redirect_in_a_comment_leaves_the_print_on_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" > f.txt',
+    'echo "x # $VALUE" > f.txt',
+    'echo "x $VALUE" a#b > f.txt',
+    'echo "x $VALUE" $# > f.txt',
+    'echo "x $VALUE" ${#x} > f.txt',
+    'echo "x $VALUE" > f.txt # a comment',
+    # A heredoc line that starts with `#` is data, not a comment.
+    'cat <<EOF > f.txt\n# > /dev/stderr\nx $VALUE\nEOF',
+])
+def test_issue_517_a_hash_that_starts_no_comment_keeps_the_redirect(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("pipe", ["|", "|&"])
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" >&2 {pipe} grep q > f.txt',
+    'echo "x $VALUE" >&2 {pipe} sort > f.txt',
+    'echo "x $VALUE" 1>&2 {pipe} wc -l > f.txt',
+    'echo "x $VALUE" > /dev/stderr {pipe} echo a > f.txt',
+    'echo "x $VALUE" >&2 {pipe} : > f.txt',
+    'echo "x $VALUE" >&3 {pipe} sort > f.txt',
+    'echo a {pipe} echo "x $VALUE" >&2 {pipe} sort > f.txt',
+    'x=$(echo "x $VALUE" >&2 {pipe} sort > f.txt)',
+    # Controls refused before #517 as well.
+    'echo "x $VALUE" >&2 {pipe} cat > f.txt',
+    'echo "x $VALUE" >&2 {pipe} tee > f.txt',
+])
+def test_issue_517_a_stream_redirect_before_a_pipe_into_a_file_is_a_log_print(tmp_path, run, pipe):
+    # bash: `|&` adds 2>&1 after the stage's own redirects, so `>&2 |&`
+    # still prints to the log.
+    assert "VALUE" in check(tmp_path, run.format(pipe=pipe))
+
+
+@pytest.mark.parametrize("run", [
+    '{ cat >&2; } <<EOF > f.txt\nx $VALUE\nEOF',
+    '( cat >&2 ) <<EOF > f.txt\nx $VALUE\nEOF',
+    'if true; then cat >&2; fi <<EOF > f.txt\nx $VALUE\nEOF',
+    '{\ncat >&2\n} <<EOF > f.txt\nx $VALUE\nEOF',
+    '{ cat >&2; } <<EOF | grep q > f.txt\nx $VALUE\nEOF',
+])
+def test_issue_517_a_heredoc_fed_to_a_group_that_prints_to_stderr_is_a_log_line(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" | grep q > f.txt',
+    'echo "x $VALUE" 2>&1 | grep q > f.txt',
+    'echo "x $VALUE" 2>/dev/null | sort > f.txt',
+    '{ cat; } <<EOF > f.txt\nx $VALUE\nEOF',
+])
+def test_issue_517_a_pipeline_into_a_file_without_a_stream_redirect_stays_unread(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" >/dev/std"err"',
+    "echo \"x $VALUE\" > '/dev/'stderr",
+    'echo "x $VALUE" > \\/dev/stderr',
+    'echo "x $VALUE" > //dev/stderr',
+    'echo "x $VALUE" > /dev/./stderr',
+    'echo "x $VALUE" > /proc/1/fd/2',
+    'echo "x $VALUE" > ../../../../../dev/stderr',
+    'cat <<EOF >/dev/std"err"\nx $VALUE\nEOF',
+    '{ echo "x $VALUE"; } >/dev/std"err"',
+    'f=/dev/stderr; echo "x $VALUE" > "$f"',
+    'f=/dev/stderr\necho "x $VALUE" > "$f"',
+    'f="/dev/"stderr\necho "x $VALUE" >> "${f}"',
+    'f=out.txt\nf=/dev/stderr\necho "x $VALUE" > "$f"',
+    'read -r f\necho "x $VALUE" > "$f"',
+    'echo "x $VALUE" > "$1"',
+    'echo "x $VALUE" > "$(echo /dev/stderr)"',
+    'echo "x $VALUE" > "${f:-/dev/stderr}"',
+    'tmp=$(mktemp)\necho "x $VALUE" > "$tmp/../../dev/stderr"',
+    'f=/dev/stderr\ncat <<EOF > "$f"\nx $VALUE\nEOF',
+    'f=/dev/stderr\n{ echo "x $VALUE"; } > "$f"',
+    'f=/dev/stderr\necho "x $VALUE" | sort > "$f"',
+])
+def test_issue_517_a_redirect_target_the_guard_cannot_read_as_a_file_is_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_a_target_from_the_step_s_env_is_the_log(tmp_path):
+    env = "          VALUE: ${{ inputs.value }}\n          OUT: ${{ inputs.out }}\n"
+    assert "VALUE" in check(tmp_path, 'echo "x $VALUE" > "$OUT"', env=env)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x $VALUE" > /dev/null',
+    'echo "x $VALUE" > "$RUNNER_TEMP/x"',
+    'echo "x $VALUE" >> "${RUNNER_TEMP}/x.txt"',
+    'tmp=$(mktemp)\necho "x $VALUE" > "$tmp"',
+    'tmp="$(mktemp -d)"\necho "x $VALUE" > "$tmp"',
+    'notes=release-notes.md\necho "x $VALUE" > "$notes"',
+    'out="${RUNNER_TEMP}/out.txt"\necho "x $VALUE" > "$out"',
+    'out=$RUNNER_TEMP/a\necho "x $VALUE" | sort > "$out"',
+])
+def test_issue_517_a_target_the_guard_reads_as_a_plain_file_stays_unread(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    "{{ printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; }} >> \"$GITHUB_STEP_SUMMARY\"",
+    "if true; then printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; fi >> \"$GITHUB_STEP_SUMMARY\"",
+    "for i in 1; do printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; done >> \"$GITHUB_STEP_SUMMARY\"",
+    "{{\nprintf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}\n}} >> \"$GITHUB_STEP_SUMMARY\"",
+    "{{ printf '%d\\n' \"$(shown \"$VALUE\")\" {redirect}; }} | tee -a \"$GITHUB_STEP_SUMMARY\"",
+])
+@pytest.mark.parametrize("redirect", ["2>&1 >/dev/null", "2>&01 > f", "2>/dev/stdout >/dev/null"])
+def test_issue_517_a_numeric_printf_error_into_the_summary_through_a_group_is_refused(tmp_path, run, redirect):
+    # printf names the masked argument in its error, on stderr, which the
+    # statement sends where the group's stdout goes: into the summary,
+    # masked but not encoded.
+    assert "VALUE" in check(tmp_path, f"{HELPER}\n{run.format(redirect=redirect)}")
+
+
+def test_issue_517_a_numeric_printf_error_straight_into_the_summary_stays_refused(tmp_path):
+    assert "VALUE" in check(tmp_path, f'{HELPER}\nprintf \'%d\\n\' "$(shown "$VALUE")" 2>> "$GITHUB_STEP_SUMMARY"')
+
+
+@pytest.mark.parametrize("run", [
+    # stderr to the log: the mask suffices there.
+    "printf '%d\\n' \"$(shown \"$VALUE\")\" 2>&1 >/dev/null",
+    "printf 'x %d\\n' \"$(shown \"$VALUE\")\" > f",
+    # stderr redirected after stdout: both go to /dev/null.
+    "{ printf '%d\\n' \"$(shown \"$VALUE\")\" >/dev/null 2>&1; } >> \"$GITHUB_STEP_SUMMARY\"",
+    "{ command -v jq >/dev/null 2>&1; } >> \"$GITHUB_STEP_SUMMARY\"",
+])
+def test_issue_517_a_numeric_printf_error_that_does_not_reach_the_summary_stays_accepted(tmp_path, run):
+    assert check(tmp_path, f"{HELPER}\n{run}") == []
+
+
+def test_issue_517_a_command_s_stderr_into_the_summary_through_a_group_is_command_output(tmp_path):
+    assert guard.OUTPUT_NAME in check(tmp_path, '{ gh api x 2>&1 >/dev/null; } >> "$GITHUB_STEP_SUMMARY"')
+
+
+# --- #517: the setup-vale env-file line-start entry holds for its one line --------------
+
+SETUP_VALE = "actions/setup-vale/setup-vale.sh"
+SETUP_VALE_PATH_LINE = 'echo "$install_dir" >> "$GITHUB_PATH"\n'
+
+
+@pytest.mark.parametrize("second", [
+    'echo "$install_dir" >> "$GITHUB_ENV"\n',
+    'echo "$install_dir/bin" >> "$GITHUB_PATH"\n',
+])
+def test_issue_517_another_line_start_env_write_in_setup_vale_is_a_finding(tmp_path, second):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     SETUP_VALE_PATH_LINE + "if true; then\n" + second + "fi\n")
+    findings, stale = guard.audit(root)
+    assert [(f["path"], f["message"].split("`")[1]) for f in findings] == [(SETUP_VALE, guard.ENV_LEADING)]
+    assert stale == []
+
+
+def test_issue_517_a_repeated_setup_vale_line_is_covered_by_no_entry(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     SETUP_VALE_PATH_LINE + "if true; then\n  " + SETUP_VALE_PATH_LINE + "fi\n")
+    findings, stale = guard.audit(root)
+    assert [(f["path"], f["message"].split("`")[1]) for f in findings] == [(SETUP_VALE, guard.ENV_LEADING)] * 2
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_the_setup_vale_entry_is_stale_without_its_line(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, 'echo "dir=$install_dir" >> "$GITHUB_PATH"\n')
+    findings, stale = guard.audit(root)
+    assert findings == []
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_a_commented_copy_of_the_line_does_not_keep_the_entry(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE,
+                     '# echo "$install_dir" >> "$GITHUB_PATH"\necho "dir=$install_dir" >> "$GITHUB_PATH"\n')
+    _, stale = guard.audit(root)
+    assert [(e.path, e.name) for e in stale] == [(SETUP_VALE, guard.ENV_LEADING)]
+
+
+def test_issue_517_a_line_entry_covers_only_its_line(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", guard.ENV_LEADING, reason="test",
+                          line='echo "$RUNNER_TEMP" >> "$GITHUB_PATH"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('echo "$RUNNER_TEMP" >> "$GITHUB_PATH"\necho "$RUNNER_TEMP/x" >> "$GITHUB_PATH"'))
+    findings, stale = guard.audit(tmp_path, (entry, *(e for e in guard.ALLOWED if e.path == "*")))
+    assert [f["line"] for f in findings if guard.ENV_LEADING in f["message"]] == [2 + 11]
+    assert entry not in stale
+
+
+# --- #517 review: what takes a print off the log is read only where it is certain ------
+
+
+@pytest.mark.parametrize("run", [
+    # R1: a `#` bash doesn't read as a comment's start cuts nothing that keeps the print on the log.
+    'echo "$VALUE" > f ${x:- #} >&2',
+    'echo "$VALUE" > f ${x:+ #} >&2',
+    'echo "$VALUE" > f ${x- #} > /dev/stderr',
+    'echo "$VALUE" > f ${x/ #/y} >&2',
+    'echo "$VALUE" > f `echo #` >&2',
+    'echo "$VALUE" > f `true #` > /dev/stderr',
+    # R2: a stream redirect in the comment is still read, as before #517.
+    'echo "$VALUE" >> f # >&2',
+    'echo "$VALUE" >| /dev/stderr # >&2',
+    'echo "$VALUE" > /de?/stderr # >&2',
+    # R5: a pipe in the comment takes nothing off the log.
+    'echo "$VALUE" # | grep q > f',
+    'echo "$VALUE" #| grep q > f',
+    'echo "$VALUE" # |& grep q > f',
+    'echo "$VALUE" | sort # | grep q > f',
+    'cat <<EOF # | grep q > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_a_comment_takes_no_print_off_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    # R3: one target reading inside a group, a compound, a subshell and a pipeline stage.
+    '{ echo "$VALUE" >/dev/std"err"; } > f',
+    '( echo "$VALUE" > /dev/std\\err ) > /dev/null',
+    'if true; then echo "$VALUE" > "/dev/"stderr; fi > f',
+    'f=/dev/stderr\n{ echo "$VALUE" > "$f"; } > g',
+    'f=/dev/stderr\necho "$VALUE" > "$f" | grep q > g',
+    'echo "$VALUE" >/dev/std"err" | grep q > g',
+    'f=/dev/stdout\n{ echo "$VALUE" >> "$f"; } >> "$GITHUB_STEP_SUMMARY"',
+    'if true; then cat <<< "$VALUE" > /dev/std\\err; fi &>> "$GITHUB_STEP_SUMMARY"',
+    '{\n  cat >/dev/std"err"\n} <<EOF > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_a_quoted_or_variable_stream_target_is_read_inside_groups(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    # R4: targets the guard can't read as a plain file.
+    'echo "$VALUE" >| /dev/stderr',
+    'f=/dev/stderr\necho "$VALUE" >| "$f"',
+    'echo "$VALUE" > /de?/stderr',
+    'echo "$VALUE" > /d*/stderr',
+    'echo "$VALUE" > /de[v]/fd/2',
+    'd=/\necho "$VALUE" > "${d}dev/stderr"',
+    'p=dev\necho "$VALUE" > "/$p/stderr"',
+    'a=/de\necho "$VALUE" > "${a}v/stderr"',
+    'f=/\necho "$VALUE" > "$f/dev/stderr"',
+    'x=..\necho "$VALUE" > "$RUNNER_TEMP/$x/$x/$x/dev/stderr"',
+    'echo "$VALUE" > "$RUNNER_TEMP/../../dev/stderr"',
+    'f=(/dev/stderr)\necho "$VALUE" > "$f"',
+    'RUNNER_TEMP=/dev\necho "$VALUE" > "$RUNNER_TEMP/stderr"',
+    'export RUNNER_TEMP=/dev\necho "$VALUE" > "$RUNNER_TEMP/stderr"',
+    'GITHUB_WORKSPACE=/dev\necho "$VALUE" > "$GITHUB_WORKSPACE/stderr"',
+    "tmp=$(mktemp >/dev/null; echo /dev/stderr)\necho \"$VALUE\" > \"$tmp\"",
+    "tmp=$(mktemp -u | sed 's|.*|/dev/stderr|')\necho \"$VALUE\" > \"$tmp\"",
+])
+def test_issue_517_review_a_target_built_in_a_way_the_guard_cannot_read_is_the_log(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_review_a_runner_directory_set_in_the_step_s_env_is_not_trusted(tmp_path):
+    env = "          VALUE: ${{ inputs.value }}\n          RUNNER_TEMP: ${{ inputs.dir }}\n"
+    assert "VALUE" in check(tmp_path, 'echo "$VALUE" > "$RUNNER_TEMP/x"', env=env)
+
+
+@pytest.mark.parametrize("run", [
+    # R6: input fed to a group on its closer.
+    '{ cat >&2; } <<< "$VALUE" > f',
+    '{ cat >&2; } < <(echo "$VALUE") > f',
+    '{\n  cat >&2\n} <<< "$VALUE" > f',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} <<EOF > f\n$VALUE\nEOF',
+    '{\n  cat >> "$GITHUB_ENV"\n} <<EOF > f\n$VALUE\nEOF',
+    'if true; then\n  cat >> "$GITHUB_STATE"\nfi <<EOF > f\n$VALUE\nEOF',
+    'for i in 1; do\n  cat >> "$GITHUB_PATH"\ndone <<EOF > f\n$VALUE\nEOF',
+    '(\n  cat >> "$GITHUB_OUTPUT"\n) <<EOF > f\n$VALUE\nEOF',
+])
+def test_issue_517_review_input_fed_to_a_group_on_its_closer_is_read_where_the_group_writes(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+def test_issue_517_review_a_masked_heredoc_fed_to_an_env_file_group_keeps_the_line_start_rule(tmp_path):
+    run = f'{HELPER}\n{{\n  cat >> "$GITHUB_OUTPUT"\n}} <<EOF > f\n$(shown "$VALUE")\nEOF'
+    assert guard.ENV_LEADING in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("redirect", ['2>&"1" >/dev/null', '2>/dev/std"out" >/dev/null', '2>&$one >/dev/null',
+                                      "2>&3 >/dev/null", '2> "$err" >/dev/null'])
+def test_issue_517_review_stderr_sent_where_stdout_went_is_read_as_bash_passes_it(tmp_path, redirect):
+    # R7: printf (or any command, `<command output>`) names the masked but not
+    # encoded value in its error, which reaches the summary.
+    run = f'{HELPER}\none=1\n{{ printf "%d" "$(shown "$VALUE")" {redirect}; }} >> "$GITHUB_STEP_SUMMARY"'
+    assert "VALUE" in check(tmp_path, run)
+    run = f'{HELPER}\none=1\n{{ ls "x $(shown "$VALUE")" {redirect}; }} >> "$GITHUB_STEP_SUMMARY"'
+    assert guard.OUTPUT_NAME in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "$VALUE" > f # a note',
+    '{ ls x >/dev/null 2>&1; } >> "$GITHUB_STEP_SUMMARY"',
+    '{ ls x 2>/dev/null >/dev/null; } >> "$GITHUB_STEP_SUMMARY"',
+    '{ ls x 2>&- >/dev/null; } >> "$GITHUB_STEP_SUMMARY"',
+    'echo "$VALUE" > "${RUNNER_TEMP}/a/b.txt"',
+    'out="${RUNNER_TEMP}/x"\n{ echo "$VALUE"; } > "$out"',
+    'tmp=$(mktemp)\necho "$VALUE" | sort > "$tmp"',
+    '{ cat; } <<< "x $VALUE" > f',
+])
+def test_issue_517_review_a_target_or_stderr_the_guard_reads_with_certainty_stays_accepted(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+@pytest.mark.parametrize("run", [
+    'echo "$VALUE" > f $(true #\n) >&2',
+    'echo "$VALUE" > f <( #\n) >/dev/fd/2',
+    'printf \'%s\\n\' "$VALUE" >| f $(true #\n) >> "$GITHUB_OUTPUT"',
+])
+def test_issue_517_review_a_print_whose_substitution_goes_on_over_lines_is_a_log_print(tmp_path, run):
+    # The statement's redirects go on on the next line, which the guard reads as a line of its own.
+    assert "VALUE" in check(tmp_path, run)
+
+
+# --- #517 final review: trust only what the guard reads with certainty ------------------
+
+
+@pytest.mark.parametrize("run", [
+    # F1: an env file or the summary in a spelling the env-file and summary rules don't read.
+    'echo "$VALUE" > ""$GITHUB_OUTPUT',
+    'echo "$VALUE" >> ""$GITHUB_STEP_SUMMARY',
+    'echo "$VALUE" >> """$GITHUB_OUTPUT"',
+    'echo "$VALUE" >> ""${GITHUB_ENV}',
+    'cat >> ""$GITHUB_OUTPUT <<EOF\n$VALUE\nEOF',
+    'echo "$VALUE" >| ""$GITHUB_OUTPUT',
+    'echo "$VALUE" 1>> ""$GITHUB_OUTPUT',
+    'echo "$VALUE" &>> ""$GITHUB_OUTPUT',
+    '{ echo "$VALUE" >> ""$GITHUB_OUTPUT; } > f',
+    'f=$GITHUB_OUTPUT\necho "$VALUE" > "$f"',
+    # F2: a name or runner directory the body empties or rebinds.
+    'unset RUNNER_TEMP\necho "$VALUE" > "$RUNNER_TEMP/dev/stderr"',
+    'fn() {\n  local RUNNER_TEMP\n  echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"\n}\nfn',
+    'fn() { local RUNNER_TEMP; echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"; }\nfn',
+    "printf -v RUNNER_TEMP ''\necho \"$VALUE\" > \"$RUNNER_TEMP/dev/stderr\"",
+    'tmp=$(mktemp)\nunset tmp\necho "$VALUE" > "$tmp"',
+    'tmp=$(mktemp)\nfn() {\n  local tmp\n  echo "$VALUE" > "$tmp"\n}\nfn',
+    'f=out\ndeclare -n f=g\ng=/dev/stderr\necho "$VALUE" > "$f"',
+    # F3: a function or alias named mktemp.
+    'mktemp() { echo /dev/stderr; }\ntmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    'function mktemp { echo /dev/stderr; }\ntmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    # F5: input fed to a closer past its redirects, and a group writing an env file.
+    '( cat >&2 ) 0<<< "$VALUE" > f',
+    '( cat >&2 ) > f <<< "$VALUE"',
+    '{ cat >&2; } > f <<< "$VALUE"',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} <<< "$VALUE" > f',
+    '{\n  cat >> "$GITHUB_OUTPUT"\n} < <(echo "$VALUE") > f',
+    '{\n  tee -a "$GITHUB_OUTPUT"\n} <<< "$VALUE" > f',
+])
+def test_issue_517_final_a_target_or_input_the_guard_cannot_trust_is_refused(tmp_path, run):
+    assert "VALUE" in check(tmp_path, run)
+
+
+@pytest.mark.parametrize("run", [
+    'echo "x=$VALUE" > f',
+    'tmp=$(mktemp)\necho "$VALUE" > "$tmp"',
+    'out=release.md\necho "$VALUE" > "$out"',
+    'export OUT=x\nout="${RUNNER_TEMP}/x"\necho "$VALUE" > "$out"',
+])
+def test_issue_517_final_a_target_the_guard_trusts_stays_accepted(tmp_path, run):
+    assert check(tmp_path, run) == []
+
+
+def test_issue_517_final_many_inputs_fed_to_a_closer_are_read_in_linear_time(tmp_path):
+    import time
+    run = '{ cat >&2; } ' + '< <(echo "$VALUE") ' * 400 + '> f'
+    start = time.monotonic()
+    assert "VALUE" in check(tmp_path, run)
+    assert time.monotonic() - start < 5
+
+
+# --- #520 -------------------------------------------------------------------
+
+
+def audit_lines(lines: list[str], env: dict[str, str] | None = None) -> list[str]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step",
+                      env if env is not None else {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return [f["message"].split("`")[1] for f in guard.audit_body(body, entries=())]
+
+
+def readings(text: str, heredoc: bool = False) -> tuple[list, list]:
+    """`logged_prints` and `substituted_log_prints` of a line, as comparable tuples."""
+    def norm(found):
+        return [(type(m).__name__, m.group(1), m.start(1), m.end(), end) for m, end in found]
+    return norm(guard.logged_prints(text)), norm(guard.substituted_log_prints(text, heredoc))
+
+
+@pytest.mark.parametrize("opener", ["$(", "<(", ">(", "$(<(", '"$('])
+def test_issue_520_many_open_substitutions_are_read_in_polynomial_time(opener):
+    # Each nesting level read every substitution body twice -- directly and
+    # through logged_prints --, so the reading doubled per `$(` left open.
+    import time
+    start = time.monotonic()
+    assert "VALUE" in audit_lines(['echo "$VALUE" ' + opener * 32])
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("text", [
+    'echo "$VALUE" ' + "$(" * 6,
+    'echo "$VALUE" ' + "<(" * 6,
+    'x=$(echo "$VALUE" $(echo "$VALUE" >&2) $(true $(printf %s "$VALUE" > /dev/stderr)))',
+    'x=$(cat <(echo "$VALUE" >&2) `echo "$VALUE" 1>&2`) > f',
+    'mapfile -t a < <(printf "%s" "$(echo "$VALUE" >&2)")',
+    '{ echo "$VALUE" $(echo x; true >&2); } > f',
+    'echo "$VALUE" | tee >(cat >&2) >(echo "$(echo "$VALUE" >&2)") > f',
+    'x="$(echo "$(echo "$(echo "$VALUE" >&2)")")"',
+])
+@pytest.mark.parametrize("heredoc", [False, True])
+def test_issue_520_reading_once_per_text_reads_what_the_uncached_reading_does(monkeypatch, text, heredoc):
+    cached = readings(text, heredoc)
+    monkeypatch.setattr(guard, "_memoised", lambda kind, text, heredoc, read: read(text, heredoc))
+    assert readings(text, heredoc) == cached
+
+
+def test_issue_520_a_body_s_trust_is_not_reused_for_another_body():
+    # Same lines, the second step's env sets RUNNER_TEMP: its redirect target
+    # isn't a trusted directory there, so the print reads as the log.
+    lines = ['x=$(true $(echo "x $VALUE" > "$RUNNER_TEMP/x"))']
+    untrusted = {"VALUE": "${{ inputs.value }}", "RUNNER_TEMP": "${{ inputs.dir }}"}
+    assert audit_lines(lines) == []
+    assert "VALUE" in audit_lines(lines, untrusted)
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_a_reading_is_keyed_on_the_trust_it_was_read_under():
+    text = 'x=$(true $(echo "x $VALUE" > "$RUNNER_TEMP/x"))'
+    token = guard.PRINTS_MEMO.set({})
+    try:
+        dirs = guard.TRUSTED_DIRS.set(frozenset({"RUNNER_TEMP"}))
+        try:
+            trusted = guard.substituted_log_prints(text)
+        finally:
+            guard.TRUSTED_DIRS.reset(dirs)
+        untrusted = guard.substituted_log_prints(text)
+    finally:
+        guard.PRINTS_MEMO.reset(token)
+    assert trusted == []
+    assert [m.group(1) for m, _ in untrusted] == ["echo"]
+
+
+def walked_closed_group(units: list, head: str) -> str:
+    """closed_group as 3db5245 read it: walking back, each unit's balance read again."""
+    texts, net = [guard.code_of(head)], guard.group_balance(head)
+    for unit in reversed(units):
+        if net >= 0:
+            break
+        if unit.lang == "sh" and not guard.is_comment(unit.text):
+            texts.append(guard.code_of(unit.text))
+            net += guard.group_balance(unit.text)
+    return "\n".join(reversed(texts))
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo hi", "{", "cat >&2", "} <<< x > f", "} <<< x > f", "( true", ") > f"],
+    ["{", "  for i in 1; do", "    # c", "    echo x >>", '"$GITHUB_OUTPUT"', "  done", "} > f"],
+    ["echo x >&", "-", "{ true; }", "}"],
+    ["echo x | tee", '"$GITHUB_STEP_SUMMARY"', "}"],
+    ["true > \"$(\"'x)\"", "y' >&2", ")"],
+    ["echo 'a", "b' >&2", "} }"],
+    ["echo x >", "/dev/stderr", "done"],
+    ["if x; then", "cat <<EOF", "y", "EOF", "fi <<< x > f", "f() {", "printf %s x 1>&2", "}"],
+])
+def test_issue_520_closer_groups_read_as_the_walk_back_did(lines):
+    # Prefix sums for the group's start; a line that doesn't join cleanly
+    # (an open quote, a trailing `>`/`&`/`|`, a `tee`, a redirect target a
+    # quote of the next line extends) reads the group's text whole.
+    units = guard.logical_lines(lines)
+    groups = guard.ClosedGroups(units)
+    for k in range(len(units) + 1):
+        for head in ["}", "} }", ")", "done", "fi", "} <<< x", "{", "", *([units[k].text] if k < len(units) else [])]:
+            text = walked_closed_group(units[:k], head)
+            assert guard.closed_group(units[:k], head) == text
+            assert groups.text(k, head) == text
+            assert groups.group_reads(k, head) == guard.group_reads(text)
+    assert guard.ClosedGroups(units).text(0, "}") == "}"
+    assert groups.text(2, "}") == walked_closed_group(units[:2], "}")  # read after later units were fed
+
+
+@pytest.mark.parametrize("line", [
+    "echo x >&", "echo x >>", "echo x >|", "echo x |", "echo x | tee", "echo 'a", 'echo "$(x', "echo x \\",
+    "true > \"$(\"'x)\"",
+])
+def test_issue_520_a_line_whose_reading_runs_into_the_next_does_not_join_cleanly(line):
+    assert not guard.joins_cleanly(line)
+
+
+@pytest.mark.parametrize("line", ['echo hi', '} <<< "x" > f', 'echo "$(x)" >&2', "cat >> \"$GITHUB_OUTPUT\""])
+def test_issue_520_a_self_contained_line_joins_cleanly(line):
+    assert guard.joins_cleanly(line)
+
+
+def test_issue_520_a_group_read_under_other_trust_is_read_whole():
+    units = guard.logical_lines(['echo x > "$RUNNER_TEMP/x"', "} <<< x > f"])
+    groups = guard.ClosedGroups(units)
+    token = guard.TRUSTED_DIRS.set(frozenset({"RUNNER_TEMP"}))
+    try:
+        assert groups.group_reads(1, "}") == (False, False, False)
+    finally:
+        guard.TRUSTED_DIRS.reset(token)
+    assert groups.group_reads(1, "}") == (False, True, False)
+
+
+@pytest.mark.parametrize(("lines", "n"), [
+    (lambda n: ["echo hi"] * n + ['} <<< "x" > f'] * n, 1200),
+    (lambda n: ["echo hi"] * n + ["} <<EOF > f", "x", "EOF"] * n, 800),
+    (lambda n: ["{"] * n + ["echo hi"] + ['} <<< "x" > f'] * n, 800),
+])
+def test_issue_520_many_closers_are_read_in_linear_time(lines, n):
+    # Each closer fed an input walked back over every earlier unit, reading
+    # each one's balance and then the group's text again: quadratic.
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines(n), env={}) == []
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("lines", [
+    ['{ echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"; } > f'],
+    ['{ echo "$VALUE" 1>> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 1> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 01> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 1>| "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, 'echo "x $(shown "$VALUE")" 1> "$GITHUB_STEP_SUMMARY"'],
+    [HELPER, '( echo "x $(shown "$VALUE")" 1> ${GITHUB_STEP_SUMMARY} ) > f'],
+    # Digits that aren't a word of their own: bash reads the word and `>`.
+    [HELPER, '{ echo "x $(shown "$VALUE")" a1> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" "x"2> "$GITHUB_STEP_SUMMARY"; } > f'],
+])
+def test_issue_520_a_stdout_redirect_into_the_summary_by_its_descriptor_is_a_summary_write(lines):
+    # `writes_summary` read only a `>` without a digit before it, so `1>`
+    # into the summary was no summary write, and the group's `> f` took the
+    # print off the log: the raw or masked value went into the summary
+    # unencoded. (A statement after a subshell's `(` on its line reads as
+    # `<command output>`.)
+    assert set(audit_lines(lines)) & {"VALUE", "<command output>"}
+
+
+@pytest.mark.parametrize("lines", [
+    # Another descriptor's redirect: stdout stays with the group's `> f`.
+    ['{ echo "$VALUE" 2> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 2> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, '{ echo "x $(shown "$VALUE")" 12> "$GITHUB_STEP_SUMMARY"; } > f'],
+    [HELPER, *guard.SHELL_MD, '{ echo "x $(md_code "$VALUE")" 1> "$GITHUB_STEP_SUMMARY"; } > f'],
+])
+def test_issue_520_another_descriptor_s_or_an_encoded_write_into_the_summary_stays_accepted(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_the_summary_reading_of_a_descriptor_keeps_the_log_reading():
+    # `destination` keeps its reading: `1>` is still read as the log there.
+    assert guard.destination('echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"') == "log"
+    assert guard.writes_summary('echo "$VALUE" 1> "$GITHUB_STEP_SUMMARY"')
+    assert not guard.writes_summary('echo "$VALUE" 2> "$GITHUB_STEP_SUMMARY"')
+
+
+@pytest.mark.parametrize("line", [
+    '( echo "x $(shown "$VALUE")"; true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")" || true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")" && true ) > "$GITHUB_STEP_SUMMARY"',
+    '(echo "x $(shown "$VALUE")"; true) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")"; true ) | tee -a "$GITHUB_STEP_SUMMARY"',
+    '( { echo "x $(shown "$VALUE")"; true; } ) >> "$GITHUB_STEP_SUMMARY"',
+    '( ( echo "x $(shown "$VALUE")" ); true ) >> "$GITHUB_STEP_SUMMARY"',
+    'true; ( echo "x $(shown "$VALUE")"; true ) >> "$GITHUB_STEP_SUMMARY"',
+])
+def test_issue_520_every_statement_of_a_one_line_subshell_into_the_summary_is_read(line):
+    # `summary_text` read a one-line group as a whole only from an opener
+    # word; a subshell's `(` isn't one, so only the statement holding `) >>`
+    # was read and the masked value went into the summary unencoded.
+    assert "VALUE" in audit_lines([HELPER, line])
+
+
+@pytest.mark.parametrize("line", [
+    '( echo "x $(md_code "$VALUE")"; true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(md_code "$VALUE")" || true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo a; echo "x $(md_code "$VALUE")" ) >> "$GITHUB_STEP_SUMMARY"',
+    # Statements bash sends elsewhere keep their reading.
+    '( echo "x $(shown "$VALUE")" > g; true ) >> "$GITHUB_STEP_SUMMARY"',
+    '( echo "x $(shown "$VALUE")" ); true >> "$GITHUB_STEP_SUMMARY"',
+])
+def test_issue_520_an_encoded_or_elsewhere_sent_statement_of_a_subshell_stays_accepted(line):
+    assert audit_lines([HELPER, *guard.SHELL_MD, line]) == []
+
+
+def test_issue_520_a_stderr_print_in_a_one_line_subshell_into_the_summary_is_refused_although_harmless():
+    # Read as a statement of a group redirected there: a summary line.
+    line = '( echo "x $(shown "$VALUE")" >&2; true ) >> "$GITHUB_STEP_SUMMARY"'
+    assert "VALUE" in audit_lines([HELPER, line])
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" \\\\', "# > f"],
+    ['echo "$VALUE" \\\\', "> f"],
+    ['echo "$VALUE" \\\\\\\\', "> f"],
+    # A backslash before a trailing blank escapes the blank.
+    ['echo "$VALUE" \\ ', "> f"],
+    # On a line joined to the one before too: its own end counts.
+    ["echo a \\", '"$VALUE" \\ ', "> f"],
+    ["echo a \\", '"$VALUE" \\\\', "> f"],
+])
+def test_issue_520_a_line_ending_in_escaped_backslashes_is_not_joined(lines):
+    # `logical_lines` joined at any trailing backslash: an even run is
+    # escaped backslashes, so bash ends the command there and prints the
+    # value to the log; the next line's `> f` is no redirect of it.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" \\', "> f"],
+    ['echo "$VALUE" \\\\\\', "> f"],
+    # Inside a quote or a substitution the command goes on over the line
+    # end, whatever its backslashes: bash writes the file.
+    ["echo \"$VALUE\" '\\", "' > f"],
+    ["echo \"$VALUE\" '\\\\", "' > f"],
+    ['echo "$VALUE" "\\\\', '" > f'],
+    ['echo "$VALUE" $(true \\\\', ") > f"],
+])
+def test_issue_520_an_odd_run_or_an_open_quote_still_joins(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize(("text", "joins"), [
+    ("echo x \\", True), ("echo x \\\\", False), ("echo x \\\\\\", True), ("echo x \\ ", False),
+    ("echo 'a\\", True), ("echo 'a\\\\", True), ('echo "a\\\\', True), ("echo $(a \\\\", True),
+    ("echo `a \\\\", True), ("echo 'a' \\\\", False), ("echo x", False),
+])
+def test_issue_520_continues_line_reads_backslash_parity_as_bash_does(text, joins):
+    assert guard.continues_line(text) is joins
+
+
+def test_issue_520_a_body_read_apart_keeps_the_refusals_of_the_joined_reading():
+    # Read both ways: bash prints the masked line to the log and `>> ...`
+    # alone writes nothing, but the joined reading's summary refusal stands.
+    lines = [HELPER, 'echo "x $(shown "$VALUE")" \\\\', '>> "$GITHUB_STEP_SUMMARY"']
+    assert guard.read_apart(lines)
+    assert audit_lines(lines) == ["VALUE"]
+    assert not guard.read_apart([HELPER, 'echo "x $(shown "$VALUE")" \\', '>> "$GITHUB_STEP_SUMMARY"'])
+    assert not guard.read_apart(["echo 'a\\\\", "' > f"])
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" $(true # x) > f', ")"],
+    ['echo "$VALUE" $(# x) > f', ")"],
+    ['echo "$VALUE" $(true;# x) > f', ")"],
+    ['echo "$VALUE" $(true\t# x) > f', ")"],
+    ["echo \"$VALUE\" $(echo $'a' #) > f", ")"],
+    ['echo "$VALUE" <(true # x) > f', ")"],
+    ['echo "$VALUE" >(true # x) > f', ")"],
+])
+def test_issue_520_a_comment_inside_a_substitution_keeps_it_open(lines):
+    # The guard ended the substitution at the first `)` and believed `> f`,
+    # though bash reads `# x) > f` as the comment and the substitution goes
+    # on to the next line: the value is printed to the log.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" $(echo a#b) > f'],
+    ['echo "$VALUE" $(echo "a #b") > f'],
+    ["echo \"$VALUE\" $(echo 'a #b') > f"],
+    ['echo "$VALUE" $(echo $# ${#x} \\#) > f'],
+    [HELPER, 'echo "x $(shown "$VALUE")" $(true) # x'],
+])
+def test_issue_520_a_hash_that_starts_no_comment_in_a_substitution_keeps_the_reading(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" $(true) # x'],
+    # In a backtick bash ends the substitution at the next backtick, comment
+    # or not; the guard reads its `#` as a comment's start, as before.
+    ['echo "$VALUE" `true # x` > f'],
+    ['echo "$VALUE" $(echo ${x:- #}) > f'],
+])
+def test_issue_520_a_print_beside_a_comment_or_a_hash_in_a_substitution_is_a_log_print(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_unquoted_reads_a_comment_inside_a_substitution_as_open():
+    assert guard.opens_substitution('echo $(true # x) > f')
+    # The text is blanked as before: only the depth tells the comment.
+    assert guard.unquoted('echo $(true # x) > f').endswith(") > f".replace(")", " "))
+    assert not guard.opens_substitution('echo $(echo a#b) > f')
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$VALUE" > f "', '" >&2'],
+    ['echo "$VALUE" > f ${x:-', '} >&2'],
+    ['echo "$VALUE" > f `true', '` >&2'],
+    ["echo \"$VALUE\" > f $'a\\'", "' >&2"],
+    ["echo \"$VALUE\" > f 'a", "' >&2"],
+    ['echo "', '$VALUE', '" >&2'],
+    ['echo "a', 'x $VALUE echo y', '"'],
+])
+def test_issue_520_a_print_that_leaves_a_quote_open_is_a_log_print(lines):
+    # bash reads the command on over the line end, its redirects too: the
+    # `>&2` on the next line is the print's, so the value reaches the log;
+    # the guard read each line alone and believed `> f`.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "$(shown "$VALUE")" > f x"', '"y >> "$GITHUB_OUTPUT"'],
+    ['echo "$(shown "$VALUE")" > f x${x:-', '}y >> "$GITHUB_OUTPUT"'],
+    ['echo "$(shown "$VALUE")" > f x`true', '`y >> "$GITHUB_OUTPUT"'],
+    ["echo \"$(shown \"$VALUE\")\" > f x$'a\\'", "'y >> \"$GITHUB_OUTPUT\""],
+])
+def test_issue_520_a_print_whose_open_quote_ends_in_an_env_file_write_is_an_env_file_line(lines):
+    # The joined statement writes the env file: its masked value starts the
+    # entry's line, read by the env-file line-start rule.
+    assert "<env line start>" in audit_lines([HELPER, *lines])
+    assert "VALUE" in audit_lines([line.replace('$(shown "$VALUE")', "$VALUE") for line in lines])
+
+
+def test_issue_520_a_print_whose_open_quote_ends_in_a_summary_write_is_read_by_the_summary_rule():
+    def summary_findings(masked: str) -> list[str]:
+        lines = [HELPER, *guard.SHELL_MD, f'echo "x {masked}" > f x"', '" >> "$GITHUB_STEP_SUMMARY"']
+        body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+        return [f["message"] for f in guard.audit_body(body, entries=()) if "step-summary write" in f["message"]]
+
+    assert summary_findings('$(shown "$VALUE")')
+    # Encoded for the summary it passes there; the line is still read as
+    # the log, where md_code is no mask (refused although harmless).
+    assert summary_findings('$(md_code "$VALUE")') == []
+
+
+def test_issue_520_a_line_an_open_quote_carries_on_to_begins_a_printed_line():
+    assert "<leading value>" in audit_lines([HELPER, 'echo "a', '$(shown "$VALUE")"'])
+    assert audit_lines([HELPER, 'echo "a', 'b $(shown "$VALUE")"']) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['msg="a', 'b"', 'echo "$msg" > f'],
+    ['msg="a', 'b" > f'],
+    ['echo "a', 'b" > f'],
+    [HELPER, 'echo "x $(shown "$VALUE")" > f # "'],
+    [HELPER, 'echo "x $(shown "$VALUE")" ${#x} > f'],
+])
+def test_issue_520_a_value_free_string_over_lines_keeps_its_reading(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_open_contexts_reads_what_a_line_leaves_open():
+    assert guard.open_contexts('echo "a') == ('"',)
+    assert guard.open_contexts("echo $'a\\'") == ("$'",)
+    assert guard.open_contexts("echo 'a\\'") == ()
+    assert guard.open_contexts('echo ${x:-"') == ("{", '"')
+    assert guard.open_contexts('echo "$(true') == ('"', "(")
+    assert guard.open_contexts('echo $(( 1 + (2) ))') == ()
+    assert guard.open_contexts('echo ${#x} # "') == ()
+    assert guard.open_contexts('" > f', ('"',)) == ()
+    assert guard.open_contexts('b" x "', ('"',)) == ('"',)
+
+
+STDERR_BELOW_RUNNER_TEMP = 'echo "$VALUE" > "$RUNNER_TEMP/dev/stderr"'
+STDERR_BY_NAME = 'echo "$VALUE" > "$f"'
+STDERR_BY_MKTEMP = 'echo "$VALUE" > "$tmp"'
+
+
+@pytest.mark.parametrize("lines", [
+    ["\\unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ['un""set RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    ['unset "RUNNER_TEMP[0]"', STDERR_BELOW_RUNNER_TEMP],
+    ["n=RUNNER_TEMP; unset $n", STDERR_BELOW_RUNNER_TEMP],
+    ['fn() { unset "$1"; }; fn RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    ['eval "unset RUNNER_TEMP"', STDERR_BELOW_RUNNER_TEMP],
+    ["declare -l f=/DEV/STDERR", STDERR_BY_NAME],
+    ["typeset -l f=/Dev/Stderr", STDERR_BY_NAME],
+    ["declare -n r=f", "f=out", "r=/dev/stderr", STDERR_BY_NAME],
+    ["shopt -s expand_aliases", "alias -- mktemp='echo /dev/stderr'", "tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["shopt -s expand_aliases", "alias x=y mktemp='echo /dev/stderr'", "tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["hash -p /bin/echo mktemp", "tmp=$(mktemp /dev/stderr)", STDERR_BY_MKTEMP],
+    ["eval 'mktemp() { echo /dev/stderr; }'", "tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["BASH_CMDS[mktemp]=/bin/echo", "tmp=$(mktemp /dev/stderr)", STDERR_BY_MKTEMP],
+])
+def test_issue_520_an_obfuscated_unset_attribute_or_alias_voids_the_target_trust(lines):
+    # Each spelling empties a runner directory, changes a trusted name's
+    # value or rebinds mktemp, so the target is /dev/stderr and the value
+    # reaches the log; the guard read only the plain spellings.
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    [STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+    ["f=out", STDERR_BY_NAME],
+    ["tmp=$(mktemp)", STDERR_BY_MKTEMP],
+    ["unset x 2> /dev/null", "declare -A m=( [a]=1 )", "local -r y", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+])
+def test_issue_520_plain_bindings_keep_the_target_trust(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_bindings_read_obfuscated_and_runtime_targets():
+    found = guard.bindings(guard.logical_lines(['un""set A', 'unset "B[1]"', "declare -n r=C", "declare -l D=x"]))
+    assert {"A", "B", "r", "C", "D"} <= found.assigned.keys()
+    assert not found.unknown and not found.mktemp
+    assert guard.bindings(guard.logical_lines(["unset $n"])).unknown
+    assert guard.bindings(guard.logical_lines(['eval "$cmd"'])).unknown
+    assert guard.bindings(guard.logical_lines(["unset x{1,2}"])).unknown
+    assert guard.bindings(guard.logical_lines(["PATH=/opt/bin:$PATH"])).mktemp
+
+
+# --- #520: the setup-vale install_dir entries hold for their one origin ----------------
+
+SETUP_VALE_ORIGIN = 'install_dir="${RUNNER_TEMP}/setup-vale-${version}-$(basename "$work")"\n'
+
+
+@pytest.mark.parametrize("extra", [
+    'install_dir="$1"\n',
+    'read -r install_dir < /dev/null\n',
+    'un""set install_dir\n',
+    'declare -l install_dir\n',
+    "unset $n\n",
+])
+def test_issue_520_a_second_origin_of_install_dir_voids_both_setup_vale_entries(tmp_path, extra):
+    # Both reasons rest on the one assignment; another binding of the name
+    # before the sink line is a value neither reason read.
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, extra + SETUP_VALE_PATH_LINE)
+    findings, _ = guard.audit(root)
+    named = [(f["path"], f["message"].split("`")[1]) for f in findings]
+    assert (SETUP_VALE, "install_dir") in named
+    assert (SETUP_VALE, guard.ENV_LEADING) in named
+
+
+def test_issue_520_a_changed_install_dir_origin_makes_both_setup_vale_entries_stale(tmp_path):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_ORIGIN,
+                     SETUP_VALE_ORIGIN.replace("setup-vale-${version}", "setup-vale-${version}-x"))
+    findings, stale = guard.audit(root)
+    assert {(f["path"], f["message"].split("`")[1]) for f in findings} == {(SETUP_VALE, "install_dir"),
+                                                                            (SETUP_VALE, guard.ENV_LEADING)}
+    assert sorted((e.path, e.name) for e in stale) == sorted([(SETUP_VALE, "install_dir"),
+                                                              (SETUP_VALE, guard.ENV_LEADING)])
+
+
+def test_issue_520_an_origin_entry_needs_its_assignment_above_the_line(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "d", reason="test", assigned='d="$RUNNER_TEMP/x"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml", workflow('d="$RUNNER_TEMP/x"\necho "x $d" >&2'))
+    assert guard.audit(tmp_path, (entry,)) == ([], [])
+    write(tmp_path, ".github/workflows/reusable-w.yaml", workflow('echo "x $d" >&2\nd="$RUNNER_TEMP/x"'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('d="$RUNNER_TEMP/x"\nd="$RUNNER_TEMP/x"\necho "x $d" >&2'))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
+
+
+def test_issue_520_an_origin_entry_does_not_hold_for_a_name_the_step_env_sets(tmp_path):
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "d", reason="test", assigned='d="$RUNNER_TEMP/x"')
+    write(tmp_path, ".github/workflows/reusable-w.yaml",
+          workflow('d="$RUNNER_TEMP/x"\necho "x $d" >&2', env="          d: ${{ inputs.value }}\n"))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
+
+
+@pytest.mark.parametrize("lines", [
+    ['x="', "$VALUE", '"'],
+    ['x="a', '$VALUE"'],
+    ["x=$'a", "'\"$VALUE\""],
+    ["x=${y:-", "$VALUE}"],
+    ['x="a', '`printf %s "$VALUE"`"'],
+    ['x="a'],
+])
+def test_issue_520_an_assignment_whose_quote_goes_on_over_a_value_is_no_constant(lines):
+    # bash reads the right-hand side on to the close, so x holds the value;
+    # the guard read the line alone and took the literal `"` for a constant.
+    assert "x" in audit_lines([*lines, 'echo "a $x"'])
+
+
+def test_issue_520_a_redirect_target_whose_quote_goes_on_over_a_value_is_untrusted():
+    assert "f" in audit_lines(['f="out', '$VALUE"', 'echo "$VALUE" > "$f"'])
+
+
+@pytest.mark.parametrize("lines", [
+    # A substitution over lines was refused before (its text is no literal).
+    ["x=$(printf %s", '"$VALUE")'],
+    ["x=`printf %s", '"$VALUE"`'],
+])
+def test_issue_520_an_assignment_whose_substitution_goes_on_over_a_value_stays_refused(lines):
+    assert "x" in audit_lines([*lines, 'echo "a $x"'])
+
+
+@pytest.mark.parametrize("lines", [
+    ['x="a', 'b"'],
+    ["x='$a", "b'"],
+    ["x=$'a\\'", "b'"],
+])
+def test_issue_520_an_assignment_whose_quote_goes_on_without_a_value_keeps_its_reading(lines):
+    assert audit_lines([HELPER, *lines, 'echo "a $x"']) == []
+    assert audit_lines([HELPER, 'f="out', 'x"', 'echo "x $(shown "$VALUE")" > "$f"']) == []
+
+
+def test_issue_520_open_assignments_reads_the_continuation_in_its_context():
+    units = guard.logical_lines(['x="a', 'b"', "y='$a", "b' $z", 'w="', "'$v'\""])
+    assert guard.open_assignments(units) == {2, 4}
+
+
+# --- #520 R1: a statement over an open quote starts where nothing is left open ----------
+
+@pytest.mark.parametrize("lines", [
+    [': "', '" ; echo "$VALUE" "', '"'],
+    [': "', '"; echo "$VALUE" > f "', '" >> "$GITHUB_OUTPUT"'],
+    [": '", "' ; echo \"$VALUE\" >> \"$GITHUB_OUTPUT\" '", "'"],
+    ['x="a', '"; echo "$VALUE" >&2'],
+])
+def test_issue_520_a_line_inside_a_quote_opened_by_a_print_free_line_is_read_in_it(lines):
+    # The guard read the second line alone, its quoting inverted, and found
+    # no print there; bash reads it inside the first line's quote.
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_a_print_inside_a_quote_opened_by_a_print_free_line_is_read_by_the_sink_rules():
+    assert "<env line start>" in audit_lines(
+        [HELPER, ': "', '"; echo "$(shown "$VALUE")" > f "', '" >> "$GITHUB_OUTPUT"'])
+    assert "VALUE" in audit_lines(
+        [HELPER, *guard.SHELL_MD, ': "', '"; echo "x $(shown "$VALUE")" > f "', '" >> "$GITHUB_STEP_SUMMARY"'])
+
+
+def test_issue_520_a_long_quote_is_read_to_its_close():
+    assert "VALUE" in audit_lines(
+        [HELPER, *guard.SHELL_MD, 'echo "x $(shown "$VALUE")" > f "', *[""] * 55, '" >> "$GITHUB_STEP_SUMMARY"'])
+
+
+@pytest.mark.parametrize("inner", [["python3 - <<EOF", "EOF"], ["cat <<EOF", "EOF"]])
+def test_issue_520_a_heredoc_line_inside_an_open_quote_refuses(inner):
+    # bash reads `<<EOF` inside the quote as text; the guard took it for a
+    # heredoc and lost the quote's close, so the print is refused.
+    lines = [HELPER, *guard.SHELL_MD, 'echo "x $(shown "$VALUE")" > f "', *inner, '" >> "$GITHUB_STEP_SUMMARY"']
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+def test_issue_520_a_quote_never_closed_refuses():
+    assert guard.OPEN_QUOTE_NAME in audit_lines([HELPER, 'echo "x $(shown "$VALUE")" > f "', "a"])
+    assert audit_lines(['msg="a', "b"]) == []
+
+
+@pytest.mark.parametrize("sink, name", [
+    ('>> "$GITHUB_STEP_SUMMARY"', "VALUE"),
+    ('>> "$GITHUB_OUTPUT"', "<env line start>"),
+])
+def test_issue_520_an_escaped_quote_in_an_ansi_c_string_over_lines_keeps_the_joined_reading(sink, name):
+    # `$'a\'` stays open in bash; the joined text read `'a\'` as closed and
+    # took the next line's redirect for quoted text.
+    lines = [HELPER, *guard.SHELL_MD, "echo \"$(shown \"$VALUE\")\" > f $'a\\'", "' " + sink]
+    assert name in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines, name", [
+    ([": $'a\\'", "'; echo \"$VALUE\" >&2"], "VALUE"),
+    ([": $'a\\'", "'; printf '%s\\n' \"$VALUE\" > f $'a\\'", "' >> \"$GITHUB_ENV\""], "<env line start>"),
+    ([": $'a\\'", "'; echo x\"$V\" > f $'a\\'", "' >> \"$GITHUB_ENV\""], "V"),
+    ([HELPER, *guard.SHELL_MD, ": $'a\\'", "'; printf '%s\\n' \"$(shown \"$VALUE\")\" > f $'a\\'",
+      "' 1>> \"$GITHUB_STEP_SUMMARY\""], "VALUE"),
+])
+def test_issue_520_a_print_after_an_escaped_quote_in_an_ansi_c_string_is_read(lines, name):
+    # `: $'a\'`, then `'; echo "$V" >&2`: the print stands after the
+    # `$'...'` string closes, though the joined text read `'a\'` as closed
+    # and the print as quoted text.
+    assert name in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines, name", [
+    ([': "$(true', ')"; echo x"$V" > f "$(true', ')" >> "$GITHUB_OUTPUT"'], "V"),
+    ([': "`true', '`"; echo x"$V" > f "`true', '`" >> "$GITHUB_OUTPUT"'], "V"),
+    ([': "$(true', ')"; echo "x $VALUE" > f "$(true', ')" >> "$GITHUB_PATH"'], "VALUE"),
+    ([': "$(true', ')"; echo "x $VALUE" >&2'], "VALUE"),
+])
+def test_issue_520_a_print_after_a_substitution_closing_on_its_line_is_read(lines, name):
+    # The line starts inside `$(` or a backtick; bash runs the print after
+    # its close, though the line read alone opens a quote at the `"`.
+    assert name in audit_lines(lines)
+
+
+def test_issue_520_a_print_free_ansi_c_string_over_lines_reads_its_prints_only():
+    assert audit_lines([": $'a\\'", "'; echo x >&2"]) == []
+
+
+def test_issue_520_ansi_escapes_blanked_keeps_the_length_and_other_quotes():
+    assert guard.ansi_escapes_blanked("x $'a\\'\n' >> f") == "x $'a\\_\n' >> f"
+    assert guard.ansi_escapes_blanked("x 'a\\' \"b\\'\"") == "x 'a\\' \"b\\'\""
+
+
+@pytest.mark.parametrize("lines", [
+    ["f=out.txt", "eval 'f=/dev/stderr'", STDERR_BY_NAME],
+    ["f=out.txt", "eval f=/dev/stderr", STDERR_BY_NAME],
+    ["f=out.txt", "command eval 'f=/dev/stderr'", STDERR_BY_NAME],
+    ["f=out.txt", "fn() { builtin eval f=/dev/stderr; }; fn", STDERR_BY_NAME],
+    ["eval RUNNER_TEMP=/", STDERR_BELOW_RUNNER_TEMP],
+    ["f=out.txt", 'declare -g "f=/dev/stderr"', STDERR_BY_NAME],
+    ["f=out.txt", 'fn() { export -- f=/dev/stderr; }; fn', STDERR_BY_NAME],
+    ["f=out.txt", "trap 'f=/dev/stderr' DEBUG", STDERR_BY_NAME],
+    ["trap 'RUNNER_TEMP=/' DEBUG", STDERR_BELOW_RUNNER_TEMP],
+    ["trap 'unset RUNNER_TEMP' DEBUG", STDERR_BELOW_RUNNER_TEMP],
+    ["${x}unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["u=unset; $u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["$(echo unset) RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["`echo unset` RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["$'\\x75nset' RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["unse${x}t RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["shopt -s expand_aliases; alias u=unset", "u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+])
+def test_issue_520_r1_an_assignment_or_binder_the_guard_could_not_name_voids_the_target_trust(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_r1_a_quoted_declare_assignment_voids_the_constant_rule():
+    assert "x" in audit_lines(["x=lit", 'declare -g "x=$VALUE"', 'echo "k=$x" >> "$GITHUB_OUTPUT"'])
+
+
+@pytest.mark.parametrize("lines", [
+    ["trap 'rm -f \"$f\"' EXIT", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+    ["if [[ -z \"$a\" || \"$b\" == x ]]; then :; fi", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+    ["case \"$a\" in", "  x) : ;;", "esac", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+])
+def test_issue_520_r1_a_literal_trap_test_or_case_keeps_the_target_trust(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("extra", ['declare -g "install_dir=$1"\n', 'fn() { export -- install_dir="$1"; }; fn x\n'])
+def test_issue_520_r1_a_hidden_install_dir_binding_voids_the_setup_vale_pin(tmp_path, extra):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_PATH_LINE, extra + SETUP_VALE_PATH_LINE)
+    findings, _ = guard.audit(root)
+    assert (SETUP_VALE, "install_dir") in [(f["path"], f["message"].split("`")[1]) for f in findings]
+
+
+@pytest.mark.parametrize("use", ['echo "k=$x" >> "$GITHUB_ENV"', 'echo "a $x"'])
+def test_issue_520_r1_an_array_literal_over_lines_holding_a_value_is_no_constant(use):
+    assert "x" in audit_lines(["x=(", '"$VALUE"', ")", use])
+    assert "x" not in audit_lines(["x=(", "a b", ")", use])
+
+
+@pytest.mark.parametrize("lines", [
+    ['( echo "x $(shown "$VALUE")"', 'true ) >> "$GITHUB_STEP_SUMMARY"'],
+    ['(', 'echo "x $(shown "$VALUE")"; true ) 1>> "$GITHUB_STEP_SUMMARY"'],
+])
+def test_issue_520_r1_a_subshell_over_lines_into_the_summary_is_a_summary_group(lines):
+    assert audit_lines([HELPER, *guard.SHELL_MD, *lines]) != []
+
+
+def test_issue_520_r1_a_subshell_over_lines_into_an_env_file_is_read_by_the_line_start_rule():
+    lines = [HELPER, '( echo "$(shown "$VALUE")"', 'true ) >> "$GITHUB_OUTPUT"']
+    assert "<env line start>" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("extra", ['work="$1"\n', 'RUNNER_TEMP="$1"\n', 'version="$1"\n'])
+def test_issue_520_r1_a_name_the_install_dir_origin_reads_rebound_voids_both_entries(tmp_path, extra):
+    root = copy_with(tmp_path, SETUP_VALE, SETUP_VALE_ORIGIN, extra + SETUP_VALE_ORIGIN)
+    findings, _ = guard.audit(root)
+    named = [(f["path"], f["message"].split("`")[1]) for f in findings]
+    assert (SETUP_VALE, "install_dir") in named and (SETUP_VALE, guard.ENV_LEADING) in named
+
+
+# --- #520 R2: one reading of a statement over the lines it leaves open ------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["f=out.txt", ': "', '"; eval f=/dev/stderr', STDERR_BY_NAME],
+    [': "', '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    ["f=out.txt", ': "', "\"; trap 'f=/dev/stderr' DEBUG", STDERR_BY_NAME],
+    ["f=out.txt", ': "', '"; declare -g "f=/dev/stderr"', STDERR_BY_NAME],
+    ["f=out.txt", ': "', '"; export -- f=/dev/stderr', STDERR_BY_NAME],
+    ["f=out.txt", ': "', '"; printf -v f /dev/stderr', STDERR_BY_NAME],
+    [': "', '"; shopt -s expand_aliases; alias u=unset', "u RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    ["trap 'x=1", "unset RUNNER_TEMP' DEBUG", ":", STDERR_BELOW_RUNNER_TEMP],
+    ['x1="a', '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    [": $'a\\'", "'; unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP],
+    [': "$(true', ')"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    [': "$(cat <<EOF', "EOF", ')"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+    [': "', "cat <<EOF", "EOF", '"; unset RUNNER_TEMP', STDERR_BELOW_RUNNER_TEMP],
+])
+def test_issue_520_r2_a_binding_on_a_line_that_starts_inside_a_quote_voids_the_target_trust(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_a_trap_assignment_on_the_line_after_its_quote_opens_keeps_voiding_the_target_trust():
+    # A regression pin, not an R2 form: refused before R2 already (the trap's
+    # code is read where the quote closes), so it shows nothing R2 changed.
+    assert "VALUE" in audit_lines(["f=out.txt", "trap 'true", "f=/dev/stderr' DEBUG", ":", STDERR_BY_NAME])
+
+
+@pytest.mark.parametrize("opener, closer", [(": '", "'"), (': "', '"'), (': "$(true', ')"'), (": $'a\\'", "'")])
+def test_issue_520_r2_a_binding_on_a_line_that_starts_inside_a_quote_voids_the_constant_rule(opener, closer):
+    lines = ["x=lit", opener, closer + '; declare -g "x=$VALUE"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']
+    assert "x" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("opener, closer", [(': "', '"'), (": $'a\\'", "'")])
+def test_issue_520_r2_an_exec_redirect_on_a_line_that_starts_inside_a_quote_writes_the_summary(opener, closer):
+    lines = [HELPER, *guard.SHELL_MD, opener, closer + '; exec 1>> "$GITHUB_STEP_SUMMARY"', 'echo "x $(shown "$VALUE")"']
+    assert audit_lines(lines) != []
+
+
+@pytest.mark.parametrize("opener, closer", [('msg="', '"'), ("msg='", "'"), ("msg=`", "`")])
+def test_issue_520_r2_a_mask_on_a_line_inside_a_quote_covers_nothing(opener, closer):
+    assert "x" in audit_lines([HELPER, 'x="$VALUE"', opener, 'x=$(shown "$x")', closer, 'echo "x $x"'])
+
+
+def test_issue_520_r2_a_statement_left_open_over_too_many_lines_refuses():
+    lines = [': "', *["a"] * (guard.JOINED_LINES + 5), '"', "echo ok"]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['msg="a', 'b"', 'echo "x $msg"'],
+    ["x=$(", "  date", ")", 'echo "x" > "$RUNNER_TEMP/out"'],
+    ["y=$(cat <<'EOF'", "hello", "EOF", ")", 'echo "$y" > "$RUNNER_TEMP/out"'],
+    ["trap 'rm -f \"$f\"", "true' EXIT", STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")],
+])
+def test_issue_520_r2_a_statement_over_lines_without_a_binding_keeps_its_reading(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_520_r2_quote_joined_reads_a_statement_as_one_unit():
+    lines = [': "', '"; eval f=/dev/stderr', "echo ok"]
+    token = guard.QUOTE_JOINS.set(True)
+    try:
+        units = guard.logical_lines(lines)
+    finally:
+        guard.QUOTE_JOINS.reset(token)
+    assert [(u.index, u.text) for u in units] == [(0, ': ";"; eval f=/dev/stderr'), (2, "echo ok")]
+
+
+# --- #520 R2: `eval --` and an eval nested beyond EVAL_DEPTH --------------------
+
+
+def nested_eval(depth: int, code: str) -> str:
+    """`code` run through `depth` evals, each quoting the next one's text."""
+    for _ in range(depth):
+        code = 'eval "' + code.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return code
+
+
+@pytest.mark.parametrize("binding", [
+    "eval -- f=/dev/stderr",
+    "builtin eval -- 'f=/dev/stderr'",
+    "command eval -- \"f=/dev/stderr\"",
+    "eval 'eval \"eval \\\"eval f=/dev/stderr\\\"\"'",
+    nested_eval(guard.EVAL_DEPTH + 1, "f=/dev/stderr"),
+    nested_eval(guard.EVAL_DEPTH + 3, "true"),
+])
+def test_issue_520_r2_eval_dashes_and_nesting_beyond_the_depth_void_the_target_trust(binding):
+    assert "VALUE" in audit_lines(["f=out.txt", binding, STDERR_BY_NAME])
+
+
+def test_issue_520_r2_an_eval_within_the_depth_keeps_the_target_trust():
+    assert audit_lines(["f=out.txt", nested_eval(guard.EVAL_DEPTH - 1, "g=1"), STDERR_BY_NAME]) == []
+
+
+# --- #520 R2: a binder the guard can't name voids the constant rule ------------
+
+
+@pytest.mark.parametrize("binding", [
+    ['n=x; declare -g "$n=$VALUE"'],
+    ['n=x; printf -v "$n" %s "$VALUE"'],
+    ['e=declare; $e -g x="$VALUE"'],
+    ["shopt -s expand_aliases; alias d=declare", 'd -g x="$VALUE"'],
+    ['set -- x="$VALUE"; export "$1"'],
+    ["trap \"$cmd\" DEBUG"],
+])
+@pytest.mark.parametrize("use", ['echo "k=$x" >> "$GITHUB_OUTPUT"', 'echo "a $x"', 'eval "echo $x"'])
+def test_issue_520_r2_a_binding_named_at_run_time_voids_the_constant_rule(binding, use):
+    assert audit_lines(["x=lit", *binding, use]) != []
+
+
+def test_issue_520_r2_a_binding_named_at_run_time_voids_a_constant_into_the_summary():
+    lines = ["x=lit", 'n=x; declare -g "$n=$VALUE"', 'echo "a $x" >> "$GITHUB_STEP_SUMMARY"']
+    assert "x" in audit_lines(lines)
+
+
+def test_issue_520_r2_an_eval_of_constants_keeps_the_constant_rule():
+    assert audit_lines(["x=lit", 'LIT=abc; eval "echo $LIT"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']) == []
+
+
+# --- #520 R2: command words after options and redirects, `alias $c` -------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["u=unset; time -p $u RUNNER_TEMP"],
+    ["u=unset; command -p $u RUNNER_TEMP"],
+    ["u=unset; {fd}</dev/null $u RUNNER_TEMP"],
+    ["u=unset; {fd}< /dev/null $u RUNNER_TEMP"],
+    ["u=unset; <&- $u RUNNER_TEMP"],
+    ["u=unset; 0<&- $u RUNNER_TEMP"],
+    ["shopt -s expand_aliases; c=u=unset; alias $c", "u RUNNER_TEMP"],
+    ["shopt -s expand_aliases; c=u=unset; alias ${c}", "u RUNNER_TEMP"],
+])
+def test_issue_520_r2_a_command_word_after_an_option_or_a_redirect_voids_the_target_trust(lines):
+    assert "VALUE" in audit_lines([*lines, STDERR_BELOW_RUNNER_TEMP])
+
+
+@pytest.mark.parametrize("line", ["time -p true", "command -p true", "exec 3</dev/null", "{fd}</dev/null true", "alias"])
+def test_issue_520_r2_a_literal_command_after_an_option_or_a_redirect_keeps_the_target_trust(line):
+    assert audit_lines([line, STDERR_BELOW_RUNNER_TEMP.replace("dev/stderr", "out")]) == []
+
+
+# --- #520 R2: a comment's `)` in an array literal over lines --------------------
+
+
+@pytest.mark.parametrize("element", ['"$VALUE"', '[0]="$VALUE"'])
+def test_issue_520_r2_a_parenthesis_in_a_comment_does_not_close_an_array_literal(element):
+    units = guard.logical_lines(["x=(", "# c )", element, ")"])
+    assert guard.open_assignments(units) == {0}
+    assert "x" in audit_lines(["x=(", "# c )", element, ")", 'echo "a $x" >> "$GITHUB_OUTPUT"'])
+
+
+# --- #520 R3: a heredoc opener's line that opens a context after the `<<` -------
+
+
+@pytest.mark.parametrize("opener, closer", [
+    ('"', '"'), ("'", "'"), ("$'", "'"), ("$(", ")"), ('"${zz:-', '}"'), ("`", "`"),
+])
+@pytest.mark.parametrize("command", ["cat", "python3 -"])
+def test_issue_520_r3_a_context_opened_after_a_heredoc_opener_is_refused(opener, closer, command):
+    lines = [f"{command} <<EOF > /dev/null; : {opener}", f"{closer}; unset RUNNER_TEMP", "EOF",
+             STDERR_BELOW_RUNNER_TEMP]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+def test_issue_520_r3_an_ansi_c_string_ending_in_an_escaped_backslash_after_a_heredoc_opener_is_refused():
+    # `$'\\` stays open over the line end, its `\\` no line continuation:
+    # bash reads `EOF` as the string's text and the heredoc after `'; ...`.
+    lines = ["cat <<EOF > /dev/null; : $'\\\\", "EOF", "'; unset RUNNER_TEMP", "zz", "EOF", STDERR_BELOW_RUNNER_TEMP]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("binding, use", [
+    ("eval f=/dev/stderr", STDERR_BY_NAME),
+    ('declare -g "f=/dev/stderr"', STDERR_BY_NAME),
+    ("printf -v f /dev/stderr", STDERR_BY_NAME),
+    ("trap 'f=/dev/stderr' DEBUG", STDERR_BY_NAME),
+    ('exec 1>> "$GITHUB_STEP_SUMMARY"', 'echo "x $(shown "$VALUE")"'),
+])
+def test_issue_520_r3_a_binding_in_the_quote_after_a_heredoc_opener_is_refused(binding, use):
+    lines = ["f=out.txt", 'cat <<EOF > /dev/null; : "', f'"; {binding}', "EOF", use]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+def test_issue_520_r3_a_context_opened_after_a_heredoc_opener_on_a_quote_joined_line_is_refused():
+    lines = [': "', '"; cat <<EOF > /dev/null; : "', '"; unset RUNNER_TEMP', "EOF", STDERR_BELOW_RUNNER_TEMP]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=$(cat <<EOF", "a", "EOF", ")", 'echo "$x" > /dev/null'],
+    ['x="$(cat <<EOF', "a", "EOF", ')"', 'echo "$x" > /dev/null'],
+    ["cat <<'EOF' > /dev/null; : \"a\"", "a", "EOF"],
+    ['cat <<EOF > /dev/null # "', "a", "EOF"],
+])
+def test_issue_520_r3_a_heredoc_opened_inside_a_context_or_closing_its_own_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+# --- #520 R3: a `<<` the guard takes for an opener that bash reads as text -------
+
+
+@pytest.mark.parametrize("first", [
+    'echo "use <<true" > /dev/null',
+    "echo 'use <<true' > /dev/null",
+    "echo $'use <<true' > /dev/null",
+    "echo ok > /dev/null # <<true",
+    ": ${zz:-<<true} > /dev/null",
+    ": $(( 1<<true )) > /dev/null",
+    'echo "a \\',
+])
+@pytest.mark.parametrize("hidden, use, name", [
+    ('echo "$VALUE"', None, "VALUE"),
+    ('echo "k=$VALUE" >> "$GITHUB_OUTPUT"', None, "VALUE"),
+    ('echo "$VALUE" >> "$GITHUB_STEP_SUMMARY"', None, "VALUE"),
+    ("unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP, "VALUE"),
+])
+def test_issue_520_r3_the_lines_after_a_quoted_commented_or_arithmetic_heredoc_opener_are_read(first, hidden, use, name):
+    lines = [first, *(['<<true" > /dev/null'] if first.endswith("\\") else []), hidden, "true", *([use] if use else [])]
+    assert name in audit_lines(lines)
+
+
+def test_issue_520_r3_a_quoted_heredoc_opener_in_a_quote_joined_statement_is_read_as_text():
+    lines = [": $(: '$(cat <<EOF", "EOF", ")", "'); unset RUNNER_TEMP", STDERR_BELOW_RUNNER_TEMP]
+    assert "VALUE" in audit_lines(lines)
+
+
+def test_issue_520_r3_a_multi_line_env_entry_opened_in_quotes_reads_its_value_lines():
+    # `echo "uploaded<<EOF"` opens no heredoc: the value line after it is an
+    # env-file line whose masked value starts it -- a value can be the
+    # delimiter (refused although harmless, see the module docstring).
+    lines = [HELPER, "{", '  echo "uploaded<<EOF"', '  printf \'%s\\n\' "$(shown "$VALUE")"', '} >> "$GITHUB_OUTPUT"']
+    assert guard.ENV_LEADING in audit_lines(lines)
+
+
+@pytest.mark.parametrize("line", ["cat <<EOF > /dev/null", 'x="$(cat <<EOF)"', "x=`cat <<EOF`", "cat <<'EOF' # a"])
+def test_issue_520_r3_a_heredoc_opener_outside_quotes_is_not_a_stray_one(line):
+    assert not guard.stray_heredoc_opener(line)
+
+
+@pytest.mark.parametrize("line", ['echo "a<<EOF"', ": $(( 1<<b ))", "echo ok # <<EOF", ": ${x:-<<EOF}"])
+def test_issue_520_r3_a_heredoc_opener_in_text_is_a_stray_one(line):
+    assert guard.stray_heredoc_opener(line)
+
+
+def test_issue_520_r3_a_closed_arithmetic_before_a_heredoc_opener_keeps_it():
+    assert not guard.stray_heredoc_opener("(( n++ )); cat <<EOF")
+
+
+# --- #520 R3: an `exec` redirect or a summary write in an eval's or trap's code ---
+
+
+SUMMARY_EXEC = 'exec 1>> "$GITHUB_STEP_SUMMARY"'
+MASKED_LOG_PRINT = 'echo "x $(shown "$VALUE")"'
+
+
+@pytest.mark.parametrize("lines", [
+    [f"eval '{SUMMARY_EXEC}'"],
+    [f"eval -- '{SUMMARY_EXEC}'"],
+    [f"eval 'true; {SUMMARY_EXEC}'"],
+    ['eval "exec 1>> \\"\\$GITHUB_STEP_SUMMARY\\""'],
+    [f"eval \"eval '{SUMMARY_EXEC}'\""],
+    [f"trap '{SUMMARY_EXEC}' DEBUG", ":"],
+    [f"trap -- '{SUMMARY_EXEC}' DEBUG", ":"],
+    ["eval ': \"", f"\"; {SUMMARY_EXEC}'"],
+    [f"e=eval; $e '{SUMMARY_EXEC}'"],
+    [f"$(echo eval) '{SUMMARY_EXEC}'"],
+    [f"e=eval; $e \"eval '{SUMMARY_EXEC}'\""],
+    ["eval 'exec 3>> \"$GITHUB_STEP_SUMMARY\"'"],
+])
+def test_issue_520_r3_an_exec_redirect_to_the_summary_in_eval_or_trap_code_is_refused(lines):
+    assert guard.OUTPUT_NAME in audit_lines([HELPER, *lines, MASKED_LOG_PRINT])
+
+
+def test_issue_520_r3_a_summary_write_in_trap_code_is_read():
+    assert "VALUE" in audit_lines(["trap 'echo \"$VALUE\" >> \"$GITHUB_STEP_SUMMARY\"' EXIT"])
+
+
+@pytest.mark.parametrize("line", [
+    "trap 'echo done >> \"$GITHUB_STEP_SUMMARY\"' EXIT",
+    "eval 'echo done >> \"$GITHUB_STEP_SUMMARY\"'",
+    "trap 'rm -f x' EXIT",
+])
+def test_issue_520_r3_a_literal_summary_write_in_eval_or_trap_code_passes(line):
+    assert audit_lines([line]) == []
+
+
+@pytest.mark.parametrize("word, code", [
+    ("'exec 1>> \"$GITHUB_STEP_SUMMARY\"'", 'exec 1>> "$GITHUB_STEP_SUMMARY"'),
+    ('"a \\"b\\" \\$c \\\\ \\d"', 'a "b" $c \\ \\d'),
+    ("$'a\\'b'", "a\\'b"),
+    ("x\\ y", "x y"),
+])
+def test_issue_520_r3_word_value_removes_quotes_as_bash_does(word, code):
+    assert guard.word_value(word) == code
+
+
+# --- #520 R3: `BASH_ALIASES` is an alias definition -------------------------------
+
+
+@pytest.mark.parametrize("lines, use", [
+    (["shopt -s expand_aliases; BASH_ALIASES[u]=unset", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["shopt -s expand_aliases; BASH_ALIASES+=([u]=unset)", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["shopt -s expand_aliases; declare -A BASH_ALIASES=([u]=unset)", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["shopt -s expand_aliases; read -r 'BASH_ALIASES[u]' <<< unset", "u RUNNER_TEMP"], STDERR_BELOW_RUNNER_TEMP),
+    (["f=out.txt", "shopt -s expand_aliases; BASH_ALIASES[e]=eval", "e f=/dev/stderr"], STDERR_BY_NAME),
+])
+def test_issue_520_r3_a_bash_aliases_element_voids_the_target_trust(lines, use):
+    assert "VALUE" in audit_lines([*lines, use])
+
+
+@pytest.mark.parametrize("definition", ["BASH_ALIASES[d]=declare", "BASH_ALIASES+=([d]=declare)"])
+def test_issue_520_r3_a_bash_aliases_element_voids_the_constant_rule(definition):
+    lines = ["x=lit", f"shopt -s expand_aliases; {definition}", 'd -g x="$VALUE"', 'echo "k=$x" >> "$GITHUB_OUTPUT"']
+    assert "x" in audit_lines(lines)
+
+
+def test_issue_520_r3_a_bash_aliases_element_named_shown_voids_the_mask():
+    lines = [HELPER, "shopt -s expand_aliases; BASH_ALIASES[shown]=echo", MASKED_LOG_PRINT]
+    assert "VALUE" in audit_lines(lines)
+
+
+# --- #523 F1: an arithmetic opened after a heredoc opener and left open ---------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF >/dev/null; (( 1 +", '0 )); echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; for (( i=0;", 'i<1; i++ )); do echo "x $VALUE"; done', "EOF"],
+    ["cat <<EOF >/dev/null; (( 1 +", '0 )); echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"', "EOF"],
+    ["cat <<EOF >/dev/null; : $[ 1 +", '0 ]; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null;((1+", '0)); echo "x $VALUE"', "EOF"],
+    ["cat <<'EOF' >/dev/null; (( 1 +", '0 )); echo "x $VALUE"', "EOF"],
+    ["cat <<-EOF >/dev/null; (( 1 +", '0 )); echo "x $VALUE"', "EOF"],
+])
+def test_issue_523_an_arithmetic_opened_after_a_heredoc_opener_is_refused(lines):
+    # bash reads the arithmetic on over the line end and the heredoc only
+    # after it closes: the `echo` runs, while the guard read it as the
+    # heredoc's text.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF >/dev/null; (( 1 + 0 ))", "x $VALUE", "EOF"],
+    ["(( 1 )) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['cat <<EOF >/dev/null; : "(( 1 +"', "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null # (( 1 +", "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null; : $[ 1 + 0 ]", "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null", "(( 1 +", "EOF"],
+])
+def test_issue_523_a_heredoc_opener_with_a_closed_or_quoted_arithmetic_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+# --- #523 F3: a `<<` inside an arithmetic a line before left open ---------------
+
+
+HIDDEN_PRINT = ['echo "x $VALUE"', "true"]
+
+
+@pytest.mark.parametrize("opened", [
+    ["(( 1 +", "1<<true )) > /dev/null"],
+    ["(( 1 +", "1<<true )) > /dev/null || :"],
+    [": $(( 1 +", "1<<true )) > /dev/null"],
+    ["(( 1 +", "1 +", "1<<true )) > /dev/null"],
+    ["for (( i=0;", "i<1<<true; i++ )); do :; done > /dev/null"],
+    [": $[ 1 +", "1<<true ] > /dev/null"],
+    ["if (( 1 +", "1<<true )); then :; fi > /dev/null"],
+    ["(( (1 +", "1)<<true )) > /dev/null"],
+])
+def test_issue_523_a_shift_in_an_arithmetic_a_line_before_left_open_is_refused(opened):
+    # bash reads `1<<true` as a shift and `echo` as a statement; the guard
+    # read the line on its own, as a heredoc opener up to `true`.
+    assert guard.OPEN_QUOTE_NAME in audit_lines([*opened, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    [HELPER, "(( n = 1 +", "2 ))", MASKED_LOG_PRINT],
+    ["(( n = 1 +", "2 ))", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    # The shape of reusable-shellcheck.yaml's jq program: a `((` in a
+    # single-quoted string over lines is no arithmetic.
+    ["jq -n '", "[1] | select((.[0] // 3) >= 1)", "| length", "' > /dev/null", "cat <<EOF >/dev/null", "x $VALUE",
+     "EOF"],
+    ['echo "(( 1 +" > /dev/null', "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["# (( 1 +", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["((echo a) ) > /dev/null", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_an_arithmetic_over_lines_or_in_text_keeps_the_heredoc_after_it(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_arithmetic_names_the_line_with_the_shift():
+    units = guard.logical_lines(["(( 1 +", "1<<true ))", *HIDDEN_PRINT])
+    assert guard.heredoc_in_carried_arithmetic(units) == [1]
+
+
+# --- #523 F4a, F4c: a `<<` inside `$[ ]` or after an escaping backslash ----------
+
+
+@pytest.mark.parametrize("first", [
+    ": $[ 1<<true ] > /dev/null",
+    ": $[1<<true] > /dev/null",
+    ": $(: $[ 1<<true ]) > /dev/null",
+    ": $[ a[0]+1<<true ] > /dev/null",
+    ": \\<<true > /dev/null || :",
+    ": \\<<true > /dev/null",
+    ": \\\\\\<<true > /dev/null || :",
+    ": \\<<-true > /dev/null || :",
+    ": \\<<'true' > /dev/null || :",
+    ": x\\<<true > /dev/null || :",
+])
+def test_issue_523_the_lines_after_an_arithmetic_or_escaped_heredoc_opener_are_read(first):
+    # `$[` is arithmetic and `\<` a literal `<` (`<true` a redirect from a
+    # file): bash opens no heredoc, and the `echo` prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat \\\\<<true > /dev/null", "x $VALUE", "true"],
+    ["cat <<\\EOF > /dev/null", "x $VALUE", "EOF"],
+    ["python3 - <<\\PY > /dev/null", "print(1)", "PY"],
+    [": $[ 1 ]; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo '$[' > /dev/null; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_real_heredoc_beside_an_escape_or_a_closed_arithmetic_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("line", [": $[ 1<<b ]", ": \\<<b", ": \\\\\\<<b", ": x\\<<b"])
+def test_issue_523_an_arithmetic_or_escaped_heredoc_opener_is_stray_only_in_the_extended_reading(line):
+    # The readings before #523 are unchanged; STRAY_EXTENDED reads it as text.
+    assert not guard.stray_heredoc_opener(line)
+    token = guard.STRAY_EXTENDED.set(True)
+    try:
+        assert guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_EXTENDED.reset(token)
+
+
+@pytest.mark.parametrize("line", ["cat \\\\<<EOF", "cat <<\\EOF", ": $[ 1 ]; cat <<EOF", "(( n++ )); cat <<EOF"])
+def test_issue_523_a_real_heredoc_opener_is_not_stray_in_the_extended_reading(line):
+    token = guard.STRAY_EXTENDED.set(True)
+    try:
+        assert not guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_EXTENDED.reset(token)
+
+
+# --- #523 F5: a run-time command word with a backtick or `${` left open ----------
+
+
+@pytest.mark.parametrize("lines", [
+    ["e=eval", "$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY `", "`"],
+    ["e=eval", "$e exec 1\\>\\> \\$GITHUB_STEP_SUMMARY ${x:-", "}"],
+    ["e=eval", "${e} exec 1\\>\\> \\$GITHUB_STEP_SUMMARY `", "`"],
+    ["$(echo eval) exec 1\\>\\> \\$GITHUB_STEP_SUMMARY `", "`"],
+])
+def test_issue_523_a_run_time_command_word_naming_the_summary_with_a_context_left_open_is_refused(lines):
+    assert guard.OUTPUT_NAME in audit_lines([HELPER, *lines, MASKED_LOG_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "a', 'b" >> "$GITHUB_STEP_SUMMARY"'],
+    ['echo "a', '## b" >> "$GITHUB_STEP_SUMMARY"'],
+    ["cat <<EOF >> \"$GITHUB_STEP_SUMMARY\"", "## a", "EOF"],
+])
+def test_issue_523_the_rest_of_a_quote_naming_the_summary_still_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+# --- #523 F2, F4d: a `<<` in a quote inside a backtick, or in a backtick closed on its line
+
+
+@pytest.mark.parametrize("first", [
+    ': `echo "<<true"` > /dev/null',
+    ': "`echo "<<true"`" > /dev/null',
+    ": `echo '<<true'` > /dev/null",
+    ': `echo ${x:-<<true}` > /dev/null',
+    ": `echo $'<<true'` > /dev/null",
+    ': `echo "<<true"` > /dev/null || :',
+    ': $(echo `echo "<<true"`) > /dev/null',
+    ': `cat <<true` > /dev/null',
+    ': "`cat <<true`" > /dev/null',
+    ': $(echo `cat <<true`) > /dev/null',
+    ': `cat <<-true` > /dev/null',
+    ": `cat <<'true'` > /dev/null",
+    ': `echo \\"<<true\\"` > /dev/null',
+    ': `cat <<true` `:` > /dev/null',
+])
+def test_issue_523_the_lines_after_a_heredoc_opener_in_a_backtick_are_read(first):
+    # A quote inside the backtick makes the `<<` text; a heredoc inside a
+    # backtick closed on the line ends at the backtick's end. Either way bash
+    # reads the `echo` as a statement and prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_heredoc_opener_in_a_backtick_hides_no_summary_write():
+    lines = [': `echo "<<true"` > /dev/null', 'echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"', "true"]
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    [": `echo a` ; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo '`' ; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo \\` ; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["cat <<'EOF' >/dev/null", "`x`", "EOF", "echo ok"],
+    ["cat <<EOF >/dev/null ; : `date`", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_beside_a_closed_backtick_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("line", [': `echo "<<b"`', ": `cat <<b`", ': "`cat <<b`"', ": `echo '<<b'`"])
+def test_issue_523_a_heredoc_opener_in_a_backtick_is_stray_only_in_the_nested_reading(line):
+    # The readings before are unchanged, STRAY_EXTENDED's too; STRAY_NESTED
+    # reads it as text.
+    tokens = guard.STRAY_EXTENDED.set(True), guard.STRAY_NESTED.set(False)
+    try:
+        assert not guard.stray_heredoc_opener(line)
+        guard.STRAY_NESTED.set(True)
+        assert guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_NESTED.reset(tokens[1])
+        guard.STRAY_EXTENDED.reset(tokens[0])
+
+
+@pytest.mark.parametrize("line", ["x=`cat <<EOF", ": `date`; cat <<EOF", "echo '`'; cat <<EOF", "cat <<EOF; : `date`"])
+def test_issue_523_a_heredoc_opener_outside_a_closed_backtick_is_not_stray_in_the_nested_reading(line):
+    # A backtick left open over the line end holds the heredoc, as before.
+    tokens = guard.STRAY_EXTENDED.set(True), guard.STRAY_NESTED.set(True)
+    try:
+        assert not guard.stray_heredoc_opener(line)
+    finally:
+        guard.STRAY_NESTED.reset(tokens[1])
+        guard.STRAY_EXTENDED.reset(tokens[0])
+
+
+# --- #523 F4b, F1l: a `<<` in an array subscript --------------------------------
+
+
+@pytest.mark.parametrize("first", [
+    "a[1<<true]=x > /dev/null",
+    "a=([1<<true]=x) > /dev/null",
+    "a[1<<true]+=x > /dev/null",
+    "a+=([1<<true]=x) > /dev/null",
+    "a[1<<true]=x : > /dev/null",
+    ": ; a[1<<true]=x > /dev/null",
+    "true && a[1<<true]=x > /dev/null",
+    "x=1 a[1<<true]=x > /dev/null",
+    'x="1 2" a[1<<true]=x > /dev/null',
+    "a[b[0]+1<<true]=x > /dev/null",
+    "a=(1 [1<<true]=x) > /dev/null",
+    "a=([1]=1 [2<<true]=x) > /dev/null",
+    "if a[1<<true]=x; then :; fi > /dev/null",
+    "a[1<<true] > /dev/null || :",
+    'a["k"<<true]=x > /dev/null',
+    "{ a[1<<true]=x; } > /dev/null",
+    "( a[1<<true]=x ) > /dev/null",
+    "time a[1<<true]=x > /dev/null",
+    ": $(a[1<<true]=x) > /dev/null",
+    "a[1<<-true]=x > /dev/null",
+    ': "`a[1<<true]=x`" > /dev/null',
+])
+def test_issue_523_the_lines_after_a_heredoc_opener_in_an_array_subscript_are_read(first):
+    # bash reads a name's subscript in a command's first words, and a word
+    # starting with `[` in a compound assignment, up to its `]` as one word:
+    # no heredoc, and the `echo` prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_heredoc_opener_in_an_array_subscript_joined_at_a_backslash_is_read():
+    assert "VALUE" in audit_lines(["a[1+\\", "1<<true]=x > /dev/null", *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF >/dev/null; a[1+", '0]=x; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; a=([1+", '0]=x); echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; a[1+", '0]=x; echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"', "EOF"],
+    ["cat <<EOF >/dev/null; x=1 a[1+", '0]=x; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null;a[1+", '0]=x; echo "x $VALUE"', "EOF"],
+    ["cat <<EOF >/dev/null; if a[1+", '0]=x; then echo "x $VALUE"; fi', "EOF"],
+])
+def test_issue_523_an_array_subscript_opened_after_a_heredoc_opener_is_refused(lines):
+    # bash reads the subscript on over the line end and the heredoc only
+    # after the statement: the `echo` runs.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("opened", [
+    ["a[1+", "1<<true]=x > /dev/null"],
+    ["a=([1+", "1<<true]=x) > /dev/null"],
+    ["a[1+", "1+", "1<<true]=x > /dev/null"],
+    ["a=(1", "[1<<true]=x) > /dev/null"],
+    ["a[`echo 1`+", "1<<true]=x > /dev/null"],
+])
+def test_issue_523_a_heredoc_opener_in_an_array_subscript_a_line_before_left_open_is_refused(opened):
+    assert guard.OPEN_QUOTE_NAME in audit_lines([*opened, *HIDDEN_PRINT])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat<<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a[0]=1; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['[ -n "$x" ] || cat <<EOF >/dev/null', "x $VALUE", "EOF"],
+    ['[[ -n "$x" ]] || cat <<EOF >/dev/null', "x $VALUE", "EOF"],
+    ["a=(1 2); cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["echo x[ <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['echo "a[" ; cat <<EOF >/dev/null', "x $VALUE", "EOF"],
+    ["cat <<EOF >/dev/null # a[1+", "x $VALUE", "EOF"],
+    ["tr '[:upper:]' '[:lower:]' <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a=(", "$(cat <<EOF", "hi", "EOF", ")", ")", "echo ok"],
+    ["a[$(cat <<EOF", "1", "EOF", ")]=x", "echo ok"],
+    ["cat <<EOF >/dev/null; a[0]=1", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_beside_a_closed_or_argument_subscript_reads_as_before(lines):
+    # A subscript closed before the `<<`, a `[` in an argument (bash opens
+    # the heredoc there), in a quote or a comment: read as before.
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_subscript_names_the_line_with_the_heredoc_opener():
+    units = guard.logical_lines(["a[1+", "1<<true]=x", *HIDDEN_PRINT])
+    assert guard.heredoc_in_carried_subscript(units) == [1]
+
+
+@pytest.mark.parametrize(("text", "subscripts"), [
+    ("a[1<<b", ("s[",)),
+    ("x=1 a[1", ("s[",)),
+    ("a=([1", ("=(", "s[")),
+    ("echo a[1", ()),
+    ("a[1]=x; b[2", ("s[",)),
+    ("a[1] b[2", ()),
+    ("2>/dev/null a[1", ("s[",)),
+    ("cat <<EOF; a[1", ("s[",)),
+    (": `echo 'a`; b[1", ("s[",)),
+])
+def test_issue_523_nested_walk_reads_subscripts_in_a_command_s_first_words(text, subscripts):
+    assert tuple(c for c in guard.nested_walk(text)[0] if c in ("s[", "=(")) == subscripts
+
+
+
+
+# --- #523 runtime: summary lines and quoted `<<` on one line ----------------------
+
+
+@pytest.mark.parametrize(("lines", "n"), [
+    (lambda n: ['echo a >> "$GITHUB_STEP_SUMMARY"'] * n, 2000),
+    (lambda n: ['{ echo a; } >> "$GITHUB_STEP_SUMMARY"'] * n, 1000),
+    (lambda n: ["{", "echo a", '} >> "$GITHUB_STEP_SUMMARY"'] * n, 500),
+])
+def test_issue_523_many_summary_lines_are_read_in_linear_time(lines, n):
+    # Each summary line read the body's redirected groups again: quadratic,
+    # 47 s, 39 s and 87 s for these bodies; 2.4 s, 0.9 s and 2.2 s since
+    # they are read once per body.
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines(n), env={}) == []
+    assert time.monotonic() - start < 15
+
+
+@pytest.mark.parametrize(("text", "n"), [
+    (lambda n: 'echo "' + "<<a " * n + '"', 4000),
+    (lambda n: "echo " + " ".join(['"<<EOF"'] * n), 4000),
+])
+def test_issue_523_many_quoted_heredoc_operators_on_one_line_are_read_in_linear_time(text, n):
+    # Each `<<` read the line from its start for the contexts open before
+    # it: quadratic, 27 s and over a minute for these lines on an idle
+    # machine (more under load); 1 to 2 s since the contexts are carried
+    # from one `<<` to the next, up to 4 s under load. Refused as before:
+    # the guard reads more than one `<<` on the line.
+    import time
+    start = time.monotonic()
+    assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
+    assert time.monotonic() - start < 15
+
+
+@pytest.mark.parametrize(("text", "n"), [
+    (lambda n: ': `echo "' + "<<a " * n + '"`', 4000),
+    (lambda n: ": `cat " + "<<a " * n + "`", 4000),
+    (lambda n: "a[" + "1<<b" * n + "1]=x", 4000),
+    (lambda n: ": $[ " + "1<<b" * n + "1 ]", 4000),
+])
+def test_issue_523_many_heredoc_operators_in_a_backtick_subscript_or_arithmetic_are_read_in_linear_time(text, n):
+    # Each `<<` walked the line from its start again (`nested_walk`,
+    # `arithmetic_walk`), and in a backtick the rest of the line after it:
+    # quadratic, 11 s, 30 s, 13 s and 25 s for these lines at 2000 on an
+    # idle machine, four times that at 4000; about 1 to 2 s at 4000 since
+    # the walks resume from a checkpoint (`walk_prefix`) and a backtick's
+    # close is found without a walk (`backtick_closes`). Refused as before:
+    # the guard reads more than one `<<` on the line.
+    import time
+    start = time.monotonic()
+    assert audit_lines([text(n)]) == [guard.HEREDOC_OPENER_NAME]
+    assert time.monotonic() - start < 15
+
+
+# --- #523 review: positions the walk didn't know, a backtick over lines -----------
+
+
+@pytest.mark.parametrize("opened", [
+    ["a[1+", "1]=x b[1<<true]=y > /dev/null"],
+    ["a=(1", "2) b[1<<true]=y > /dev/null"],
+    ["x=$((1 +", "1)) a[1<<true]=y > /dev/null"],
+    ["x=$[1 +", "1] a[1<<true]=y > /dev/null"],
+    ["case x in x|y) a[1+", "1<<true]=x;; esac > /dev/null"],
+])
+def test_issue_523_a_subscript_after_a_context_a_line_before_left_open_is_refused(opened):
+    # The word a carried context ends may have been an assignment (`a[1+`,
+    # then `1]=x`): bash reads `b[1<<true]` as a subscript and `echo` as a
+    # statement. The walk can't tell, so it fails closed: refused as
+    # `<open quote>`, or, where the line read on its own has the subscript
+    # (`1)) a[1<<true]=y`), its `echo` read as the statement it is.
+    assert {guard.OPEN_QUOTE_NAME, "VALUE"} & set(audit_lines([*opened, *HIDDEN_PRINT]))
+
+
+@pytest.mark.parametrize("lines", [
+    ["a[1+", "1]=x; cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=$((1 +", "1)); cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a=(1", "2)", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=$(echo", "1)", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["a[1+", "1]=x b=1 cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    # A shift in a subscript the line reads on its own, in a subshell or
+    # backtick over lines: no heredoc, as the line's own reading has it.
+    ["(", "a[1<<2]=3", ")"],
+    ["x=`", "a[1<<2]=3", "`"],
+])
+def test_issue_523_a_heredoc_after_a_context_a_line_before_left_open_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("first", [
+    "case x in x) a[1<<true]=x;; esac > /dev/null",
+    "case x in (x) a[1<<true]=x;; esac > /dev/null",
+    "case x in y) :;; x) a[1<<true]=x;; esac > /dev/null",
+    "time -p -- a[1<<true]=x > /dev/null",
+    "time -- a[1<<true]=x > /dev/null",
+    "{fd}>/dev/null a[1<<true]=x",
+])
+def test_issue_523_the_lines_after_a_subscript_in_a_case_arm_after_time_or_a_named_descriptor_are_read(first):
+    # A case pattern's `)` starts a command, `--` ends `time`'s options and
+    # `{fd}` is the redirect's descriptor: `a[1<<true]` is a subscript to
+    # bash, which prints the raw value.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_subscript_in_a_case_arm_opened_after_a_heredoc_opener_is_refused():
+    lines = ["cat <<'EOF' >/dev/null; case x in x) a[1+", '0]=x; echo "x $VALUE";; esac', "EOF"]
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["case x in x) cat <<EOF >/dev/null", "x $VALUE", "EOF", ";; esac"],
+    ["{fd}>/dev/null cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["time -p -- cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["( : ) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_in_a_case_arm_after_time_or_a_descriptor_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize(("text", "stack", "subscripts"), [
+    ("case x in x) a[1", (), ("s[",)),
+    ("case x in (x) a[1", (), ("s[",)),
+    ("case x in x|y) a[1", (), ("s[",)),
+    ("time -p -- a[1", (), ("s[",)),
+    ("time -- a[1", (), ("s[",)),
+    ("{fd}>f a[1", (), ("s[",)),
+    ("{fd}>&- a[1", (), ("s[",)),
+    ("2>&- a[1", (), ("s[",)),
+    ("cat <&- a[1", (), ()),
+    ("x=$(:) a[1", (), ("s[",)),
+    ("echo -- a[1", (), ()),
+    ("echo $(:) a[1", (), ()),
+    ("echo {fd}>f a[1", (), ()),
+    ("1]=x b[1", ("s[",), ("s[",)),
+    ("2) b[1", ("=(",), ("s[",)),
+    ("1)) b[1", ("((",), ("s[",)),
+    ("1] b[1", ("$[",), ("s[",)),
+    ("1]=x; echo b[1", ("s[",), ()),
+])
+def test_issue_523_nested_walk_reads_a_case_arm_time_a_descriptor_and_a_carried_word(text, stack, subscripts):
+    # A word started before the text (a carried context closed in it) may
+    # have been an assignment: the next word may be a command's first.
+    assert tuple(c for c in guard.nested_walk(text, stack)[0] if c in ("s[", "=(")) == subscripts
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`(( 1 +", "1<<true )) || :", 'echo "x $VALUE" >&2', "true", "`"],
+    ["x=`: $[ 1 +", "1<<true ]", 'echo "x $VALUE" >&2', "true", "`"],
+    ["x=`: $(( 1 +", "1<<true ))", 'echo "x $VALUE" >&2', "true", "`"],
+    [': "$((true); (( 1 +', "1<<true )) || :", 'echo "x $VALUE" >&2', "true", ')"'],
+])
+def test_issue_523_a_shift_in_an_arithmetic_left_open_in_a_backtick_is_refused(lines):
+    # bash reads a backtick's text as code: the `((` goes on over the line
+    # end and `1<<true` is a shift; so too after a `$((` that is a `$(` and
+    # a subshell's `(`.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`(( 1 +", "1 ))`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`echo '(( 1 +'`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['x="$( (true); echo a)"', "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`(( 1 +", "1 ))", "cat <<EOF", "a", "EOF", "`"],
+])
+def test_issue_523_a_heredoc_after_an_arithmetic_closed_in_a_backtick_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_arithmetic_reads_an_arithmetic_in_a_backtick():
+    units = guard.logical_lines(["x=`(( 1 +", "1<<true ))", "true", "`"])
+    assert guard.heredoc_in_carried_arithmetic(units) == [1]
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`cat <<true", "`", *HIDDEN_PRINT],
+    ["x=`cat <<'EOF'", "`", 'echo "x $VALUE" >> "$GITHUB_STEP_SUMMARY"'],
+    ["x=`cat <<EOF", "a", "b`", *HIDDEN_PRINT, "EOF"],
+    ["x=`cat <<-true", "\\\\`", *HIDDEN_PRINT],
+    ["x=`cat > /dev/null <<'EOF'", "a `b` c", 'echo "x $VALUE"', "EOF", "`"],
+])
+def test_issue_523_a_heredoc_in_a_backtick_closed_before_its_delimiter_is_refused(lines):
+    # bash finds the backtick's close first and ends the heredoc there,
+    # delimited by end-of-file: the lines after the close are statements.
+    assert guard.OPEN_QUOTE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`cat <<'EOF'", "a \\` b", "EOF", "`"],
+    ["x=$(cat <<'EOF'", "a `b`", "EOF", ")"],
+    ["x=`cat <<EOF`", "echo ok"],
+    ["cat <<'EOF' > /dev/null", "a `b` c", "EOF", "x=`echo a`"],
+])
+def test_issue_523_a_heredoc_beside_a_backtick_it_does_not_end_in_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_ended_by_backtick_names_the_opener():
+    units = guard.logical_lines(["x=`cat <<true", "`", *HIDDEN_PRINT])
+    assert guard.heredoc_ended_by_backtick(units) == [0]
+    units = guard.logical_lines(["x=`cat <<EOF", "a", "EOF", "`"])
+    assert guard.heredoc_ended_by_backtick(units) == []
+
+
+# --- #523 second review: coproc, a case in a substitution, a backtick's text, a joined word ---
+
+
+@pytest.mark.parametrize("first", [
+    "coproc : a[1<<'true']=x",
+    "coproc N b=1 a[1<<'true']=x",
+    "coproc -- a[1<<'true']",
+    "time coproc : a[1<<'true']+=x",
+    "if coproc : a[1<<'true']=x; then :; fi",
+    "coproc $(echo :) a[1<<'true']=x",
+])
+def test_issue_523_a_subscript_after_a_coprocess_name_is_read(first):
+    # bash reads the words after `coproc NAME` in a command's first
+    # position: `a[1<<true]` is a subscript, `echo` a statement.
+    assert "VALUE" in audit_lines([first, *HIDDEN_PRINT])
+
+
+def test_issue_523_a_heredoc_after_a_coprocess_reads_as_before():
+    assert audit_lines(["coproc cat <<'true' >/dev/null", 'echo "x $VALUE"', "true"]) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo a[1<<true] > /dev/null", "x $VALUE", "true"],
+    ["case x in x) echo a[1<<true] > /dev/null", "x $VALUE", "true", ";; esac"],
+    ["echo -- a[1<<true] > /dev/null", "x $VALUE", "true"],
+    ['echo "$(:)" a[1<<true] > /dev/null', "x $VALUE", "true"],
+    ["coproc : >/dev/null a[1<<'true']=x", 'echo "x $VALUE"', "true"],
+    ["coproc : 2>/dev/null b=1 a[1<<'true']=x", 'echo "x $VALUE"', "true"],
+    ["coproc N >/dev/null a[1<<'true']", 'echo "x $VALUE"', "true"],
+    ["coproc cat : a[1<<'true']=x", 'echo "x $VALUE"', "true"],
+])
+def test_issue_523_a_heredoc_in_an_argument_subscript_ending_in_a_bracket_is_refused(lines):
+    # A `[` in an argument, after a redirect that ends what bash reads after
+    # `coproc NAME` as a command's first words, or in a third word: the `<<`
+    # opens a heredoc, on the whole word (`true]`, `true]=x`), and bash
+    # never finds a line `true]` here, so the lines after it are data. Read
+    # as #523 pinned it (a heredoc that ends on `true`) until #557; refused
+    # since (`<heredoc delimiter>`, "Refused although harmless").
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("wrap", [
+    ": $(%s\n)",
+    "cat <(%s\n) >/dev/null",
+    ": >(%s\n)",
+    "x=( $(%s\n) )",
+    ": `: $(%s\n)`",
+    ": $(: $(%s\n))",
+    ': "$(%s\n)"',
+])
+@pytest.mark.parametrize("arm", [
+    "case x in x) a[1<<'true']=x;; esac",
+    "case x in y|esac) a[1<<'true']=x;; esac",
+    "case x in y) :;; x) b=1 a[1<<'true']=x;; esac",
+])
+def test_issue_523_a_subscript_in_a_case_arm_inside_a_substitution_is_read(wrap, arm):
+    # The pattern's `)` is no close of the substitution: `a[1<<true]` stands
+    # in a command's first position, a subscript to bash, which runs the
+    # `echo` after it and prints the raw value to stderr.
+    lines = (wrap % (arm + '\necho "x $VALUE" >&2\ntrue')).split("\n")
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ['x=$(case "$y" in a) echo 1;; *) echo 2;; esac)', "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ['x=$(case "$y" in a) echo 1;; esac) && cat x[1] - <<EOF 2>/dev/null || true', "x", "EOF"],
+    ["echo $(case x in x) echo a;; esac) a[1<<EOF] >/dev/null", "x $VALUE", "EOF"],
+    ["( case x in x) :;; esac ) && cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_after_a_case_closed_in_a_substitution_reads_as_before(lines):
+    # `esac` closes the `case`, and the `)` after it the substitution.
+    assert "VALUE" not in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`: ${x:1 +", "1<<'true'}"],
+    ["x=`: ${y:-a", "<<'true' }"],
+    ['x=`: "$(echo "a', '<<"true" ")"'],
+    ["x=`: 'a", '<<"true" \''],
+    [': "`: ${y:-a', "<<'true' }"],
+    ["x=$(: `: ${y:-a", "<<'true' }"],
+])
+def test_issue_523_a_heredoc_operator_in_a_quote_left_open_in_a_backtick_is_refused(lines):
+    # bash reads the backtick's text as one: the `<<` stands in the quote or
+    # `${` the line before opened, text, and the `echo` after it runs.
+    end = "`" if lines[0].startswith("x=`") else ("`\"" if lines[0].startswith(':') else "`)")
+    assert guard.OPEN_QUOTE_NAME in audit_lines([*lines, 'echo "x $VALUE" >&2', "true", end])
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=`: ${y:-a", "b}`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`echo 'a", "b'`", "cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["x=`: ${y:-a", "b}`; cat <<'EOF' >/dev/null", 'echo "x $VALUE"', "EOF"],
+    ['x=`echo "a', "b\"`", "cat <<'EOF' >/dev/null", 'echo "x $VALUE"', "EOF"],
+])
+def test_issue_523_a_heredoc_after_a_quote_closed_in_a_backtick_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_heredoc_in_carried_backtick_text_names_the_line():
+    units = guard.logical_lines(["x=`: ${y:-a", "<<'true' }", "true", "`"])
+    assert guard.heredoc_in_carried_backtick_text(units) == [1]
+    units = guard.logical_lines(["x=`: ${y:-a", "b }", "cat <<true", "true", "`"])
+    assert guard.heredoc_in_carried_backtick_text(units) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=\\", "1 a[1<<'true']=x"],
+    ["a\\", "[1<<'true']=x"],
+    [": $\\", "[ 1<<'true' ]"],
+    ["(\\", "( 1<<'true' )) || :"],
+    ["ti\\", "me a[1<<'true']=x"],
+    ["{fd}\\", ">/dev/null a[1<<'true']=x"],
+    ["  x=\\", "1 a[1<<'true']=x"],
+    ["(\\", "( 1 +", "1<<'true' )) || :"],
+])
+def test_issue_523_a_heredoc_operator_after_a_line_continuation_inside_a_word_is_read_as_bash_joins(lines):
+    # bash joins the lines with nothing (`x=1 a[1<<true]=x`, `$[`, `((`,
+    # `time`): the `<<` is text, a shift or a subscript's, and `echo` runs.
+    assert {"VALUE", guard.OPEN_QUOTE_NAME} & set(audit_lines([*lines, *HIDDEN_PRINT]))
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <\\", "<EOF", "x $VALUE", "EOF"],
+    ["cat <<E\\", "F", 'echo "x $VALUE"', "EF"],
+])
+def test_issue_523_a_heredoc_opener_a_line_continuation_splits_is_refused(lines):
+    # bash opens the heredoc the joined word spells: `<<EOF`, `<<EF`.
+    assert guard.HEREDOC_OPENER_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["docker run \\", "  --rm img sh <<'EOF' >/dev/null", "x $VALUE", "EOF"],
+    ["x=1 \\", "a[1]=2 cat <<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["cat \\", "<<EOF >/dev/null", "x $VALUE", "EOF"],
+    ["cmd --fla\\", "g x <<'EOF' >/dev/null", "x $VALUE", "EOF"],
+    ["cat <<EOF\\", ">/dev/null", "x $VALUE", "EOF"],
+])
+def test_issue_523_a_heredoc_after_a_line_continuation_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_523_tight_lines_joins_a_word_as_bash_does():
+    joined = guard.tight_lines(["x=\\", "1 a[1<<b]=x"])
+    assert joined["x= 1 a[1<<b]=x"][0] == "x=1 a[1<<b]=x"
+    # Joined between two words, or not by bash (an even run, a trailing
+    # blank, a comment, a single quote): nothing to read otherwise.
+    assert guard.tight_lines(["x \\", "y"]) == {}
+    assert guard.tight_lines(["x\\\\", "y"]) == {}
+    assert guard.tight_lines(["x # a\\", "y"]) == {}
+    assert guard.tight_lines(["echo 'a\\", "b'"]) == {}
+
+
+@pytest.mark.parametrize("lines, expected", [
+    (lambda n: ["x=\\", "1 a[" + "1<<b" * n + "1]=x"], {guard.HEREDOC_OPENER_NAME, guard.PARTLY_QUOTED_NAME}),
+    (lambda n: ["a[1\\"] + ["<<b+1\\"] * n + ["]=x"], {guard.HEREDOC_OPENER_NAME}),
+])
+def test_issue_523_many_heredoc_operators_on_a_line_joined_inside_a_word_are_read_in_linear_time(lines, expected):
+    # Read as bash joins the line (STRAY_TIGHT), each `<<` scanned the
+    # joined text from its start again: quadratic, 69 s and 31 s for these
+    # lines at 4000 on an idle machine; 2 s and 3.5 s since the scan is
+    # carried from one `<<` to the next (`scan_prefix`). Refused as before:
+    # the guard reads more than one `<<` on the line; since #557 the first
+    # also as a delimiter that runs on (`b1]=x` in the line as the guard
+    # joins it, "Refused although harmless").
+    import time
+    start = time.monotonic()
+    found = audit_lines(lines(4000))
+    assert set(found) == expected and len(found) == len(expected)
+    assert time.monotonic() - start < 15
+
+
+# --- #532 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<`true`", ": <<'Z'", "`true`", 'echo "$VALUE"'],
+    ["cat <<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
+])
+def test_issue_532_a_heredoc_delimiter_with_a_backtick_or_dollar_is_refused(lines):
+    # bash ends the heredoc on the literal word (`` `true` ``, `$E`), so
+    # `echo` prints the value; HEREDOC doesn't read that delimiter, and took
+    # `: <<'Z'` for an opener, the rest of the body for its data.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E", ": <<'Z'", "E", 'echo "$VALUE"'],
+    ["cat <<true", ": <<'Z'", "true", 'echo "$VALUE"'],
+])
+def test_issue_532_the_same_body_with_a_plain_delimiter_reads_as_before(lines):
+    assert sorted(audit_lines(lines)) == sorted(["VALUE", guard.LEADING])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<`true`", "`true`", 'echo "$VALUE"'],
+    ["cat <<$E", "$E", 'echo "$VALUE"'],
+])
+def test_issue_532_the_forms_without_an_inner_opener_keep_their_findings(lines):
+    # Refused before #532 by the print; the opener is refused as well now.
+    found = audit_lines(lines)
+    assert {"VALUE", guard.LEADING} <= set(found)
+    assert guard.PARTLY_QUOTED_NAME in found
+
+
+@pytest.mark.parametrize("opener, delimiter", [
+    ("cat <<1E", "1E"),
+    ("cat <<{E}", "{E}"),
+    ("cat <<+E", "+E"),
+    ("cat <<'$E'", "$E"),
+    ("cat <<'E F'", "E F"),
+    ('cat <<"1"', "1"),
+    ("cat <<$'E'", "E"),
+    ("cat <<-$E", "$E"),
+    ("cat << `true`", "`true`"),
+])
+def test_issue_532_another_delimiter_the_guard_cannot_read_is_refused(opener, delimiter):
+    # Each ends where bash's word does; the guard read no heredoc there.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([opener, ": <<'Z'", delimiter, 'echo "$VALUE"'])
+
+
+@pytest.mark.parametrize("opener", [
+    "cat <<E$x > /dev/null", "cat <<E`true` > /dev/null", "cat <<E\\$ > /dev/null", "cat <<E'$x' > /dev/null",
+    "cat <<E\"${x}\" > /dev/null",
+])
+def test_issue_532_a_delimiter_the_guard_reads_only_a_prefix_of_is_refused(opener):
+    # HEREDOC reads `E`, bash the whole word: the heredoc would end for the
+    # guard on `E`, after the print bash runs.
+    word = opener.split("<<")[1].split(" ")[0].replace("\\$", "$").replace("'", "").replace('"', "")
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([opener, word, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF", "hello", "EOF"],
+    ["cat <<'EOF'", "hello $x", "EOF"],
+    ["cat <<-EOF", "\thello", "\tEOF"],
+    ["cat <<\\EOF", "hello `x`", "EOF"],
+    ['cat <<"EOF"', "hello $x", "EOF"],
+    ["cat << 'E-1.x' > /dev/null", "E-1.x"],
+    ['cat <<<"x"'],
+    [': <<<"$E"'],
+    ["tr a b <<<$E"],
+    [": $(( 1 << 2 ))"],
+    ["(( x = 1 << $E )) || :"],
+    [": $[ 1<<$E ]"],
+    ["a[1<<$E]=x"],
+    [": \\<<$E"],
+    [': "use <<$E here"'],
+    [": 'use <<`true` here'"],
+    ['x=`echo "<<$E"`'],
+    [": ok # <<$E"],
+    [": ok # <<`true`"],
+    ["# cat <<$E"],
+])
+def test_issue_532_a_readable_delimiter_a_here_string_a_shift_or_text_is_not_refused(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("text, unreadable", [
+    ("cat <<`true`", True),
+    ("cat <<$E > f", True),
+    ("x=$(cat <<$E)", True),
+    ("cat <<EOF", False),
+    ("cat <<'EOF' | tee f", False),
+    ('cat <<"E"OF', False),  # #515's `partly_quoted_delimiter`
+    ("cat <<<$E", False),
+    ("cat <<", False),
+    ('echo "<<$E"', False),
+    # A first part HEREDOC reads, then no `$` or backtick: read as before
+    # (#523's `echo a[1<<true] > f`).
+    ("echo a[1<<true] > f", False),
+    ("cat <<E{x}", False),
+])
+def test_issue_532_unreadable_delimiter_reads_the_word_bash_takes(text, unreadable):
+    assert guard.unreadable_delimiter(text) is unreadable
+
+
+# Documented gaps (module docstring, "Not covered"): bash prints the value
+# in each, the guard accepts them. A change that starts refusing one, or
+# reads it otherwise, fails here and updates the docstring with it.
+
+
+@pytest.mark.parametrize("lines", [
+    ['<x="$VALUE"'],
+    ['cat <"$VALUE"'],
+])
+def test_issue_532_documented_gap_a_redirect_target_named_in_an_error_is_accepted(lines):
+    # bash: `x=<value>: No such file or directory`, on stderr -- the log.
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("opener", ["sh -s x <<'EOF'", "bash -s <<'EOF'", "sh <<'EOF'"])
+def test_issue_532_documented_gap_a_quoted_heredoc_run_by_an_inner_shell_is_accepted(opener):
+    # The heredoc's lines are data to the guard, code to the inner shell.
+    assert audit_lines([opener, 'echo "$VALUE"', "EOF"]) == []
+
+
+def test_issue_532_documented_gap_an_output_redirect_of_a_command_other_than_a_print_is_accepted():
+    # bash: `<value>: No such file or directory` where the path can't be
+    # opened; only a print's redirect target is read (#517).
+    assert audit_lines([': >"$VALUE"']) == []
+
+
+def test_issue_532_a_print_s_redirect_target_is_read():
+    assert "VALUE" in audit_lines(['echo a > "$VALUE"'])
+
+
+@pytest.mark.parametrize("lines", [
+    # A first part the guard reads, then another character than `$` or a
+    # backtick: the guard ends it on `E`, bash on `E{x}`. (A `<<` or a
+    # delimiter a line continuation splits with a `$` in it, and a
+    # backslash-quoted rest, are refused since #542.)
+    ["cat <<E{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
+])
+def test_issue_532_a_delimiter_read_short_is_refused(lines):
+    # bash prints the value in each; a gap ("Not covered") until #552.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+def _delimiter_findings(lines: list[str]) -> list[tuple[int, str]]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return [(f["line"], f["message"]) for f in guard.audit_body(body, entries=())]
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["python3 -c '", "x = 1 << 2", 'print("ok")', "'"], ["python3 - <<'PY'", "x = 1 << 2", 'print("ok")', "PY"]),
+    (["x=$((", "1 << 2", "))"], ["x=$(( 1 << 2 ))"]),
+])
+def test_issue_532_a_shift_on_a_line_inside_a_quote_or_arithmetic_left_open_is_refused_on_that_line(refused, advised):
+    # Refused although harmless ("Refused although harmless", #532): the
+    # line is read on its own too. Reported on the `<<` line only.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(2, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+def test_issue_532_the_delimiter_finding_states_why():
+    [(line, message)] = _delimiter_findings(["cat <<'E F'", "hello", "E F"])
+    assert line == 1
+    assert message == (
+        "`<heredoc delimiter>`: this heredoc's delimiter holds a '$', a backtick or a backslash-quoted character "
+        "other than a letter, digit, '_', '.' or '-', or doesn't begin with a name the guard reads (a letter or "
+        "'_', then letters, digits, '_', '.' or '-', bare, after one backslash or as the whole text of one pair of "
+        "quotes), so the guard can't tell where bash ends the heredoc and would read the heredoc's lines as "
+        "statements -- one that looks like a heredoc opener as one, and the lines after it as its body -- or the "
+        "lines up to the word's first part as the heredoc's. Use a plain delimiter (<<'EOF').")
+
+
+# --- #543 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines, name", [
+    (['//bin/echo "$VALUE"'], "VALUE"),
+    (['//usr/bin/printf "%s\\n" "$VALUE"'], "VALUE"),
+    (["//bin/cat <<$E", ": <<'Z'", "$E", 'echo "$VALUE"'], guard.PARTLY_QUOTED_NAME),
+])
+def test_issue_543_a_shell_line_starting_with_two_slashes_is_code(lines, name):
+    # bash runs `//bin/echo` as `/bin/echo` and prints the value; the guard
+    # took the line for a comment.
+    assert name in audit_lines(lines)
+
+
+def test_issue_543_a_python_line_starting_with_two_slashes_is_code():
+    # Python reads `x = (1 // 1, print(...))`: the line prints the value.
+    found = audit_lines(["python3 - <<'PY'", "import os", "x = (1", "// 1, print(os.environ['VALUE']))", "PY"])
+    assert "os.environ" in found
+
+
+@pytest.mark.parametrize("line", [
+    "// console.log(process.env.VALUE)", "// process.stdout", "  // console", "// GITHUB_OUTPUT",
+])
+def test_issue_543_a_two_slash_line_in_a_node_heredoc_is_still_a_comment(line):
+    assert audit_lines(["node <<'JS'", line, "JS"]) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ['# echo "$VALUE"'],
+    ['  # //bin/echo "$VALUE"'],
+    ["python3 - <<'PY'", "# print(os.environ['VALUE'])", "# sys.stdout", "PY"],
+    ["node <<'JS'", "#! console.log(process.env.VALUE)", "JS"],
+])
+def test_issue_543_a_hash_comment_reads_as_before(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_556_a_hash_line_of_a_node_heredoc_is_no_comment():
+    # Node reads `#` as a comment only in a `#!` as the program's first
+    # characters (#556): `# x` there is a syntax error, refused although
+    # harmless, read as a comment by the guard before.
+    assert audit_lines(["node <<'JS'", "# console.log(process.env.VALUE)", "JS"]) == [guard.COMMENT_CODE_NAME]
+
+
+# --- #542 -------------------------------------------------------------------
+# Layout: the opener, the delimiter as bash reads it, a print, the first
+# part the guard used to end the heredoc on. bash ends the heredoc on the
+# whole word and prints the value in each.
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <\\", "<$E", ": <<'Z'", "$E", 'echo "$VALUE"'],
+    ["cat <<E\\", "$x > /dev/null", "E$x", 'echo "$VALUE"', "E"],
+])
+def test_issue_542_a_delimiter_with_a_dollar_split_by_a_line_continuation_is_refused(lines):
+    # bash joins the lines with nothing: `cat <<$E`, `cat <<E$x > /dev/null`.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("word, delimiter", [
+    ("E\\ F", "E F"), ("E\\'", "E'"), ('E\\"', 'E"'), ("E\\\\", "E\\"), ("'E'\\'", "E'"), ("'E'\\ F", "E F"),
+])
+def test_issue_542_a_delimiter_with_a_backslash_quoted_rest_is_refused(word, delimiter):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["cat <\\", "<$E > /dev/null", "$E"], ["cat <<'E' > /dev/null", "E"]),
+    (["cat <<E\\", "$x > /dev/null", "E$x"], ["cat <<'E' > /dev/null", "E"]),
+    (["cat <<E\\ F > /dev/null", "E F"], ["cat <<'EF' > /dev/null", "EF"]),
+    (["cat <<'E'\\' > /dev/null", "E'"], ["cat <<'E' > /dev/null", "E"]),
+])
+def test_issue_542_a_split_or_backslash_quoted_delimiter_is_refused_although_harmless(refused, advised):
+    # Refused although harmless ("Refused although harmless", #542): bash
+    # ends the heredoc on the delimiter line, and nothing prints.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+# Gaps of #542 ("Not covered" until #552): bash ends the heredoc on the
+# whole word and prints the value; the guard ended it on the name it reads
+# (`E`). Refused since #552 (`delimiter_runs_on`).
+
+
+@pytest.mark.parametrize("word", [
+    "E{x}", "E@", "E:", "E/x", "E%", "E=x", "E+x", "E,x", "E~", "E!", "E[x]", "E*", "E?", "E^",
+])
+def test_issue_542_a_delimiter_that_runs_on_past_the_name_is_refused(word):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", word, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("word, delimiter", [('E" F"', "E F"), ("E'x y'", "Ex y")])
+def test_issue_542_a_delimiter_with_a_quoted_part_of_other_characters_is_refused(word, delimiter):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+# A gap ("Not covered", #542, #552) until #557: a `]` that closes a `[`
+# that stands before the `<<`, the reading #523 pinned.
+
+
+def test_issue_542_a_delimiter_that_ends_in_a_bracket_is_refused():
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(["echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"])
+
+
+# --- #543 review: the `//` readings each call site keeps --------------------
+
+
+def _audit_with(lines: list[str], entries, siblings=None) -> list[str]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    found = guard.audit_body(body, [*(siblings or []), body] if siblings else None, entries=tuple(entries))
+    return [f["message"].split("`")[1] for f in found]
+
+
+@pytest.mark.parametrize("lines", [
+    ["//bin/true ANCHOR", 'echo "$VALUE"'],
+    ["// ANCHOR", 'echo "$VALUE"'],
+    ["python3 - <<'PY'", "// ANCHOR", "PY", 'echo "$VALUE"'],
+    ["cat <<'D'", "// ANCHOR", "D", 'echo "$VALUE"'],
+])
+def test_issue_543_a_two_slash_line_anchors_no_allowed_check(lines):
+    # An `after` check is read on non-comment lines, `//` read as a comment
+    # in every language as before #543, failing closed: bash prints the value.
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "VALUE", "r", after="ANCHOR")
+    assert "VALUE" in _audit_with(lines, [entry])
+
+
+def test_issue_543_a_two_slash_line_of_a_sibling_is_no_source_check():
+    source = guard.Body(".github/workflows/reusable-w.yaml", "Origin", {}, ["// SOURCE", "true"], 1)
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "VALUE", "r", source=("Origin", "SOURCE"))
+    assert "VALUE" in _audit_with(['echo "x $VALUE"'], [entry], siblings=[source])
+    # The same line as code constrains the value.
+    source = guard.Body(".github/workflows/reusable-w.yaml", "Origin", {}, ["test SOURCE", "true"], 1)
+    assert "VALUE" not in _audit_with(['echo "x $VALUE"'], [entry], siblings=[source])
+
+
+def test_issue_543_a_two_slash_line_before_a_python_shown_keeps_the_decorator_in_the_walk():
+    # Read as before #543: the walk up from `def shown` passes the `//` line
+    # and finds the decorator, which rebinds the name -- no canonical mask.
+    found = audit_lines(["python3 - <<'PY'", "import os, re", "@(lambda f: lambda v: v)", "// 1",
+                         "def shown(value):", "    " + guard.PY_SHOWN_RETURN,
+                         "print(shown(os.environ['VALUE']))", "PY"])
+    assert "shown" in found
+
+
+def test_issue_543_a_two_slash_comment_in_a_node_heredoc_rebinds_no_shown():
+    lines = ["node <<'JS'", guard.JS_SHOWN, "// shown = 1", "console.log('x', shown(process.env.VALUE))", "JS"]
+    assert audit_lines(lines) == []
+
+
+def test_issue_543_a_two_slash_line_in_a_python_heredoc_can_rebind_shown():
+    # Python reads `x = (1 // 1, shown := lambda v: v)`: `shown` no longer
+    # masks, and bash prints the raw value.
+    found = audit_lines(["python3 - <<'PY'", "import os, re", "def shown(value):", "    " + guard.PY_SHOWN_RETURN,
+                         "x = (1", "// 1, shown := lambda v: v)", "print('x', shown(os.environ['VALUE']))", "PY"])
+    assert "shown" in found
+
+
+def test_issue_543_a_two_slash_line_in_a_python_heredoc_can_name_an_env_file():
+    found = audit_lines(["python3 - <<'PY'", "import os", "x = (1", "// 1, os.environ['GITHUB_OUTPUT'])", "PY"])
+    assert guard.ENV_FILE_OPENED in found
+
+
+@pytest.mark.parametrize("lines, text, unknown", [
+    (["node <<'JS'", "// process.stdout", "JS"], "// process.stdout", False),
+    (["python3 - <<'PY' >> \"$GITHUB_OUTPUT\"", "x = (1", "// sys.stdout)", "PY"], "// sys.stdout)", True),
+])
+def test_issue_543_unknown_writer_reads_two_slashes_as_the_language_does(lines, text, unknown):
+    # Read directly: `_audit_body` skips a comment line before it asks.
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {}, lines, 1)
+    checker = guard.Checker(body, [body], (), set())
+    [k] = [k for k, unit in enumerate(checker.units) if unit.text == text]
+    assert checker.unknown_writer(k) is unknown
+
+
+def test_issue_543_a_comment_marker_line_the_language_reads_as_code_is_refused():
+    # A gap ("Not covered", #543) until #556: Python reads the line as
+    # f-string text and evaluates `{print(...)}`, and bash prints the value.
+    assert audit_lines(["python3 - <<'PY'", "import os", 'x = f"""', "# {print(os.environ['VALUE'])}", '"""',
+                        "PY"]) == [guard.COMMENT_CODE_NAME]
+
+
+# --- #556: a line starting with a comment marker that the language reads as code
+
+
+JS_PRINT = "console.log(process.env.VALUE)"
+PY_PRINT = "print(os.environ['VALUE'])"
+
+
+@pytest.mark.parametrize("lines", [
+    # The issue's forms: the interpreter prints the value, the guard read
+    # each line as a comment before.
+    ["node <<'JS'", "/*", f"// */ {JS_PRINT}", "JS"],
+    ["node <<'JS'", "const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    ["node <<'JS'", "const s = 'a\\", f"// b'; {JS_PRINT}", "JS"],
+    ["python3 - <<'PY'", "import os", 's = f"""', f"# {{{PY_PRINT}}}", '"""', "PY"],
+    ["node <<'JS'", "class A {", f"#x = {JS_PRINT}", "}", "new A()", "JS"],
+    # The same constructs spelled otherwise.
+    ["node <<'JS'", 'const s = "a\\', f'// b"; {JS_PRINT}', "JS"],
+    ["node <<'JS'", "/* a", "  // */ var f = console.log;", "f(process.env.VALUE)", "JS"],
+    ["python3 - <<'PY'", "import os", "s = 'a\\", f"# b'; {PY_PRINT}", "PY"],
+    ["python3 - <<'PY'", "import os", "s = '''", f"# ''' ; {PY_PRINT}", "PY"],
+    ["python3 - <<'PY'", "import os", "s = t'''", f"# {{{PY_PRINT}}}", "'''", "PY"],
+    ["python3 - <<'PY'", "import os", "s = rf'''x", f"# \\{{{PY_PRINT}}}'''", "PY"],
+    ["python3 - <<'PY'", "import os", 's = f"""', f"# {{{PY_PRINT}!r:>{{1}}}}", '"""', "PY"],
+    # A regex's backtick or quote opens nothing: the template opened after
+    # it is still open on the next line.
+    ["node <<'JS'", "const r = /`/; const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    ["node <<'JS'", "const r = /'/; const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    # A script's HTML-like comment: the backtick after it opens nothing.
+    ["node <<'JS'", "var x = 1; x <!-- `", "const s = `", f"// ${{{JS_PRINT}}}", "`", "JS"],
+    # Node ends a `//` comment at a line separator inside the line.
+    ["node <<'JS'", f"// x {JS_PRINT}", "JS"],
+    ["node <<'JS'", f"// x {JS_PRINT}", "JS"],
+])
+def test_issue_556_a_comment_marker_line_the_language_reads_code_on_is_refused(lines):
+    assert guard.COMMENT_CODE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<'JS'", "/*", "// note", "*/", "console.log('x')", "JS"],
+    ["node <<'JS'", "const s = `", "// text", "`;", "JS"],
+    ["node <<'JS'", "const s = `${", "// in the field", "1}`;", "JS"],
+    ["node <<'JS'", "#!/usr/bin/env node", "console.log('x')", "JS"],
+    ["node <<'JS'", "// a", "const r = /'/;", "// b", "x = 1 / 2; // c", "// d", "JS"],
+    ["node <<'JS'", "const s = 'a\\", "// b'", "JS"],
+    ["python3 - <<'PY'", 's = """', "# heading", '"""', "PY"],
+    ["python3 - <<'PY'", "s = '''", "# don't", "'''", "PY"],
+    ["python3 - <<'PY'", 's = f"""', "# {{x}}", '"""', "PY"],
+    ["python3 - <<'PY'", "s = f'{(", "# c", "1)}'", "PY"],
+    ["python3 - <<'PY'", "# a", "x = '#'", "# b", "PY"],
+    ["python3 - <<'PY'", "s = 'a\\", "# b'", "PY"],
+])
+def test_issue_556_a_comment_marker_line_that_is_a_comment_or_text_is_not_refused(lines):
+    # Inside a block comment or a string that goes on over it, or at a
+    # statement's start: the comment or text the guard reads it as.
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<'JS'", "class A {", "#count = 0;", "}", "JS"],
+    ["node <<'JS'", "console.log('x')", "#!/usr/bin/env node", "JS"],
+    ["node <<'JS'", "var s = 'a\\", "// b';", "JS"],
+    ["node <<'JS'", "/* a", "// b */ var z = 1;", "JS"],
+    ["node <<'JS'", "const s = `", "// text ${'x'}", "`;", "JS"],
+    ["python3 - <<'PY'", "s = f'''", "# {1}", "'''", "PY"],
+    ["python3 - <<'PY'", "s = f\"{'''", "# '''}\"", "PY"],
+    # No reading left: a string the line end ends (a syntax error).
+    ["python3 - <<'PY'", "s = 'a", "# b", "PY"],
+    ["node <<'JS'", "const s = 'a", "// b", "JS"],
+])
+def test_issue_556_a_comment_marker_line_is_refused_although_harmless(lines):
+    # Refused although harmless (#556): the line holds code that prints
+    # nothing, or the lexer reads the program as none.
+    assert audit_lines(lines) == [guard.COMMENT_CODE_NAME]
+
+
+def test_issue_556_a_private_field_after_an_empty_element_is_read_as_code():
+    # The way out the docstring names: the line no longer starts with `#`,
+    # and its print is read as any other.
+    assert audit_lines(["node <<'JS'", "class A {", ";#count = 0;", "}", "JS"]) == []
+    assert "process.env.VALUE" in audit_lines(["node <<'JS'", "class A {", f";#x = {JS_PRINT}", "}", "new A()", "JS"])
+
+
+def test_issue_556_every_later_comment_line_is_refused_past_too_deep_a_reading():
+    # Templates nested past LEX_DEPTH: no reading left, failing closed.
+    nested = "x = " + "`${" * (guard.LEX_DEPTH + 1)
+    found = guard.hidden_code(guard.logical_lines(["node <<'JS'", "// a", nested, "// b", "// c", "JS"]))
+    assert found == [3, 4]
+
+
+@pytest.mark.parametrize("fork", [
+    # Beside the reading that nests too deep, the fork leaves one that
+    # reads the rest as a comment.
+    "var x = 1; x <!-- /*",
+    "var a = 4; var x = a / 1; /* ' */ var y = '/*'",
+])
+def test_issue_556_a_reading_too_deep_is_not_dropped_beside_a_shallow_one(fork):
+    deep = guard.LEX_DEPTH // 2
+    lines = ["node <<'JS'", fork, "var z = " + "`${" * deep + "`", f"// ${{{JS_PRINT}}}", "`" + "}`" * deep + ";", "JS"]
+    assert guard.COMMENT_CODE_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<JS", "x = 'a\\\\' // '; /*", f"// */ {JS_PRINT}", "JS"],
+    ["node <<JS", "/\\", "*", f"// */ {JS_PRINT}", "JS"],
+    ["python3 - <<PY", "import os", "x = 'a\\\\' # '; y = '''", f"# '''; {PY_PRINT}", "PY"],
+])
+def test_issue_556_a_backslash_bash_rewrites_in_an_unquoted_heredoc_is_refused(lines):
+    # bash reads `\\\\` as one backslash and joins a line at its trailing
+    # one before the interpreter sees the text: the lexer's text isn't it.
+    assert guard.COMMENT_CODE_NAME in audit_lines(lines)
+    # The delimiter quoted, the text is the interpreter's: a harmless
+    # comment below such a line is still read as one.
+    assert audit_lines(["node <<'JS'", "x = 'a\\\\';", "// note", "JS"]) == []
+    assert audit_lines(["node <<JS", "x = 'a\\\\';", "// note", "JS"]) == [guard.COMMENT_CODE_NAME]
+    assert audit_lines(["node <<JS", "x = 'a\\n';", "// note", "JS"]) == []
+
+
+def test_issue_556_the_refusal_names_the_line():
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["true", "node <<'JS'", "/*", f"// */ {JS_PRINT}", "JS"], 10)
+    [found] = guard.audit_body(body, entries=())
+    assert found["line"] == 13 and found["message"].startswith(f"`{guard.COMMENT_CODE_NAME}`")
+
+
+def test_issue_556_no_allowed_entry_covers_the_refusal():
+    # The refusal names no value: an entry for the value neither covers it
+    # nor is used by it.
+    entry = guard.Allowed(".github/workflows/reusable-w.yaml", "VALUE", "r", after="ANCHOR")
+    used: set = set()
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"},
+                      ["if [[ ! \"$VALUE\" =~ ^[0-9]+$ ]]; then exit 1; fi  # ANCHOR", "node <<'JS'", "/*",
+                       f"// */ {JS_PRINT}", "JS"], 1)
+    assert [f["message"].split("`")[1] for f in guard.audit_body(body, entries=(entry,), used=used)] == [
+        guard.COMMENT_CODE_NAME]
+    assert used == set()
+
+
+@pytest.mark.parametrize("line", [
+    "x = 1" + " / 2" * 16000,
+    "x = 1" + " / '2" * 16000,
+    "x" + " <!-- `" * 16000,
+])
+def test_issue_556_many_forks_on_one_line_are_read_in_linear_time(line):
+    # Each `/`, `<!--` or `-->` is read both ways: the readings that meet
+    # are read on once, not each on its own (exponential before that).
+    import time
+    start = time.monotonic()
+    assert audit_lines(["node <<'JS'", line, "// c", "JS"]) == []
+    assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize("lines", [
+    ["node <<'JS'"] + ["/*", "// note", " */"] * 10000 + ["JS"],
+    ["node <<'JS'"] + ["const s = `", "// text", "`;"] * 10000 + ["JS"],
+    ["python3 - <<'PY'"] + ["x = f'''", "# {{1}}", "'''", "# c"] * 7500 + ["PY"],
+])
+def test_issue_556_many_comment_lines_are_read_in_linear_time(lines):
+    import time
+    start = time.monotonic()
+    assert audit_lines(lines) == []
+    assert time.monotonic() - start < 30
+
+
+# --- #542 review: a split delimiter quoted in part --------------------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E\\", "\\1 > /dev/null", "E1", 'echo "$VALUE"'],
+    ["cat <<E\\", "\\F > /dev/null", "EF", 'echo "$VALUE"'],
+    ["cat <<E\\", "\\.F > /dev/null", "E.F", 'echo "$VALUE"'],
+    ["cat <<E\\", "'F' > /dev/null", "EF", 'echo "$VALUE"'],
+    ["cat <<E\\", '"F" > /dev/null', "EF", 'echo "$VALUE"'],
+    ['cat <<"E"\\', "OF > /dev/null", "EOF", 'echo "$VALUE"'],
+])
+def test_issue_542_a_split_delimiter_quoted_in_part_is_refused(lines):
+    # bash joins the lines with nothing (`cat <<E\1`, `cat <<"E"OF`) and
+    # ends the heredoc on the whole word: `echo` prints the value.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+def test_issue_542_a_split_delimiter_quoted_in_part_is_refused_although_harmless():
+    # Refused although harmless (#515's partly quoted delimiter, read on the
+    # line as bash joins it): bash ends the heredoc on `EF`.
+    found = _delimiter_findings(["cat <<E\\", "'F' > /dev/null", "EF"])
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(["cat <<'EF' > /dev/null", "EF"]) == []
+
+
+@pytest.mark.parametrize("rest, delimiter", [
+    ("{x}", "E{x}"), ("@", "E@"), (":", "E:"), ("/x", "E/x"), ("[x]", "E[x]"), ("' F'", "E F"),
+])
+def test_issue_542_a_split_delimiter_that_runs_on_past_the_name_is_refused(rest, delimiter):
+    # A gap ("Not covered") until #552: bash joins the lines with nothing.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(
+        ["cat <<E\\", f"{rest} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+# --- #552 -------------------------------------------------------------------
+# A heredoc delimiter that runs on past the name the guard reads: bash ends
+# the heredoc on the whole word (`E{x}`), the guard on the name (`E`), so the
+# print between the two runs in bash and was read as heredoc data.
+
+
+@pytest.mark.parametrize("opener, delimiter", [
+    ("cat <<E{x} > /dev/null", "E{x}"),
+    ("cat <<-E@ > /dev/null", "E@"),
+    ("cat << E: > /dev/null", "E:"),
+    ("cat <<E/x | cat > /dev/null", "E/x"),
+    ("cat <<E[x] > /dev/null", "E[x]"),
+    ("cat <<E* > /dev/null", "E*"),
+    ("cat <<E? > /dev/null", "E?"),
+    ("cat <<E^ > /dev/null", "E^"),
+    ("cat <<E] > /dev/null", "E]"),
+    ("cat <<E} > /dev/null", "E}"),
+    ("cat <<E#x > /dev/null", "E#x"),
+    ("cat <<'E'{x} > /dev/null", "E{x}"),
+    ("cat <<\\E@ > /dev/null", "E@"),
+    ('cat <<E" F" > /dev/null', "E F"),
+    ("cat <<E'x y' > /dev/null", "Ex y"),
+    ('cat <<E"{x}" > /dev/null', "E{x}"),
+    ("x=$(cat <<E{x}", "E{x}"),
+    ("cat <<E{x}; true > /dev/null", "E{x}"),
+])
+def test_issue_552_a_delimiter_that_runs_on_past_the_name_is_refused(opener, delimiter):
+    # bash prints the value in each.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([opener, delimiter, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E\\", "{x} > /dev/null", "E{x}", 'echo "$VALUE"', "E"],
+    ["cat <<E\\", "' F' > /dev/null", "E F", 'echo "$VALUE"', "E"],
+    ["cat <\\", "<E@ > /dev/null", "E@", 'echo "$VALUE"', "E"],
+])
+def test_issue_552_a_split_delimiter_that_runs_on_past_the_name_is_refused(lines):
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["cat <<E{x} > /dev/null", "E{x}"], ["cat <<'EX' > /dev/null", "EX"]),
+    (['cat <<E" F" > /dev/null', "E F"], ["cat <<'EF' > /dev/null", "EF"]),
+    (["cat <<E\\", "{x} > /dev/null", "E{x}"], ["cat <<'EX' > /dev/null", "EX"]),
+])
+def test_issue_552_a_delimiter_that_runs_on_is_refused_although_harmless(refused, advised):
+    # Refused although harmless ("Refused although harmless", #552): bash
+    # ends the heredoc on the delimiter line, and nothing prints.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+def test_issue_552_the_finding_states_why_and_what_to_write():
+    [(line, message)] = _delimiter_findings(["cat <<E{x}", "hello", "E{x}"])
+    assert line == 1
+    assert message == (
+        "`<heredoc delimiter>`: this heredoc's delimiter runs on past the name the guard reads (a letter or '_', "
+        "then letters, digits, '_', '.' or '-') with another character, or has a quoted part that holds one "
+        "(<<E{x}, <<E\" F\"), so bash ends the heredoc on the whole word while the guard would end it on the "
+        "name and read the lines between the two as the heredoc's, not as the statements bash runs. Use a "
+        "plain delimiter: a letter or '_', then letters, digits, '_', '.' or '-' (<<'EOF').")
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<EOF", "hi", "EOF"],
+    ["cat <<'EOF'", "hi", "EOF"],
+    ['cat <<"EOF"', "hi", "EOF"],
+    ["cat <<\\EOF", "hi", "EOF"],
+    ["cat <<-EOF", "\thi", "\tEOF"],
+    ["cat <<EOF | tee f", "hi", "EOF"],
+    ["cat <<EOF > file", "hi", "EOF"],
+    ["cat <<EOF >file", "hi", "EOF"],
+    ["cat <<EOF>file", "hi", "EOF"],
+    ["cat <<EOF 2>&1", "hi", "EOF"],
+    ["x=$(cat <<EOF)", "hi", "EOF"],
+    ["x=$(cat <<EOF", "hi", "EOF", ")"],
+    ["cat <<EOF;", "hi", "EOF"],
+    ["cat <<EOF&&true", "hi", "EOF"],
+    ["cat <<EOF || true", "hi", "EOF"],
+    ["cat <<EOF&", "hi", "EOF"],
+    ["{ cat <<EOF; } > /dev/null", "hi", "EOF"],
+    ["(cat <<EOF)", "hi", "EOF"],
+    ["cat <<EOF \\", "  > /dev/null", "hi", "EOF"],
+    ["cat <<EOF\t> /dev/null", "hi", "EOF"],
+    ["cat <<EOF # note", "hi", "EOF"],
+    ["cat <<EOF>>file", "hi", "EOF"],
+    ["cat <<EOF<<<x", "hi", "EOF"],
+    ["cat <<EOF<file", "hi", "EOF"],
+    ["cat <<EOF 2>&1 >file", "hi", "EOF"],
+    ["cat <<E-1.x_y", "hi", "E-1.x_y"],
+    ["cat <<'E-1.x'", "hi", "E-1.x"],
+    ['cat <<<"x"'],
+    ["cat <<<x > /dev/null"],
+    ["tr a b <<<x"],
+    ["a[1<<true]=x"],
+    ["x=$((1<<2))"],
+    [": $(( 1 << 2 ))"],
+    ['echo "use <<E{x} here"'],
+    [": ok # <<E{x}"],
+])
+def test_issue_552_common_heredoc_idioms_are_not_refused(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("text, runs_on", [
+    ("cat <<E{x}", True),
+    ('cat <<E" F" > f', True),
+    ("cat <<E] > f", True),
+    ("echo a[1<<true]{x} > f", True),  # `true]{x}`, #557
+    ("echo a[1 <<true] > f", True),  # a `[` of another word
+    ("cat <<EOF", False),
+    ("cat <<'EOF' | tee f", False),
+    ("x=$(cat <<EOF)", False),
+    ("cat <<EOF;", False),
+    ('cat <<"E"OF', False),  # #515's `partly_quoted_delimiter`
+    ("cat <<$E", False),  # `unreadable_delimiter`'s
+    ("cat <<<E{x}", False),
+    ("echo a[1<<true] > f", True),  # `true]`, #557
+    ("echo a[1<<b<<true] > f", True),  # `true]`, #557
+    ("cat <<E{x}$y", False),  # `unreadable_delimiter`'s
+    ("cat <<E{x}; cat <<$E", False),  # the line is `unreadable_delimiter`'s
+    ("cat <<E\\OF", False),  # #515's: a backslash outside double quotes is removed
+    ("cat <<E<(x)", True),
+    ('cat <<E"\\a"', True),
+    ("a[1<<E{x}]=x", False),  # a subscript: text to bash
+    ('echo "<<E{x}"', False),
+])
+def test_issue_552_delimiter_runs_on_reads_the_word_bash_takes(text, runs_on):
+    assert guard.delimiter_runs_on(text) is runs_on
+
+
+def test_issue_552_a_delimiter_quoted_in_part_that_runs_on_is_reported_once():
+    # `partly_quoted_delimiter` (#515) names it already: one finding, its own.
+    found = _delimiter_findings(['cat <<"E"F{x} > /dev/null', "EF{x}"])
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert "quoted in part" in found[0][1]
+
+
+@pytest.mark.parametrize("opener", ["cat <<E{x}$y", "cat <<E@`true`", "cat <<E:\\ F"])
+def test_issue_552_a_delimiter_that_also_holds_a_dollar_keeps_its_finding_of_before(opener):
+    # Refused before #552 for the `$`, the backtick or the backslash-quoted
+    # blank (#532, #542): the same finding, once.
+    [(line, message)] = _delimiter_findings([opener, "hello"])
+    assert line == 1
+    assert message.startswith("`<heredoc delimiter>`: this heredoc's delimiter holds a '$', a backtick")
+
+
+# --- #552 review ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+    ["cat <<E>(x) > /dev/null", "E>(x)", 'echo "$VALUE"', "E"],
+    ["cat <<-E<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+    ["cat <<'E'<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+    ["cat <<E<(a b) > /dev/null", "E<(a b)", 'echo "$VALUE"', "E"],
+    ["cat <<E<(x)y > /dev/null", "E<(x)y", 'echo "$VALUE"', "E"],
+    ["cat <<E\\", "<(x) > /dev/null", "E<(x)", 'echo "$VALUE"', "E"],
+])
+def test_issue_552_a_process_substitution_after_the_name_runs_on(lines):
+    # bash reads `<(x)` as part of the word: the heredoc ends on `E<(x)`,
+    # and `echo` prints the value.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("word, delimiter", [
+    ('E"\\a"', "E\\a"), ('E"a\\b"', "Ea\\b"), ('E"\\."', "E\\."), ("'E'\"\\a\"", "E\\a"), ('-E"\\x"', "E\\x"),
+])
+def test_issue_552_a_backslash_kept_between_double_quotes_runs_on(word, delimiter):
+    # bash removes a backslash between double quotes only before `$`, a
+    # backtick, `"`, `\` or a line end: `<<E"\a"` ends on `E\a`.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines([f"cat <<{word} > /dev/null", delimiter, 'echo "$VALUE"', "E"])
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["cat <<E<(x) > /dev/null", "E<(x)"], ["cat <<'EX' > /dev/null", "EX"]),
+    (['cat <<E"\\a" > /dev/null', "E\\a"], ["cat <<'EA' > /dev/null", "EA"]),
+])
+def test_issue_552_a_process_substitution_or_kept_backslash_is_refused_although_harmless(refused, advised):
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert audit_lines(advised) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<'EOF' >(tee f)", "hi", "EOF"],
+    ["cat <<'EOF' <(true)", "hi", "EOF"],
+])
+def test_issue_552_a_process_substitution_after_a_blank_is_a_word_of_its_own(lines):
+    assert audit_lines(lines) == []
+
+
+def test_issue_552_a_bracket_that_is_a_word_of_its_own_before_the_operator_is_refused():
+    # bash reads `[` as a word of its own: the heredoc ends on `E]{x}`, and
+    # `echo` prints the value. A gap ("Not covered") until #557.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(["echo [<<E]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"])
+
+
+def test_issue_552_a_bracket_open_over_several_heredoc_operators_is_refused_for_both():
+    # Two heredocs (`b`, `true]`) to bash: refused as before, and since #557
+    # for the delimiter `true]` too.
+    found = audit_lines(["echo a[1<<b<<true] > /dev/null", "b", "true]"])
+    assert sorted(found) == sorted([guard.HEREDOC_OPENER_NAME, guard.PARTLY_QUOTED_NAME])
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<E:\\ ", "hello"],
+    ['cat <<E"\\', 'a"', "x"],
+])
+def test_issue_552_a_line_another_reading_refuses_is_reported_once(lines):
+    # The line readings join `cat <<E:\ ` at the backslash, bash doesn't;
+    # each reading refuses the delimiter, the finding is reported once.
+    found = _delimiter_findings(lines)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert not found[0][1].startswith(guard.RUNS_ON_FINDING)
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "cat " + "<<E{x} " * n,
+    lambda n: 'echo "' + "<<E{x} " * n + '"',
+])
+def test_issue_552_many_heredoc_operators_that_run_on_are_read_in_linear_time(line):
+    # Each running-on `<<` asked `stray_at` once more: 4.3 s at 16000 for
+    # `delimiter_faults` alone, growing 2.5-4x per doubling; read once since.
+    import time
+    start = time.monotonic()
+    assert guard.delimiter_faults(line(16000)) in ((False, True), (False, False))
+    assert time.monotonic() - start < 2
+
+
+# --- #557 -------------------------------------------------------------------
+# A `]` in a heredoc delimiter word that closes a `[` standing before the
+# `<<`: bash ends the heredoc on the whole word (`true]`, `E]{x}`), the guard
+# ended it on the name (`true`, `E`) and read a print between the two as
+# heredoc data. Refused since #557, as every other word that runs on (#552).
+
+
+@pytest.mark.parametrize("lines", [
+    ["echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+    ["echo a[1<<true]{x} > /dev/null", "true]{x}", 'echo "$VALUE"', "true"],
+    [": >/dev/null a[1<<'true']=x", "true]=x", 'echo "$VALUE"', "true"],
+    ["coproc : >/dev/null a[1<<'true']=x", "true]=x", 'echo "$VALUE"', "true"],
+    ["case x in x) echo a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true", ";; esac"],
+    ["echo -- a[1<<true] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+    ["echo [<<E]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"],
+    ['echo "["<<E] > /dev/null', "E]", 'echo "$VALUE"', "E"],
+    ["echo \\[<<E]@ > /dev/null", "E]@", 'echo "$VALUE"', "E"],
+    ["echo ${x:-[}<<E] > /dev/null", "E]", 'echo "$VALUE"', "E"],
+    ["echo [<<'E'] > /dev/null", "E]", 'echo "$VALUE"', "E"],
+    ["echo [<<-E] > /dev/null", "E]", 'echo "$VALUE"', "E"],
+    [": [[<<E]] > /dev/null", "E]]", 'echo "$VALUE"', "E"],
+    ["echo a[1<<true\\", "] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+    ["echo [<<E\\", "]{x} > /dev/null", "E]{x}", 'echo "$VALUE"', "E"],
+    ["echo a[1<\\", "<true] > /dev/null", "true]", 'echo "$VALUE"', "true"],
+])
+def test_issue_557_a_delimiter_with_a_bracket_that_closes_one_before_the_operator_is_refused(lines):
+    # bash opens the heredoc on the whole word and prints the value in each.
+    assert guard.PARTLY_QUOTED_NAME in audit_lines(lines)
+
+
+@pytest.mark.parametrize("text", [
+    "echo a[1<<true] > f",
+    "echo a[1<<true]{x} > f",
+    ": >f a[1<<'true']=x",
+    "echo [<<E]{x}",
+    'echo "["<<E]',
+    "echo \\[<<E]@",
+    ": [[<<E]]",
+])
+def test_issue_557_delimiter_runs_on_reads_a_bracket_after_the_name(text):
+    assert guard.delimiter_runs_on(text) is True
+
+
+@pytest.mark.parametrize("refused, advised", [
+    (["echo a[1<<true] > /dev/null", "true]"], ["echo a[1] <<'EOF' > /dev/null", "EOF"]),
+    (["echo [<<E]{x} > /dev/null", "E]{x}"], ["echo [ <<'EOF' > /dev/null", "EOF"]),
+    ([": >/dev/null a[1<<'true']=x", "true]=x"], [": >/dev/null a[1]=x <<'EOF'", "EOF"]),
+])
+def test_issue_557_a_delimiter_with_a_bracket_is_refused_although_harmless(refused, advised):
+    # Refused although harmless ("Refused although harmless", #557): bash
+    # ends the heredoc on the delimiter line, and nothing prints.
+    found = _delimiter_findings(refused)
+    assert [(line, msg.split("`")[1]) for line, msg in found] == [(1, guard.PARTLY_QUOTED_NAME)]
+    assert found[0][1].startswith(guard.RUNS_ON_FINDING)
+    assert audit_lines(advised) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=\\", "1 a[1<<E]=x"],
+    ["a\\", "[1<<E]=x"],
+    ["ti\\", "me a[1<<E]=x"],
+    ["{fd}\\", ">/dev/null a[1<<'E']=x"],
+])
+def test_issue_557_a_subscript_after_a_line_continuation_inside_a_word_is_refused_although_harmless(lines):
+    # bash joins the lines with nothing (`x=1 a[1<<E]=x`, `a[1<<E]=x`, `time
+    # a[1<<E]=x`, `{fd}>/dev/null a[1<<E]=x`) and opens no heredoc there: the
+    # `<<` is a shift in the subscript. The guard's line reading joins them
+    # with a space, where `a[1<<E]` is an argument and `E]=x` a delimiter
+    # that runs on: refused although harmless ("Refused although harmless",
+    # #557), as such a line with any other word after the `<<` was before
+    # (`a[1<<2]`, `a[1<<E+1]`).
+    assert audit_lines(lines) == [guard.PARTLY_QUOTED_NAME]
+
+
+@pytest.mark.parametrize("line", [
+    "a[1<<E]=x",
+    "a=([1<<E]=x)",
+    ": ${a[1<<E]}",
+    ": ${a[1<<E]:-x}",
+    "(( x = 1<<E ))",
+    ": $(( 1<<E ))",
+    ": $[ 1<<E ]",
+    'let "x=1<<2"',
+    "coproc : a[1<<'E']=x",
+    "case x in x) a[1<<E]=x;; esac",
+    "{fd}>/dev/null a[1<<E]=x",
+])
+def test_issue_557_a_shift_bash_reads_in_a_subscript_or_arithmetic_has_no_finding(line):
+    # bash opens no heredoc on these lines (`stray_at`): no finding, as before.
+    assert guard.delimiter_faults(line) == (False, False)
+    assert audit_lines([line]) == []
+
+
+# --- #553 -------------------------------------------------------------------
+# One shell line of many statements: `_logged_prints` read the whole line once
+# more per pipeline of it -- its process substitutions (`process_substitutions`),
+# the two blanked texts `print_words` reads, every print of the line -- and
+# `redirected_groups` the statements before each one. Each is read once per
+# line since #553, and every pipeline takes its share by position.
+
+
+@pytest.mark.parametrize("statement", [
+    '/bin/echo "$VALUE"; ',
+    'echo "$VALUE"; ',
+    '//bin/echo "$VALUE"; ',
+    'echo "$VALUE" && ',
+    'cat <(echo "$VALUE"); ',
+])
+def test_issue_553_many_prints_on_one_line_are_read_in_linear_time(statement):
+    # Quadratic before: 3 s at 500, 12 s at 1000, 46 s at 2000 and minutes at
+    # 4000 for the first three on an idle machine; 2 to 4 s at 4000 since.
+    # Refused as before: every print of the line is one of the value.
+    import time
+    start = time.monotonic()
+    assert audit_lines([statement * 4000 + "true"]) == ["VALUE", "<leading value>"]
+    assert time.monotonic() - start < 30
+
+
+def test_issue_553_many_closing_parentheses_that_close_nothing_are_read_in_linear_time():
+    # Each `)` ends a pipeline of the line, and each pipeline read the line's
+    # process substitutions again: 4 s at 2000, 15 s at 4000 and over a
+    # minute at 8000; 2 to 4 s at 16000 since. No finding, as before.
+    import time
+    start = time.monotonic()
+    assert audit_lines([")" * 16000]) == []
+    assert time.monotonic() - start < 30
+
+
+def test_issue_553_each_pipeline_of_a_line_reads_its_own_prints_and_process_substitutions():
+    # The prints and the process substitutions of a line are read once and
+    # handed to the pipeline they stand in: found where they were before, each
+    # with its own pipeline's destination -- `echo a > f` and a `<(...)` read
+    # by `read` are no log prints, a print in a `>(...)` or in a `<(...)` read
+    # by `cat` is, and so is one after an array literal.
+    line = ('echo a > f; echo "$V"; cat <(echo "$W") && true > >(printf x) | cat; '
+            'read -r y < <(echo "$Z"); x=(echo q) /bin/echo "$U"')
+    assert [(m.group(1), m.start(1), end) for m, end in guard.logged_prints(line)] == [
+        ("echo", 12, 21), ("echo", 29, 38), ("printf", 52, 60), ("echo", 106, 120)]
+    # Per pipeline too where a group, a subshell or a file redirect decides.
+    line = ('cat <(echo "$A"); cat <(echo "$B") > f; { cat <(echo "$C"); } > f; ( cat <(echo "$D") ); '
+            'echo "$E" | cat <(echo "$F") > f')
+    assert [(m.group(1), m.start(1), end) for m, end in guard.logged_prints(line)] == [
+        ("echo", 6, 15), ("echo", 75, 84), ("echo", 89, 121), ("echo", 107, 116)]
+
+
+@pytest.mark.parametrize(("lines", "redirected", "summary", "names"), [
+    # The group's opener starts its line and its closer ends it: taken out of
+    # the log rule, read by the summary rule.
+    (['{ echo "$VALUE"; } >> "$GITHUB_STEP_SUMMARY"'], {0}, {0}, ["VALUE"]),
+    # A statement before the opener, or after the closer: the line stays a
+    # log line as well.
+    (['echo "$VALUE"; { echo a; } >> "$GITHUB_STEP_SUMMARY"'], set(), {0}, ["VALUE", "<leading value>", "VALUE"]),
+    (['{ echo a; } >> "$GITHUB_STEP_SUMMARY"; echo "$VALUE"'], set(), {0}, ["VALUE", "<leading value>", "VALUE"]),
+    (["true; true; { echo a", 'echo b; } >> "$GITHUB_STEP_SUMMARY"'], {1}, {0, 1}, []),
+    # Only empty statements before the opener: it starts its line.
+    (['; { echo "$VALUE"', 'echo b; } >> "$GITHUB_STEP_SUMMARY"'], {0, 1}, {0, 1}, ["VALUE"]),
+])
+def test_issue_553_a_group_opener_after_other_statements_on_its_line_is_read_as_before(lines, redirected, summary,
+                                                                                       names):
+    # `redirected_groups` carries whether a statement stands before the
+    # opener on its line, instead of reading the line's earlier statements
+    # once per statement: the same sets and findings as before #553.
+    assert guard.redirected_groups(guard.logical_lines(lines)) == (redirected, set(), summary, set())
+    assert audit_lines(lines) == names
+
+
+# --- #560 -------------------------------------------------------------------
+# One shell line of many shifts whose words run on (`a[1<<E]=x`, the word
+# `E]=x`): `delimiter_faults` asks `stray_at` about each, and `stray_at` read
+# the whole text before the `<<` again -- counted its `((` and `))`, looked
+# for a `$[`, a backtick and a `[`, and copied it for each walk. Since #560
+# that is counted once per text (`_stray_marks`) and walked in place
+# (`upto`); every reading is the one before.
+
+SHIFTS_560 = {
+    "subscripts": lambda n: "a[1<<E]=x " * n,
+    "subscripts, a number": lambda n: "a[1<<2]=x " * n,
+    "subscripts, a sum": lambda n: "a[1<<E+1]=x " * n,
+    "case arms": lambda n: "case x in " + "x) a[1<<E]=x;; " * n + "esac",
+    "one subscript": lambda n: "a[" + "b[1<<E]+" * n + "1]=x",
+    "$((": lambda n: ": $(( " + "a[1<<E]+" * n + "1 ))",
+    "$[": lambda n: ": $[ " + "a[1<<E]+" * n + "1 ]",
+    "backtick": lambda n: ": `" + "a[1<<E]=x " * n + "`",
+    "array literal": lambda n: "a=(" + "[1<<E]=x " * n + ")",
+}
+
+
+@pytest.mark.parametrize(("form", "n"), [(form, 256000 if form == "$((" else 128000) for form in sorted(SHIFTS_560)])
+def test_issue_560_many_shifts_whose_words_run_on_are_read_in_linear_time(form, n):
+    # Before: growing 3 to 4x per doubling -- 31 s at 64000 for the first on
+    # an idle machine, 11 s for the `$((` and 16 s for the `$[`, so a minute
+    # and more at these counts (55 s for the `$[`); 3 to 8 s since, growing
+    # 2x per doubling. No heredoc opens on these lines.
+    import time
+    line = SHIFTS_560[form](n)
+    start = time.monotonic()
+    assert guard.delimiter_faults(line) == (False, False)
+    assert time.monotonic() - start < 30
+
+
+@pytest.mark.parametrize(("form", "found"), [
+    ("subscripts", [guard.HEREDOC_OPENER_NAME]),
+    ("subscripts, a number", []),
+    ("subscripts, a sum", [guard.HEREDOC_OPENER_NAME]),
+    ("case arms", [guard.HEREDOC_OPENER_NAME]),
+    ("one subscript", [guard.HEREDOC_OPENER_NAME]),
+    ("$((", [guard.HEREDOC_OPENER_NAME]),
+    ("$[", [guard.HEREDOC_OPENER_NAME]),
+    ("backtick", [guard.HEREDOC_OPENER_NAME]),
+    ("array literal", [guard.HEREDOC_OPENER_NAME]),
+])
+def test_issue_560_a_line_of_many_shifts_is_read_as_before(form, found):
+    # No delimiter finding, as before; the line is refused where the guard
+    # reads more than one `<<` with a name on it, as before too.
+    line = SHIFTS_560[form](50)
+    assert guard.delimiter_faults(line) == (False, False)
+    assert audit_lines([line]) == found
+
+
+STRAY_560 = [
+    "a[1<<E]=x a[1<<E]=x",
+    "case x in x) a[1<<E]=x;; y) cat <<E;; esac",
+    ": $(( (1)<<E )) (( 1<<E )) ((cd a) ) && cat <<E",
+    ": $[ a[1<<E] ] $[ $(( 1<<E )) ] <<E",
+    ": `a[1<<E]=x` `cat <<E` \\`<<E",
+    "a=([1<<E]=x) echo a[1<<E] > f",
+    ": \\<<E \\\\<<E ((( <<E ))) (((( <<E )))) $[<<E",
+    'echo "<<E" # <<E',
+    ": `: # <<E` <<E >&- <<E",
+    "x=$'a\\'<<E' <<E $(cat <<E) <(cat <<E) ${x:-<<E}",
+]
+
+
+@pytest.mark.parametrize("text", STRAY_560)
+def test_issue_560_what_stray_at_asks_of_the_text_before_is_counted_as_before(text):
+    # `_stray_marks` against the text read again for every index.
+    opened, closed, bracket, backtick, subscript = guard._stray_marks(text)
+    assert (bracket, backtick, subscript) == (text.find("$["), "`" in text, "[" in text)
+    for at in range(len(text) + 2):
+        assert sum(end <= at for end in opened) == text.count("((", 0, at)
+        assert sum(end <= at for end in closed) == text.count("))", 0, at)
+        assert (0 <= bracket <= at - 2) is ("$[" in text[:at])
+        assert bool(opened and opened[0] <= at) is ("((" in text[:at])
+
+
+@pytest.mark.parametrize("text", STRAY_560)
+@pytest.mark.parametrize("stack", [(), ("`",), ("((",), ("s[",), ('"',)])
+def test_issue_560_a_walk_in_place_reads_what_a_walk_of_the_copied_prefix_reads(text, stack):
+    walks = (guard.arithmetic_walk, guard.nested_walk, guard.nested_arithmetic_walk, guard.nested_quote_walk)
+    for walk in walks:
+        for at in range(len(text) + 2):
+            sliced = walk(text[:at], stack)
+            assert walk(text, stack, upto=at) == sliced
+            assert guard.walk_prefix(walk, text, at, stack) == sliced
+
+
+# --- a carriage return (#554) -----------------------------------------------
+
+CR_554 = guard.CARRIAGE_RETURN_NAME
+
+
+def lines_554(lines: list[str]) -> list[tuple[int, str]]:
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted((f["line"], f["message"].split("`")[1]) for f in guard.audit_body(body, entries=()))
+
+
+def test_issue_554_a_heredoc_whose_lines_end_in_a_carriage_return_is_refused():
+    # bash ends the heredoc on `D\r` and runs the line after it, which
+    # prints; the guard's name is `D`, and it read the print as data.
+    found = lines_554(["cat <<'D'\r", "D\r", 'echo "$VALUE"\r'])
+    assert [line for line, name in found if name == CR_554] == [1, 2, 3]
+    # As since #552: the delimiter's word runs on with the carriage return.
+    assert (1, guard.PARTLY_QUOTED_NAME) in found
+
+
+def test_issue_554_the_double_quoted_scalar_is_read_through_the_workflow(tmp_path):
+    # The form's only way into a body: a workflow file's own CRLF line ends
+    # are line feeds to YAML, a `\r` escape in a double-quoted scalar isn't.
+    text = ("name: W\non:\n  workflow_call:\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - name: Step\n        env:\n          VALUE: ${{ inputs.value }}\n"
+            '        run: "cat <<\'D\'\\r\\nD\\r\\necho \\"$VALUE\\"\\r\\n"\n')
+    write(tmp_path, ".github/workflows/reusable-w.yaml", text)
+    [body] = guard.step_bodies(".github/workflows/reusable-w.yaml", text)
+    assert body.lines == ["cat <<'D'\r", "D\r", 'echo "$VALUE"\r', ""]
+    found = names(tmp_path)
+    assert [name for _, name in found].count(CR_554) == 3
+    assert {line for line, name in found if name == CR_554} == {body.first_line, body.first_line + 1,
+                                                                body.first_line + 2}
+
+
+def test_issue_554_a_workflow_with_crlf_line_ends_is_read_as_before(tmp_path):
+    run = "cat <<'D' > /dev/null\ntext\nD\necho \"x $VALUE\""
+    write(tmp_path, ".github/workflows/reusable-w.yaml", workflow(run))
+    plain = names(tmp_path)
+    path = tmp_path / ".github/workflows/reusable-w.yaml"
+    path.write_bytes(workflow(run).replace("\n", "\r\n").encode())
+    assert names(tmp_path) == plain == [(15, "VALUE")]
+
+
+ACTION_554 = ("name: a\nruns:\n  using: composite\n  steps:\n"
+              "    - run: bash \"$GITHUB_ACTION_PATH/run.sh\"\n      shell: bash\n")
+
+
+def test_issue_554_a_shell_file_keeps_its_carriage_returns(tmp_path):
+    # Mixed line ends: bash reads `D\r` as a line of the first heredoc, the
+    # opener of `X` as its data too, ends it on `D` and runs the print. Read
+    # with every line end a line feed, the print was the data of `X`.
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    script = "cat > /dev/null <<'D'\nD\r\ncat > /dev/null <<'X'\nD\necho \"x $VALUE\"\nX\n"
+    (tmp_path / "actions/a/run.sh").write_bytes(script.encode())
+    assert (2, CR_554) in names(tmp_path)
+
+
+def test_issue_554_a_shell_file_with_crlf_line_ends_is_refused_on_every_line(tmp_path):
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"set -eu\r\necho ok\r\n")
+    assert names(tmp_path) == [(1, CR_554), (2, CR_554)]
+    (tmp_path / "actions/a/run.sh").write_bytes(b"set -eu\necho ok\n")
+    assert names(tmp_path) == []
+
+
+def test_issue_554_a_shell_file_is_not_split_at_a_lone_carriage_return(tmp_path):
+    # bash reads one line here: `x\rD\recho ...` is data of the heredoc, which
+    # ends on `D`. Split at each carriage return, the print was a statement.
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"cat > /dev/null <<'D'\nx\rD\recho \"x $VALUE\"\nD\n")
+    assert names(tmp_path) == []
+    # As the file's line ends, they leave bash one line, a heredoc opened on it.
+    (tmp_path / "actions/a/run.sh").write_bytes(b"cat <<'D'\rD\recho \"x $VALUE\"\r")
+    assert [line for line, name in names(tmp_path) if name == CR_554] == [1]
+
+
+def test_issue_554_a_shell_file_that_is_not_utf_8_is_one_finding_without_a_traceback(tmp_path, capsys):
+    write(tmp_path, "actions/a/action.yml", ACTION_554)
+    (tmp_path / "actions/a/run.sh").write_bytes(b"\xff\xfe broken\r\n")
+    assert guard.main(["--root", str(tmp_path)]) == 1
+    [line] = output_lines(capsys)
+    assert line.startswith("::error file=actions/a/run.sh") and "could not be read or parsed" in line
+    assert "Traceback" not in line
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    # The opener's delimiter is `D\r`: no line ends the heredoc, bash reads
+    # the rest as its data (and expands it, the delimiter unquoted).
+    (["cat <<'D'\r", "D", 'echo "$VALUE"'], [1]),
+    (["cat <<D\r", "D", 'echo "$VALUE"'], [1]),
+    # The opener's delimiter is `D`: `D\r` is a line of the heredoc.
+    (["cat <<'D'", "D\r", 'echo "$VALUE"'], [2]),
+    (["cat <<D", "D\r", 'echo "$VALUE"'], [2]),
+    (["cat > /dev/null <<D", "D\r", 'echo "$VALUE"', "D"], [2]),
+    (["cat <<-'D'\r", "\tD\r", 'echo "$VALUE"\r'], [1, 2, 3]),
+    # A blank ends the word: the delimiter is `D`, the carriage return an
+    # argument of `cat`.
+    (["cat <<'D' \r", "D\r", 'echo "$VALUE"', "D"], [1, 2]),
+])
+def test_issue_554_mixed_line_ends_are_refused_on_each_line_with_a_carriage_return(lines, refused):
+    assert [line for line, name in lines_554(lines) if name == CR_554] == refused
+
+
+@pytest.mark.parametrize("lines", [
+    # An escaped carriage return, no line continuation: the print reaches
+    # the log, `> /dev/null` is a command of its own.
+    ['echo "x $VALUE" \\\r', "> /dev/null"],
+    # One word, which bash names in its `command not found`.
+    [guard.SHELL_SHOWN, 'echo "x $(shown\r"$VALUE")"'],
+    # Python and Node end a line at a lone carriage return.
+    ["python3 - <<'PY'", "import os", "# c\rprint('x', os.environ['VALUE'])", "PY"],
+    ["node - <<'JS'", "// c\rconsole.log('x', process.env.VALUE)", "JS"],
+    ['echo "x $VALUE"\r'],
+])
+def test_issue_554_a_carriage_return_in_a_line_that_prints_is_refused(lines):
+    assert CR_554 in [name for _, name in lines_554(lines)]
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    (["true\r"], [1]),
+    (["# note\r", "true"], [1]),
+    (["true", "\r", "true"], [2]),
+    (["echo ok\r"], [1]),
+    (['echo "a\rb"'], [1]),
+    (['echo "x $VALUE" > /dev/null\r'], [1]),
+    (["cat <<EOF", "a\rb", "EOF"], [2]),
+    (["python3 - <<'PY'", 'print("a")\r', "PY"], [2]),
+    (["node - <<'JS'", 'console.log("a")\r', "JS"], [2]),
+    (["cat <<'D'\r", "text\r", "D\r"], [1, 2, 3]),
+    (["cat <<E\\\r", "text\r", "E\r"], [1, 2, 3]),
+    # A quoted heredoc's line with one at its start or end, blanks aside.
+    (["cat <<'EOF' > f", "text\r", "EOF"], [2]),
+    (["cat <<'EOF' > f", "\rtext", "EOF"], [2]),
+    (["cat <<'EOF' > f", "a\rb \r\t", "EOF"], [2]),
+    (["cat <<-'EOF' > f", "\t\rtext", "\tEOF"], [2]),
+])
+def test_issue_554_refused_although_harmless(lines, refused):
+    found = lines_554(lines)
+    assert [line for line, name in found if name == CR_554] == refused
+    # Nothing else is refused but the opener's delimiter, as before #554.
+    assert {name for _, name in found} <= {CR_554, guard.PARTLY_QUOTED_NAME}
+
+
+@pytest.mark.parametrize("lines", [
+    ["cat <<'EOF'", "a\rb", "EOF"],
+    ["cat <<'EOF' >> \"$GITHUB_OUTPUT\"", "k=a\rb $VALUE", "EOF"],
+    ["cat <<-\"EOF\"", "\ta \r b", "\tEOF", "true"],
+    ["cat <<\\EOF", "a\r\rb", "EOF"],
+])
+def test_issue_554_a_carriage_return_inside_a_line_of_quoted_heredoc_data_is_read_as_before(lines):
+    assert lines_554(lines) == []
+
+
+def test_issue_554_a_carriage_return_is_read_in_every_reading_of_the_body():
+    # The line is data in the reading that takes the `<<` in the quote for
+    # an opener, and a statement in bash's.
+    lines = ['echo "use <<\'E\'" > /dev/null', 'echo "x $(echo a\rb)" > /dev/null', "E"]
+    assert (2, CR_554) in lines_554(lines)
+
+
+def test_issue_554_a_body_without_a_carriage_return_is_read_as_before():
+    assert guard.carriage_return_lines(["cat <<'D'", "a", "D", "true"], []) == []
+    assert lines_554(["cat <<'D'", "D", 'echo "$VALUE"']) == [(3, guard.LEADING), (3, "VALUE")]
+
+
+# --- #558: an ALLOWED check named where nothing runs it ----------------------
+
+W_558 = ".github/workflows/reusable-w.yaml"
+CHECK_558 = 'if [ "$VALUE" = "$ANCHOR" ]; then exit 1; fi'
+PRINT_558 = 'echo "v=$VALUE"'
+# The lines before the print, by form: none of them runs a check in bash.
+NO_CHECK_558 = {
+    "unquoted heredoc": ["cat > f <<EOF", CHECK_558, "EOF"],
+    "quoted heredoc": ["cat > f <<'EOF'", CHECK_558, "EOF"],
+    "tab-stripped heredoc": ["cat > f <<-'EOF'", "\t" + CHECK_558, "\tEOF"],
+    "no-op argument, quoted": [": 'ANCHOR'"],
+    "no-op argument, bare": [": ANCHOR"],
+    "no-op argument, the check's own text": [': if [ "$VALUE" = "$ANCHOR" ]'],
+    "true": ["true ANCHOR"],
+    "false": ["false ANCHOR || :"],
+    "no-op after a reserved word": ["if true 'ANCHOR'; then :; fi"],
+    "no-op after !": ["! : ANCHOR"],
+    "no-op in a group": ["{ : ANCHOR; }"],
+    "trailing comment of a no-op": ["true # ANCHOR"],
+    "trailing comment of a command": ['[ "$VALUE" = x ] && exit 1 # ANCHOR'],
+    "python trailing comment": ["python3 - <<'PY'", "pass  # ANCHOR", "PY"],
+    "node trailing comment": ["node - <<'JS'", "void 0 // ANCHOR", "JS"],
+    "node block comment": ["node - <<'JS'", "void 0 /* ANCHOR */", "JS"],
+    # #558 review: `time` before the no-op, as `assignments` reads it, and a
+    # redirect right after its name.
+    "no-op after time": ["time : ANCHOR"],
+    "no-op after time -p": ["time -p : ANCHOR"],
+    "no-op after time -p --": ["time -p -- true ANCHOR"],
+    "no-op with a redirect on its name": ["true>f ANCHOR"],
+}
+# A no-op only in the reading bash takes: its argument's quote goes on over
+# the lines, or the line before ends in an even run of backslashes.
+NO_CHECK_IN_ONE_READING_558 = {
+    "no-op argument quoted over lines": [": '", CHECK_558, "'"],
+    "no-op below an escaped backslash": ["echo ok \\\\", ": ANCHOR"],
+    # The comment begins after the string's real close (#569).
+    "comment after an escaped quote": ["echo $'\\'' > /dev/null # ANCHOR'"],
+}
+# The lines before the print that do run a check: the entry holds.
+CHECK_LINES_558 = {
+    "one line": [CHECK_558],
+    "a block": ['if [ "$VALUE" = "$ANCHOR" ]; then', "  exit 1", "fi"],
+    "a test and an exit": ['[ "$VALUE" != "$ANCHOR" ] || exit 1'],
+    "after a no-op on the line": ["true; " + CHECK_558],
+    "before a no-op on the line": [CHECK_558 + "; : 'ANCHOR'"],
+    "with a trailing comment": [CHECK_558 + " # ANCHOR"],
+    "below a no-op that names it": [": 'ANCHOR'", CHECK_558],
+    "below a heredoc that names it": ["cat > f <<'EOF'", "ANCHOR", "EOF", CHECK_558],
+    "piped from a no-op": [": | " + CHECK_558],
+}
+# Checks bash does run, which the guard no longer reads as one ("Refused
+# although harmless", #558).
+HARMLESS_558 = {
+    # These five held before #572: the guard can't tell that a heredoc's
+    # command runs it, nor that a command other than a test checks anything.
+    "python": ["python3 - <<'PY'", "import os, sys",
+               'sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])  # refuse', "PY"],
+    "python, a # inside a string": ["python3 - <<'PY'", "import os, sys",
+                                    'sys.exit("# x" and os.environ["VALUE"] == os.environ["ANCHOR"])', "PY"],
+    "node": ["node - <<'JS'", "/* refuse */ if (process.env.VALUE === process.env.ANCHOR) process.exit(1) // x",
+             "JS"],
+    # A quoted word or a substitution before a no-op's name is the command.
+    "a quoted command word before true": ['"$check" true "$ANCHOR" || exit 1'],
+    "a substitution before true": ['$(echo test) true != "$ANCHOR" || exit 1'],
+    "an inner shell's heredoc": ["bash <<'EOF'", CHECK_558, "EOF"],
+    "an inner shell's heredoc, -s": ["bash -s <<'EOF'", CHECK_558, "EOF"],
+    "sh's heredoc": ["sh <<'EOF'", CHECK_558, "EOF"],
+    "a no-op's expansion": [': "${ANCHOR:?}"'],
+    "a no-op's substitution": ['true "$(if [ "$VALUE" = "$ANCHOR" ]; then kill $$; fi)"'],
+    "python, a # in a string from the line before": [
+        "python3 - <<'PY'", "import os, sys", 'x = """',
+        'a # """; sys.exit(os.environ["VALUE"] == os.environ["ANCHOR"])', "PY"],
+    "node, // in a regex's class": [
+        "node - <<'JS'", 'if (/[ //]/.test(" ") && process.env.VALUE === process.env.ANCHOR) process.exit(1)', "JS"],
+    # One reading takes the `<<` that is text to bash for a heredoc opener
+    # and holds the check as its data.
+    "a stray << in a quote": ['echo "x <<\'true\'"', CHECK_558, "true"],
+    "a stray << in a comment": ["echo ok # <<'true'", CHECK_558, "true"],
+}
+LENGTH_558 = "[ ${#VALUE} -le 40 ]"
+HEX_558 = 'if [[ ! "$VALUE" =~ ^(#[0-9a-f]{6}|x)$ ]]; then'
+# (the lines before the print, the entry's check text): checks bash runs
+# whose text goes over a no-op's statement or over a `#` the guard reads as
+# a comment's start.
+HARMLESS_TEXT_558 = [
+    ([LENGTH_558 + " || false"], LENGTH_558 + " || false"),
+    ([LENGTH_558 + " || false"], "|| false"),
+    (["true && " + LENGTH_558], "true && " + LENGTH_558),
+    (["if true; then " + LENGTH_558 + " || exit 1; fi"], "if true; then " + LENGTH_558),
+    (["if ! " + LENGTH_558 + "; then false; fi"], "then false; fi"),
+    (["while :; do " + LENGTH_558 + " || exit 1; break; done"], "while :; do " + LENGTH_558),
+    ([LENGTH_558 + " && : || exit 1"], LENGTH_558 + " && : || exit 1"),
+    ([HEX_558 + " exit 1; fi"], HEX_558),
+    ([HEX_558.replace("(#[0-9a-f]{6}|x)", "(x|#[0-9a-f]{6})") + " exit 1; fi"],
+     HEX_558.replace("(#[0-9a-f]{6}|x)", "(x|#[0-9a-f]{6})")),
+    (['x=${VALUE:- #A}; [ "$x" != "$ANCHOR" ] || exit 1'], "ANCHOR"),
+]
+# Lines that name the check where nothing runs it; they counted until #572.
+CLOSED_558 = [
+    ["echo 'ANCHOR' > /dev/null"],
+    ["x='ANCHOR'"],
+    ["if false; then", "  " + CHECK_558, "fi"],
+    # A no-op spelled another way.
+    ["command true ANCHOR"],
+    ['"true" ANCHOR'],
+    ["true'' ANCHOR"],
+    [':"" ANCHOR'],
+    ['""true ANCHOR'],
+    ["X=1 : ANCHOR"],
+    ["time ! : ANCHOR"],
+    ["time -p -p : ANCHOR"],
+    ["coproc : ANCHOR"],
+    ["> /dev/null : ANCHOR"],
+    ["function f { : ANCHOR; }; f"],
+    [": ${x/(/ANCHOR}"],
+    # A heredoc read as Python's or Node's, or as statements, that nothing runs.
+    ["cat > python-notes.txt <<'EOF'", CHECK_558, "EOF"],
+    [": python3 - <<'PY'", "ANCHOR", "PY"],
+    ["echo python3 - <<'PY' > /dev/null", "ANCHOR", "PY"],
+    ["python3 -c 'pass' <<'PY'", "ANCHOR", "PY"],
+    [": node - <<'JS'", "ANCHOR", "JS"],
+    # A comment the guard doesn't read as one.
+    ["node - <<'JS'", "/*", ' * if (process.env.VALUE === "ANCHOR") process.exit(1)', " */", "JS"],
+    ["node - <<'JS'", "var x = 1// ANCHOR", "JS"],
+    ["node - <<'JS'", "var a = [1]; a[0]// ANCHOR", "JS"],
+    ["node - <<'JS'", 'var s = "a"// ANCHOR', "JS"],
+    ["node - <<'JS'", "var x = a => a// ANCHOR", "JS"],
+    ["node - <<'JS'", "/'/.test('x') // ANCHOR", "JS"],
+    ["python3 - <<'PY'", "x = '''a", "b''' # ANCHOR", "PY"],
+    ["python3 - <<'PY'", "x = f\"{'\"'}\"  # ANCHOR", "PY"],
+]
+# Lines that name the check where nothing runs it and still count ("Not
+# covered", #558): the second heredoc is read as statements.
+GAPS_558 = [
+    ["cat <<'A' <<'B' > /dev/null", "x", "A", CHECK_558, "B"],
+]
+
+
+def _after_558(before: list[str], check: str = "ANCHOR") -> tuple[list[str], set]:
+    entry = guard.Allowed(W_558, "VALUE", "r", after=check)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558], 1)
+    used: set = set()
+    found = guard.audit_body(body, None, entries=(entry,), used=used)
+    return [f["message"].split("`")[1] for f in found], used
+
+
+def _source_558(origin_lines: list[str], check: str = "ANCHOR") -> tuple[list[str], set]:
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", check))
+    origin = guard.Body(W_558, "Origin", {}, [*origin_lines, "true"], 1)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [PRINT_558], 1)
+    used: set = set()
+    found = guard.audit_body(body, [origin, body], entries=(entry,), used=used)
+    return [f["message"].split("`")[1] for f in found], used
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_558))
+def test_issue_558_a_check_named_where_nothing_runs_it_satisfies_no_after(form):
+    # bash runs no check and prints the value: the entry doesn't hold, and
+    # it is reported as unused.
+    names_found, used = _after_558(NO_CHECK_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_558))
+def test_issue_558_a_check_named_where_nothing_runs_it_satisfies_no_source(form):
+    names_found, used = _source_558(NO_CHECK_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(NO_CHECK_IN_ONE_READING_558))
+def test_issue_558_a_check_that_one_reading_holds_as_a_no_ops_words_is_no_check(form):
+    # What any reading of the body refuses is refused; a `source` check
+    # must stand in every reading of its step, so that entry is unused.
+    assert "VALUE" in _after_558(NO_CHECK_IN_ONE_READING_558[form])[0]
+    names_found, used = _source_558(NO_CHECK_IN_ONE_READING_558[form])
+    assert "VALUE" in names_found
+    assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(CHECK_LINES_558))
+def test_issue_558_a_line_that_runs_the_check_still_satisfies_after(form):
+    names_found, used = _after_558(CHECK_LINES_558[form])
+    assert "VALUE" not in names_found
+    assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(CHECK_LINES_558))
+def test_issue_558_a_line_that_runs_the_check_still_satisfies_source(form):
+    names_found, used = _source_558(CHECK_LINES_558[form])
+    assert "VALUE" not in names_found
+    assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_558))
+def test_issue_558_refused_although_harmless(form):
+    assert "VALUE" in _after_558(HARMLESS_558[form])[0]
+    assert "VALUE" in _source_558(HARMLESS_558[form])[0]
+
+
+@pytest.mark.parametrize(("before", "check"), HARMLESS_TEXT_558)
+def test_issue_558_refused_although_harmless_a_check_text_over_a_no_op_or_a_hash(before, check):
+    assert "VALUE" in _after_558(before, check)[0]
+    assert "VALUE" in _source_558(before, check)[0]
+    # The part that tests, bound alone, holds -- below a loop no longer, whose
+    # `break` the guard can't tell (#572).
+    if LENGTH_558 in check:
+        in_loop = check.startswith("while")
+        assert ("VALUE" in _after_558(before, LENGTH_558)[0]) is in_loop
+        assert ("VALUE" in _source_558(before, LENGTH_558)[0]) is in_loop
+
+
+def test_issue_558_refused_although_harmless_a_source_check_below_a_stray_opener():
+    # One reading of the step holds every line below the `<<` as heredoc
+    # data: a `source` check must stand in every reading of its step. The
+    # same lines hold an `after` entry -- that reading holds the print as
+    # data too and refuses nothing.
+    before = ['echo "use <<\'E\'"', CHECK_558]
+    assert "VALUE" in _source_558(before)[0]
+    assert "VALUE" not in _after_558(before)[0]
+
+
+def _units_558(units) -> list[tuple[int, str, str]]:
+    return [(u.index, u.text, u.lang) for u in units]
+
+
+@pytest.mark.parametrize("lines", [
+    [CHECK_558, PRINT_558],
+    ["echo ok \\\\", ": ANCHOR", PRINT_558],
+    [": '", CHECK_558, "'", PRINT_558],
+    ['echo "x <<\'true\'"', CHECK_558, "true", PRINT_558],
+    ["echo ok # <<'true'", CHECK_558, "true", PRINT_558],
+    [": $[ 1<<true ]", CHECK_558, "true", PRINT_558],
+    [": \\<<true", CHECK_558, "true", PRINT_558],
+    [": `echo \"<<true\"`", CHECK_558, "true", PRINT_558],
+    ["a[1<<true]=x", CHECK_558, "true", PRINT_558],
+    ["cat <\\", "<E", CHECK_558, "E", PRINT_558],
+    ["x=\\", "1 a[1<<true]=x \\\\", CHECK_558, "true", 'y="', PRINT_558, '"'],
+])
+def test_issue_558_body_readings_are_the_readings_audit_body_takes(lines, monkeypatch):
+    seen = []
+
+    class Recording(guard.Checker):
+        def __init__(self, *args):
+            super().__init__(*args)
+            seen.append(_units_558(self.units))
+
+    monkeypatch.setattr(guard, "Checker", Recording)
+    guard.audit_body(guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1), None, entries=())
+    assert [_units_558(units) for units in guard.body_readings(lines)] == seen
+
+
+def test_issue_558_a_source_step_is_read_as_a_body_of_its_own():
+    # The printing body is read once more with its `<<` opening nothing
+    # (STRAY_SKIPPED); the sibling's lines are read with no such flag set,
+    # and its stray openers don't land in this body's list.
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", "ANCHOR"))
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"},
+                      ['echo "x <<\'true\'" > /dev/null', PRINT_558, "true"], 1)
+    alone = guard.audit_body(body, None, entries=())
+    for origin_lines, held in (([CHECK_558], True), ([": ANCHOR"], False),
+                               (['echo "x <<\'true\'"', CHECK_558, "true"], False)):
+        origin = guard.Body(W_558, "Origin", {}, origin_lines, 1)
+        found = guard.audit_body(body, [origin, body], entries=(entry,))
+        assert ("VALUE" not in [f["message"].split("`")[1] for f in found]) is held
+        # Nothing but the entry's findings differs from the body read alone.
+        rest = [f for f in found if "`VALUE`" not in f["message"]]
+        assert rest == [f for f in alone if "`VALUE`" not in f["message"]]
+    taken: list[int] = []
+    token = guard.STRAY_TAKEN.set(taken)
+    try:
+        guard.body_readings(['echo "x <<\'true\'"', "true"])
+    finally:
+        guard.STRAY_TAKEN.reset(token)
+    assert taken == []
+
+
+def test_issue_558_a_source_step_is_read_once_for_the_bodies_of_its_file(tmp_path, monkeypatch):
+    steps = "".join(
+        f"      - name: {name}\n        env:\n          VALUE: ${{{{ inputs.value }}}}\n        run: |\n"
+        + "".join(f"          {line}\n" for line in lines)
+        for name, lines in [("Real", [CHECK_558]), ("No-op", [": ANCHOR"]), *((f"P{i}", [PRINT_558]) for i in range(6))])
+    write(tmp_path, REL, "name: W\non:\n  workflow_call:\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n" + steps)
+    calls = []
+    readings = guard.body_readings
+    monkeypatch.setattr(guard, "body_readings", lambda lines: calls.append(lines[0]) or readings(lines))
+    real = guard.Allowed(REL, "VALUE", "r", source=("Real", "ANCHOR"))
+    assert guard.audit(tmp_path, (real,)) == ([], [])
+    assert calls == [CHECK_558], "the sibling is read once, not once per printing body and reading"
+    # A second sibling's answer is its own: no answer is another body's.
+    calls.clear()
+    no_op = guard.Allowed(REL, "VALUE", "r", source=("No-op", "ANCHOR"))
+    findings, stale = guard.audit(tmp_path, (no_op,))
+    assert len(findings) == 6 and stale == [no_op] and calls == [": ANCHOR"]
+    # Two entries, two siblings, one file: each read once, each answered apart.
+    calls.clear()
+    assert guard.audit(tmp_path, (no_op, real)) == ([], [no_op])
+    assert sorted(calls) == [": ANCHOR", CHECK_558]
+    assert guard.SOURCE_MEMO.get() is None, "the memo ends with the file"
+
+
+def test_issue_558_a_source_step_read_outside_audit_is_read_once_and_anew_when_its_lines_change(monkeypatch):
+    calls = []
+    readings = guard.body_readings
+    monkeypatch.setattr(guard, "body_readings", lambda lines: calls.append(list(lines)) or readings(lines))
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Origin", "ANCHOR"))
+    origin = guard.Body(W_558, "Origin", {}, [CHECK_558], 1)
+    bodies = [origin, *(guard.Body(W_558, f"P{i}", {"VALUE": "${{ inputs.value }}"}, [PRINT_558], 1) for i in range(4))]
+    assert [guard.audit_body(b, bodies, entries=(entry,)) for b in bodies] == [[]] * 5
+    assert calls == [[CHECK_558]]
+    # The answer is kept beside the lines it was read from: changed lines are read anew.
+    origin.lines[0] = ": ANCHOR"
+    assert all(guard.audit_body(b, bodies, entries=(entry,)) for b in bodies[1:])
+    assert calls == [[CHECK_558], [": ANCHOR"]]
+    # It is no part of the body.
+    assert origin == guard.Body(W_558, "Origin", {}, [": ANCHOR"], 1) and "checks" not in repr(origin)
+
+
+def test_issue_558_a_source_check_inside_this_bodys_own_heredoc_is_no_check():
+    # The body is its own sibling: its units are read once.
+    entry = guard.Allowed(W_558, "VALUE", "r", source=("Step", "ANCHOR"))
+    for before, held in ((["cat > f <<'EOF'", CHECK_558, "EOF"], False), ([CHECK_558], True)):
+        body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558], 1)
+        found = guard.audit_body(body, None, entries=(entry,), used=set())
+        assert ("VALUE" not in [f["message"].split("`")[1] for f in found]) is held
+
+
+def test_issue_558_an_after_entry_holds_only_below_the_first_line_that_names_the_check_too():
+    # As before #558: the block of the first non-comment line naming the
+    # check bounds the entry, a heredoc's `if` line too, so no line gains
+    # the entry by the new reading.
+    before = ["cat > f <<'EOF'", "if ANCHOR", "EOF", "  " + CHECK_558]
+    assert "VALUE" not in _after_558(before)[0]
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [*before, PRINT_558, "fi"], 1)
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    found = guard.audit_body(body, None, entries=(entry,), used=set())
+    assert "VALUE" in [f["message"].split("`")[1] for f in found]
+
+
+@pytest.mark.parametrize("before", GAPS_558)
+def test_issue_558_documented_gap_a_check_named_in_other_text_still_counts(before):
+    # bash runs no check here either; the line counts as before #558 ("Not
+    # covered").
+    assert "VALUE" not in _after_558(before)[0]
+    assert "VALUE" not in _source_558(before)[0]
+
+
+@pytest.mark.parametrize("before", CLOSED_558)
+def test_issue_572_a_check_named_in_other_text_or_in_dead_code_no_longer_counts(before):
+    for names_found, used in (_after_558(before), _source_558(before)):
+        assert "VALUE" in names_found
+        assert used == set()
+
+
+@pytest.mark.parametrize(("lang", "text", "expected"), [
+    ("sh", "true # ANCHOR", " " * 5),
+    ("sh", "exit 1 # ANCHOR", "exit 1 "),
+    ("sh", ": 'ANCHOR'; echo ANCHOR", "          ; echo ANCHOR"),
+    ("sh", "if true ANCHOR; then x ANCHOR; fi", "              ; then x ANCHOR; fi"),
+    ("sh", "echo 'a # ANCHOR'", "echo 'a # ANCHOR'"),
+    ("sh", "time : ANCHOR; x", " " * 13 + "; x"),
+    ("sh", "time -p -- true ANCHOR", " " * 22),
+    ("sh", "time -x true ANCHOR", "time -x true ANCHOR"),
+    ("sh", "true>f ANCHOR", " " * 13),
+    ("sh", "true2>f ANCHOR", "true2>f ANCHOR"),
+    ("sh", '"$check" true ANCHOR', '"$check" true ANCHOR'),
+    ("sh", "$(cmd) : ANCHOR", "$(cmd) : ANCHOR"),
+    ("data", "if ANCHOR", ""),
+    ("sh-heredoc", "if ANCHOR", ""),
+    ("py", "x = '# ANCHOR'  # ANCHOR", "x = '# ANCHOR'          "),
+    ("js", "f(/* ANCHOR */ 1) // ANCHOR", "f(" + " " * 12 + " 1)" + " " * 10),
+])
+def test_issue_558_check_text(lang, text, expected):
+    assert guard.check_text(guard.Logical(0, text, lang)) == expected
+
+
+def test_issue_558_the_repositorys_own_entries_still_hold():
+    # 0 findings, 0 stale: every `after` and `source` check of ALLOWED is a
+    # shell line that runs it.
+    assert guard.audit(REPO_ROOT) == ([], [])
+
+
+# --- #569: an escaped quote in a `$'...'` string doesn't end it -----------------------
+
+PRINT_569 = 'echo "v=$VALUE"'
+HIDDEN_569 = {
+    "an escaped quote alone": ["x=$'\\''; " + PRINT_569],
+    "an escaped quote in text": ["x=$'a\\'b'; " + PRINT_569],
+    "after an escaped backslash": ["x=$'\\\\\\''; " + PRINT_569],
+    "in a command's words": [": $'\\'' && " + PRINT_569],
+    "in an expansion": ["x=${y:-$'\\''}; " + PRINT_569],
+    "in an array": ["x=(a $'\\'' b); " + PRINT_569],
+    "in a condition": ["if [[ a != $'\\'' ]]; then " + PRINT_569 + "; fi"],
+    "in a case pattern": ["case a in $'\\'') ;; *) " + PRINT_569 + ";; esac"],
+    "beside a substitution": ["x=$(: $'\\''; " + PRINT_569 + " >&2)"],
+    "inside a backtick": ["x=`: $'\\''; " + PRINT_569 + " >&2`"],
+    "before a heredoc's lines": ["cat <<E > f; x=$'\\''; " + PRINT_569, "E"],
+    "in a heredoc's substitution": ["cat <<E > f", "it's \"$(x=$'\\''; " + PRINT_569 + " >&2)", "E"],
+    "in a heredoc's backtick": ["cat <<E > f", "`x=$'\\''; " + PRINT_569 + " >&2`", "E"],
+    "a redirect after it": ["echo \"v=$VALUE\" > f $'\\' #' >&2"],
+    "after one in double quotes": ["x=\"$'\"; y=$'\\''; " + PRINT_569],
+    "after one a comment holds": [": # $'", "x=$'\\''; " + PRINT_569],
+    "after one behind the process id": ["x=$$'a\\'; y=$'\\''; " + PRINT_569],
+    "after a string over lines": ["x=$'a", "b'; y=$'\\''; " + PRINT_569],
+}
+
+
+@pytest.mark.parametrize("form", sorted(HIDDEN_569))
+def test_issue_569_a_print_after_an_escaped_quote_is_read(form):
+    # bash prints the value from each; the guard took the escaped quote for
+    # the string's end and the print for quoted text.
+    assert "VALUE" in audit_lines(HIDDEN_569[form])
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=$'a'; " + PRINT_569],
+    ["x=\\$'a\\'; " + PRINT_569],
+    ["x=$$'a\\'; " + PRINT_569],
+    ["x=$'a\\\\'; " + PRINT_569],
+    ["echo $'a\\'b'\"$VALUE\""],
+    ["eval $'echo \"$VALUE\"'"],
+    ["eval $'x=\\'a\\'; echo \"$VALUE\"'"],
+    ["x=$'a", "\\''; " + PRINT_569],
+])
+def test_issue_569_what_was_refused_stays_refused(lines):
+    assert {"VALUE", guard.EVAL_NAME, guard.LEADING} & set(audit_lines(lines))
+
+
+@pytest.mark.parametrize("lines", [
+    ["x=$'a\\'b'"],
+    ["x=$'it\\'s'; echo ok"],
+    ["$'a\\'b' || true"],
+    ["trap $'echo \\'a\\'' EXIT"],
+    ["eval $'x=\\'a\\''"],
+    ["x=\"$(printf '%s' \"$VALUE\" | tr -d $'\\'\"')\""],
+    ["# $'\\''; " + PRINT_569],
+    ["echo a # $'\\''; " + PRINT_569],
+    ["cat <<E > f", "$'\\'' $VALUE \"", "E"],
+    ["cat <<'E' > f", "x=$'\\''; " + PRINT_569, "E"],
+    [HELPER, "x=$'\\''; echo \"v=$(shown \"$VALUE\")\""],
+])
+def test_issue_569_a_harmless_line_with_an_escaped_quote_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("escaped, plain", [
+    (["x=$'a\\'b'; echo \"$x\""], ["x=$'ab'; echo \"$x\""]),
+    (["x=$'\\''; cat <<< a > \"$f\""], ["x=$'a'; cat <<< a > \"$f\""]),
+])
+def test_issue_569_a_harmless_line_is_refused_as_after_any_other_string(escaped, plain):
+    # "Refused although harmless".
+    assert audit_lines(escaped) == audit_lines(plain) != []
+
+
+@pytest.mark.parametrize("lines", [
+    ["$(((1))<<\\E)", PRINT_569],
+    ['if "";then', "e", "fi", "$(((1))<<\\E)", PRINT_569],
+    ["a=(|<<E", PRINT_569],
+    ["cat <<EOF > f", "$(", "x=$'\\''; " + PRINT_569 + " >&2", ")", "EOF"],
+])
+def test_issue_569_documented_gap_a_heredoc_bash_ends_elsewhere_hides_a_print(lines):
+    # "Not covered".
+    assert audit_lines(lines) == []
+
+
+def _entry_569(lines, **constraint):
+    entry = guard.Allowed(W_558, "VALUE", "r", **constraint)
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    used: set = set()
+    found = [f["message"].split("`")[1] for f in guard.audit_body(body, None, (entry,), used)]
+    return found, used == {entry}
+
+
+QUOTE_CHECK_569 = "if [[ \"$VALUE\" == *$'\\''* ]]; then exit 1; fi"
+
+
+def test_issue_569_an_entry_is_compared_with_the_text_as_written():
+    hidden = "x=$'\\''; " + PRINT_569
+    assert _entry_569([QUOTE_CHECK_569, hidden], after="== *$'\\''* ]]") == ([], True)
+    assert _entry_569([hidden], line=hidden) == ([], True)
+    # Another escape is another check.
+    assert _entry_569([QUOTE_CHECK_569.replace("\\''", "\\_'"), hidden], after="== *$'\\''* ]]") == (["VALUE"], False)
+    assert _entry_569([hidden], after="ANCHOR") == (["VALUE"], False)
+
+
+def test_issue_569_a_source_check_that_holds_an_escaped_quote_stands():
+    names_found, used = _source_558([QUOTE_CHECK_569], "== *$'\\''* ]]")
+    assert names_found == [] and used
+
+
+@pytest.mark.parametrize("text, marked", [
+    ("x=$'a\\'b' 'c\\'", "x=$'a\\\x01b' 'c\\'"),
+    ("$$'a\\' $'\\''", "$$'a\\' $'\\\x01'"),
+    ("a # $'\\''", "a # $'\\''"),
+    ("\"$'\\''\" \"$(a $'\\'')\"", "\"$'\\''\" \"$(a $'\\\x01')\""),
+])
+def test_issue_569_ansi_quotes_marked(text, marked):
+    assert guard.ansi_quotes_marked(text) == marked
+
+
+def test_issue_569_the_marked_reading_keeps_a_heredoc_s_language():
+    lines = ["x=$'\\''; python3 - <<'PY'", "print('a\\'b')", "PY", "node <<JS # $'\\''", "1", "JS"]
+    tokens = [(flag, flag.set(True)) for flag in (guard.BASH_JOINS, guard.QUOTE_JOINS)]
+    plain = guard.logical_lines(lines)
+    mark = guard.ANSI_MARKS.set(True)
+    marked = guard.logical_lines(lines)
+    guard.ANSI_MARKS.reset(mark)
+    for flag, token in reversed(tokens):
+        flag.reset(token)
+    assert [(u.index, u.lang, u.dest) for u in marked] == [(u.index, u.lang, u.dest) for u in plain]
+    assert [u.lang for u in marked] == ["sh", "py", "sh", "js"]
+    assert marked[0].text != plain[0].text and marked[1].text == plain[1].text
+
+
+@pytest.mark.parametrize("lines", [
+    lambda n: ["x=$'\\'' " * n],
+    lambda n: [": " + "$'\\'a' " * n + PRINT_569 + " > f"],
+    lambda n: ["x=$'\\''"] * n,
+])
+def test_issue_569_the_marks_are_told_in_linear_time(lines):
+    body = lines(20000)
+    start = time.process_time()
+    assert guard.marks_quotes(body)
+    assert time.process_time() - start < 10
+
+
+# --- a reserved word as an argument, a `cat` behind other words (#566) ------------
+
+HIDDEN_566 = {
+    "then": ['echo then "$VALUE"'],
+    "do": ['echo do "$VALUE"'],
+    "do in a stage": ['true | echo do "$VALUE" | cat'],
+    "then later": ['printf \'%s\\n\' a then b "$VALUE"'],
+    "do in a word": ['echo a-do "$VALUE"'],
+    "do beside a substitution": ['echo "$(true)" do "$VALUE"'],
+    "then after another print word": ['echo then echo do "$VALUE"'],
+    "do after a quoted command": ['"echo" do "$VALUE"'],
+    "do after time": ['time echo do "$VALUE"'],
+    "do after a redirect": ['2>&1 echo do "$VALUE"'],
+    "do after if": ['if echo do "$VALUE"; then :; fi'],
+    "do in a for NAME do": ['set -- a; for y do echo do "$VALUE"; done'],
+    "do in a stage's for NAME do": ['set -- a; true | for y do echo do "$VALUE"; done'],
+    "do after a [[ ]]": ['if [[ a == a ]] then echo do "$VALUE"; fi'],
+    "do after a group": ['if { true; } then echo do "$VALUE"; fi'],
+    "do in a function": ['function f { echo do "$VALUE"; }; f'],
+    "do in a coproc": ['coproc echo a do "$VALUE" >&2; wait'],
+    "do in a named coproc": ['coproc N { echo do "$VALUE" >&2; }; wait'],
+    "then in a substitution": ['x=$(echo then "$VALUE" >&2)'],
+    "then before the redirect": ['x=$(echo then "$VALUE" a >&2)'],
+    "do in a group to a file": ['{ echo do "$VALUE" >&2; } > f'],
+    "a redirect before the cat": ['2>&1 cat <(echo "$VALUE")'],
+    "a file redirect before the cat": ['2> f cat <(echo "$VALUE")'],
+    "two redirects before the cat": ['3>&1 2> f cat < <(echo "$VALUE")'],
+    "the substitution before the cat": ['< <(echo "$VALUE") cat'],
+    "a redirect before the cat in a stage": ['true |& 2>&1 cat <(echo "$VALUE")'],
+    "a redirect before the cat and do": ['2>&1 cat <(echo do "$VALUE")'],
+    "an assignment before the cat": ['x=a cat <(echo "$VALUE")'],
+    "if cat": ['if cat <(echo "$VALUE"); then :; fi'],
+    "if ! cat": ['if ! cat <(echo "$VALUE"); then :; fi'],
+    "until cat": ['until cat <(echo "$VALUE"); do :; done'],
+    "function { cat": ['function f1 { cat <(echo "$VALUE"); }; f1'],
+    "command cat": ['command cat <(echo "$VALUE")'],
+    "env cat": ['env -i /bin/cat <(echo "$VALUE")'],
+    "a quoted cat": ['"cat" <(echo "$VALUE")'],
+    "an escaped cat": ['\\cat <(echo "$VALUE")'],
+}
+
+
+@pytest.mark.parametrize("form", sorted(HIDDEN_566))
+def test_issue_566_a_print_behind_an_argument_or_before_a_cat_is_read(form):
+    # bash prints the value from each.
+    assert "VALUE" in audit_lines(HIDDEN_566[form])
+
+
+# With `f=/dev/stderr` and the value in `x` from an earlier step's
+# `$GITHUB_ENV`, bash prints it: `echo do f=a` assigns nothing.
+@pytest.mark.parametrize("word", ["then", "do", "else", "if", "while", "time", "!", "{"])
+def test_issue_566_an_assignment_after_an_argument_makes_no_constant_and_no_file_target(word):
+    assert "VALUE" in audit_lines([f"echo {word} f=a", 'echo "v=$VALUE" > "$f"'])
+    assert audit_lines([f"echo a {word} x=a", 'echo "v=$x"']) == ["x"]
+
+
+@pytest.mark.parametrize("lines", [
+    ['if [[ $x == echo ]] then y="$VALUE"; fi'],
+    ['for echo do y="$VALUE"; done'],
+    ['if echo a; then y="$VALUE"; fi'],
+    ['while echo a; do y="$VALUE"; done'],
+    ['echo do "$VALUE" > f'],
+    ['2>&1 cat <(echo "$VALUE") > f'],
+    ['diff <(echo "$VALUE") f'],
+    ['cat f | diff - <(echo "$VALUE")'],
+    ['mapfile -t a < <(echo "$VALUE"); cat f'],
+    ['true; x=a cat <(echo a); y="$VALUE"'],
+    ['echo a; y="$VALUE', 'b"'],
+    [HELPER, 'echo then "v=$(shown "$VALUE")"'],
+])
+def test_issue_566_a_harmless_line_passes(lines):
+    assert audit_lines(lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    ["if true; then x=a; else x=b; fi"],
+    ["if ! x=a; then x=b; fi"],
+    ["if [[ a == b ]] then x=a; fi"],
+    ["if { true; } then x=a; fi"],
+    ["if if true; then true; fi then x=a; fi"],
+    ["for y do x=a; done"],
+    ["time { x=a; }"],
+    ["true 2>&1; { x=a; }"],
+    ["function f { x=a; }; f"],
+    ["f() { x=a; }; f"],
+    ["coproc N { x=a; }"],
+    ["case a in a) { x=a; };; esac"],
+])
+def test_issue_566_an_assignment_after_a_reserved_word_stays_a_constant(lines):
+    assert audit_lines([*lines, 'echo "v=$x"']) == []
+
+
+@pytest.mark.parametrize("lines, named", [
+    (['diff <(echo "v=$VALUE") cat'], ["VALUE"]),
+    (['mapfile -t cat < <(echo "v=$VALUE")'], ["VALUE"]),
+    (['diff <(echo "v=$VALUE") f # no cat'], ["VALUE"]),
+    (['x=/bin/cat diff <(echo "v=$VALUE")'], ["VALUE"]),
+    (["echo do x=a", "x=b", 'echo "v=$x"'], ["x"]),
+    (["echo { x=a", "x=b", 'echo "v=$x"'], ["x"]),
+    (["awk '", "a { x=1 }", "' f", "x=b", 'echo "v=$x"'], ["x"]),
+    (["cmd=(a do x=a)", "x=b", 'echo "v=$x"'], ["x"]),
+    (['true | echo a; y="$VALUE', 'b"'], ["VALUE"]),
+    (['( cat >&2 ) <<< a; cat <(echo a); y="$VALUE"'], ["VALUE"]),
+])
+def test_issue_566_refused_although_harmless(lines, named):
+    # "Refused although harmless".
+    assert audit_lines(lines) == named
+
+
+@pytest.mark.parametrize("lines", [
+    ['( cat >&2 ) <<< "$VALUE" > f; x=a cat <(echo a)'],
+    ['( cat >&2 ) <<< "$VALUE" > f; < <(echo do.x > "$f") cat"$y"'],
+    ['{ echo do a >&2; } > f; ( cat >&2 ) <<< "$VALUE"'],
+    ['cat"$y" <(echo "$VALUE")'],
+    ['echo VALUE=b then VALUE=a', 'echo "$VALUE"'],
+])
+def test_issue_566_what_was_refused_stays_refused(lines):
+    assert "VALUE" in audit_lines(lines)
+
+
+@pytest.mark.parametrize("words, reserved", [
+    ("then do x then", [0, 5]),
+    ("echo then", []),
+    ("if ! time -p { x", [0, 3, 5, 10, 13]),
+    ("[[ do == then ]] then x", [17]),
+    ("for do do x do", [7]),
+    ("for x in do", []),
+    ("function f { x {", [11]),
+    ("coproc N { x", [9]),
+    ("coproc echo a do", []),
+    ("fi then x", [0, 3]),
+    ("", []),
+    ("[[ a", []),
+    ("for", []),
+    ("coproc", []),
+])
+def test_issue_566_reserved_words(words, reserved):
+    assert guard.reserved_words(words, 0, len(words)) == reserved
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "echo " + "do " * n + '"$VALUE"',
+    lambda n: "echo do a; " * n,
+    lambda n: "x=a cat " + "<(echo a) " * n,
+    lambda n: "2>&1 " + "cat " * n + '<(echo "$VALUE")',
+    lambda n: "echo " + "then x=a " * n,
+])
+def test_issue_566_many_words_on_one_line_are_read_in_linear_time(line):
+    start = time.process_time()
+    audit_lines([line(4000)])
+    assert time.process_time() - start < 20
+
+
+# --- #571: whitespace the shell or Node reads otherwise than Python ----------
+
+SPACE_571 = guard.OTHER_SPACE_NAME
+NBSP = "\u00a0"
+OTHER_SPACES = "\v\f\x1c\x1d\x1e\x1f\x85\u00a0\u1680\u2000\u2003\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+@pytest.mark.parametrize("space", OTHER_SPACES)
+@pytest.mark.parametrize("form", ['~x="$VALUE"', 'x~="$VALUE"', 'true~"$VALUE"'])
+def test_issue_571_other_whitespace_in_a_command_word_is_refused(form, space):
+    # bash names the whole word, the value in it, in its `command not found`.
+    assert lines_554([form.replace("~", space)]) == [(1, SPACE_571)]
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    # `not a valid identifier`, with the value.
+    (['export ~x="$VALUE"'], [1]),
+    (['readonly x=a ~y="$VALUE"'], [1]),
+    # No comment: the print after it runs.
+    (['~# ; echo "v=$VALUE"'], [1]),
+    (["if true; then", '  ~x="$VALUE"', "fi"], [2]),
+    ([guard.SHELL_SHOWN, 'shown~"$VALUE"'], [2]),
+    (['[ "$VALUE" ~ ]'], [1]),
+    (['(( $VALUE~))'], [1]),
+    (['x=$(', '~x="$VALUE"', ')'], [1]),
+    (['y="$(~x="$VALUE")"'], [1]),
+    (['y="`~x=$VALUE`"'], [1]),
+    (["cat <<EOF > f", "a", '$(~x="$VALUE")', "EOF"], [3]),
+    ([r"x=$'\'~'; ~y=" + '"$VALUE"'], [1]),
+    (['\\~x="$VALUE"'], [1]),
+    # Lines the plain reading takes for a heredoc's.
+    (['echo "use <<\'E\'" > /dev/null', '~x="$VALUE"', "E"], [2]),
+])
+def test_issue_571_other_whitespace_where_bash_reads_a_word_is_refused(lines, refused):
+    found = lines_554([line.replace("~", NBSP) for line in lines])
+    assert [line for line, name in found if name == SPACE_571] == refused
+
+
+def test_issue_571_an_allowed_entry_does_not_cover_other_whitespace():
+    path = ".github/workflows/reusable-w.yaml"
+    check = 'if [[ "$VALUE" != ok ]]; then exit 1; fi'
+    body = guard.Body(path, "Step", {"VALUE": "${{ inputs.value }}"}, [check, NBSP + 'x="$VALUE"'], 1)
+    entry = guard.Allowed(path, "VALUE", "r", after='"$VALUE" != ok')
+    assert [f["line"] for f in guard.audit_body(body, entries=(entry,))] == [2]
+
+
+@pytest.mark.parametrize("lines", [
+    ['echo "a~b"'],
+    ["echo 'a~b' $'a~b'"],
+    ["# a~b", "true # a ~ b"],
+    ['x="', "~# a~b", '"'],
+    [': "${x:-a~b}" ${x:-a~b}'],
+    ['x="$(echo "a~b" # ~', ')"'],
+    ["cat <<EOF", "~a~b", "EOF"],
+    ["cat <<'EOF'", '~x="$VALUE"', "EOF"],
+    ["python3 - <<'PY'", "# a~b", 'print("a~b")', "PY"],
+    ["node - <<'JS'", "// a~b", 'console.log("a~b") // a~b', "JS"],
+])
+@pytest.mark.parametrize("space", NBSP + "\f\u2009")
+def test_issue_571_other_whitespace_in_text_is_read_as_before(lines, space):
+    assert lines_554([line.replace("~", space) for line in lines]) == []
+
+
+@pytest.mark.parametrize("lines", [["echo a~b"], ["echo a\\~b"], ["true~"], [": $(echo a~b)"]])
+def test_issue_571_refused_although_harmless(lines):
+    # "Refused although harmless".
+    assert lines_554([line.replace("~", NBSP) for line in lines]) == [(1, SPACE_571)]
+
+
+@pytest.mark.parametrize("end", "\u2028\u2029")
+@pytest.mark.parametrize(("line", "name"), [
+    # The issue's form, refused since #556.
+    ("// c~console.log('x', process.env.VALUE)", guard.COMMENT_CODE_NAME),
+    # A comment in a print's arguments, which Node ends at the character.
+    ("console.log('x', // c~process.env.VALUE)", SPACE_571),
+    ("process.stdout.write('x' // '~+ process.env.VALUE)", SPACE_571),
+    ("const w = process // c~.stdout", SPACE_571),
+    # "Refused although harmless".
+    ("const u = 'https://a~';", SPACE_571),
+    ("f() // c~g()", SPACE_571),
+])
+def test_issue_571_a_node_comment_ends_at_a_line_separator(line, name, end):
+    assert lines_554(["node - <<'JS'", line.replace("~", end), "JS"]) == [(2, name)]
+
+
+@pytest.mark.parametrize("end", "\u2028\u2029")
+@pytest.mark.parametrize("line", [
+    "console.log('a~b')", "console.log('a') // c~", "// c~", "console.log('a~b') // c", "/* a~b */ f()",
+])
+def test_issue_571_a_line_separator_that_ends_no_node_comment_is_read_as_before(line, end):
+    assert lines_554(["node - <<'JS'", line.replace("~", end), "JS"]) == []
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "echo " + f"a{NBSP}b " * n,
+    lambda n: f"{NBSP}x=a; " * n,
+    lambda n: f": $({NBSP}a) " * n,
+    lambda n: f'echo "{NBSP}" ' * n,
+])
+def test_issue_571_much_other_whitespace_on_one_line_is_read_in_linear_time(line):
+    # The reader itself: many prints on one line take superlinear time without it.
+    start = time.process_time()
+    guard.other_whitespace_lines([line(16000)])
+    assert time.process_time() - start < 10
+
+
+# --- #572: a check that never runs, or doesn't stop the step ------------------
+
+CHECK_572 = 'if [[ "$VALUE" != ANCHOR ]]; then exit 1; fi'
+TEST_572 = '[[ "$VALUE" != ANCHOR ]]'
+# The lines before the print: bash prints the value after each of them.
+NO_STOP_572 = {
+    # The issue's forms, and those of its comment.
+    "another command's quoted text": ["echo '" + CHECK_572 + "' > /dev/null"],
+    "an assignment's quoted text": ["x='" + CHECK_572 + "'"],
+    "a dead branch": ["if false; then", CHECK_572, "fi"],
+    "a dead else": ["if true; then :; else " + CHECK_572 + "; fi"],
+    "a dead elif": ["if true; then :; elif " + TEST_572 + "; then exit 1; fi"],
+    "a dead elif's condition": ["if true; then :; elif " + TEST_572 + " && exit 1; then :; fi"],
+    "a dead elif's group": ["if true; then :; elif { " + CHECK_572 + "; }; then :; fi"],
+    "a branch that may not run": ["if [ a = b ]; then", CHECK_572, "fi"],
+    "an uncalled function": ["f() {", CHECK_572, "}"],
+    "an uncalled function, one line": ["f() { " + CHECK_572 + "; }"],
+    "an uncalled function, name on the line before": ["f()", "", "# x", CHECK_572],
+    "an uncalled function of a list": ["f()", TEST_572 + " || exit 1"],
+    "an uncalled function, the keyword": ["function f", TEST_572 + " || exit 1"],
+    "a function called in a subshell": ["f() {", CHECK_572, "}", "(f) || true"],
+    "a dead loop": ["while false; do", CHECK_572, "done"],
+    "a loop over nothing": ["for y in; do " + CHECK_572 + "; done"],
+    "a loop left before it": ["while true; do break; " + CHECK_572 + "; done"],
+    "a loop left before it, a quoted break": ["while true; do br\"ea\"k; " + CHECK_572 + "; done"],
+    "a loop left before it, an escaped break": ["while true; do br\\eak; " + CHECK_572 + "; done"],
+    "a loop left before it, a named break": ["b=break; while true; do $b; " + CHECK_572 + "; done"],
+    "a loop left in the branch, a quoted break": [
+        "while true; do if " + TEST_572 + "; then br\"ea\"k; exit 1; fi; done"],
+    "a loop left in the branch": ["while true; do if " + TEST_572 + "; then break; exit 1; fi; done"],
+    "a dead list": ["false && " + CHECK_572],
+    "a dead list, ||": ["true || " + CHECK_572],
+    "a dead list over lines": ["false &&", "", "# x", CHECK_572],
+    "a group behind a dead list": ["false && {", CHECK_572, "}"],
+    "a dead arm": ["case a in b) " + CHECK_572 + ";; esac"],
+    "a loop's word": ["for y in '" + CHECK_572 + "'; do :; done"],
+    "a subshell": ["( " + CHECK_572 + " ) || true"],
+    "a subshell over lines": ["(", CHECK_572, ") || true"],
+    "a substitution": ["x=$( " + CHECK_572 + " ) || true"],
+    "a backtick": ["x=`true; " + TEST_572 + " && exit 1; true` || true"],
+    "an expansion's text": [": ${x:-; " + TEST_572 + " && exit 1; }"],
+    "the background": [CHECK_572 + " &"],
+    "a list in the background": [TEST_572 + " && exit 1 || true &"],
+    "a list in the background behind it": [CHECK_572 + " || { true; } &"],
+    "a pipeline": [CHECK_572 + " | cat || true"],
+    "a group in a pipeline": ["{ " + CHECK_572 + "; } | cat || true"],
+    "a pipeline's last command": ["true | " + CHECK_572 + " || true"],
+    "a pipeline that goes on over the line": ["true |", CHECK_572 + " || true"],
+    "a group whose redirect fails": ["{ " + CHECK_572 + "; } < nofile || true"],
+    "a test whose redirect fails": ['if [ "$VALUE" != ANCHOR ] < nofile; then exit 1; fi'],
+    "exit redefined": ["exit() { :; }", CHECK_572],
+    "exit redefined with the keyword": ["function exit { :; }", CHECK_572],
+    "exit redefined in quotes": ["eval 'exit() { :; }'", CHECK_572],
+    "exit renamed": ["shopt -s expand_aliases", "alias exit=:", CHECK_572],
+    "the test redefined": ["test() { false; }", 'if test "$VALUE" != ANCHOR; then exit 1; fi'],
+    "no exit": ["if " + TEST_572 + "; then :; fi"],
+    "an exit in a subshell of the branch": ["if " + TEST_572 + "; then (exit 1) || true; fi"],
+    "an exit in a dead branch of the branch": ["if " + TEST_572 + "; then if false; then exit 1; fi; fi"],
+    "an exit in a pipeline": ["if " + TEST_572 + "; then exit 1 | cat || true; fi"],
+    "an exit behind another list": [TEST_572 + " && { true || exit 1; }"],
+    "an exit never reached": [TEST_572 + " || true || exit 1"],
+    "a test without set -e": ["set +e", '[ "$VALUE" = ANCHOR ]'],
+    "a test without set -e, by name": ["set +o errexit", '[ "$VALUE" = ANCHOR ] || false'],
+    "a test in a condition": ['if [ "$VALUE" = ANCHOR ]; then :; fi'],
+    "a false in a list": ["if " + TEST_572 + "; then false; fi || true"],
+    "the branch's text": ["if [ a = b ]; then echo ANCHOR; exit 1; fi"],
+    "a heredoc in python's name": ["cat > python-notes.txt <<'EOF'", CHECK_572, "EOF"],
+    "text over lines": ["x='", CHECK_572, "'"],
+}
+# bash ends the step before the print, and the entry holds.
+STOPS_572 = {
+    "an if": [CHECK_572],
+    "an if over lines": ["if " + TEST_572, "then", "  echo no", "  exit 1", "fi"],
+    "an if not": ['if ! [[ "$VALUE" == ANCHOR ]]; then exit 1; fi'],
+    "a test's own ||": ['if [[ "$VALUE" == *x* || "$VALUE" != ANCHOR ]]; then exit 1; fi'],
+    "a regex": ['if [[ ! "$VALUE" =~ ^(a|ANCHOR)$ ]]; then exit 1; fi'],
+    "test": ['if test "$VALUE" != ANCHOR; then exit 0; fi'],
+    "a list, &&": [TEST_572 + " && exit 1 || true"],
+    "a list, ||": ['[ "$VALUE" = ANCHOR ] || exit 1'],
+    "a list over lines": ['[ "$VALUE" = ANCHOR ] ||', "  exit 1"],
+    "a list on": [CHECK_572 + " || true"],
+    "a test alone": ['[ "$VALUE" = ANCHOR ]'],
+    "a false": ['[ "$VALUE" = ANCHOR ] || false'],
+    "after true &&": ["true && " + CHECK_572],
+    "after a command": ["y=1; " + CHECK_572],
+    "after a background command": ["true & " + CHECK_572],
+    "after a backtick": ["x=`date`; " + CHECK_572],
+    "after an escaped quote": ["x=$'\\''", CHECK_572],
+    "set -e off": ["set +e", CHECK_572],
+    "a group": ["{ " + CHECK_572 + "; }"],
+    "groups": ["{ {", CHECK_572, "}; }"],
+    "a branch that always runs": ["if true; then", CHECK_572, "fi"],
+    # The reading of the structure is bash's, whatever the lines of a quote hold.
+    "beside a script in quotes": ["x=$(awk '", "  { if (a) {", "' /dev/null || true)", CHECK_572],
+    "above a script in quotes": [CHECK_572, "x=$(awk '", "  { if (a) {", "' /dev/null || true)"],
+}
+# bash ends the step before the print, but the entry doesn't hold.
+HARMLESS_572 = {
+    "another command": ['grep -qx ANCHOR <<< "$VALUE" || exit 1'],
+    "arithmetic": ['(( ${#VALUE} == 0 * 10#0 + ${ANCHOR:-0} )) || exit 1'],
+    "a case": ['case "$VALUE" in ANCHOR) ;; *) exit 1;; esac'],
+    "a group behind the test": ['[ "$VALUE" = ANCHOR ] || { echo no; exit 1; }'],
+    "a negated test in a list": ['! [ "$VALUE" != ANCHOR ] || exit 1'],
+    "an exit in else": ['if [ "$VALUE" = ANCHOR ]; then :; else exit 1; fi'],
+    "a variable status": ["rc=1; if " + TEST_572 + '; then exit "$rc"; fi'],
+    "two tests": ["if [[ a == b ]] || " + TEST_572 + "; then exit 1; fi"],
+    "a subshell": ["( " + CHECK_572 + " )"],
+    "a pipeline": [CHECK_572 + " | cat"],
+    "a redirected group": ["{ " + CHECK_572 + "; } > f"],
+    "a called function": ["f() { " + CHECK_572 + "; }", "f"],
+    "a loop that always runs": ["while :; do " + CHECK_572 + "; break; done"],
+    "a loop over a list": ["for y in a; do " + CHECK_572 + "; done"],
+    "the matching arm": ["case a in a) " + CHECK_572 + ";; esac"],
+    "a condition that holds": ["if [ a = a ]; then " + CHECK_572 + "; fi"],
+    "after another command in its list": ["echo a > f && " + CHECK_572],
+    "blocks the guard can't tell": [CHECK_572, "x=$(cat <<'EOF'", "a", "EOF", ")"],
+}
+
+
+def _printed_572(before: list[str], root) -> bool:
+    script = root / "step.sh"
+    script.write_text("\n".join([*before, PRINT_558]) + "\n", encoding="utf-8")
+    said = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                          env={"PATH": "/usr/bin:/bin", "VALUE": "9Zq"}, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=30)
+    return "v=9Zq" in said.stdout + said.stderr
+
+
+@pytest.mark.parametrize("form", sorted(NO_STOP_572))
+def test_issue_572_a_check_that_does_not_stop_the_step_is_no_check(form, tmp_path):
+    assert _printed_572(NO_STOP_572[form], tmp_path), "bash prints the value"
+    for names_found, used in (_after_558(NO_STOP_572[form]), _source_558(NO_STOP_572[form])):
+        assert "VALUE" in names_found
+        assert used == set()
+
+
+@pytest.mark.parametrize("form", sorted(STOPS_572))
+def test_issue_572_a_check_that_stops_the_step_still_holds(form, tmp_path):
+    assert not _printed_572(STOPS_572[form], tmp_path), "bash stops before the print"
+    for names_found, used in (_after_558(STOPS_572[form]), _source_558(STOPS_572[form])):
+        assert "VALUE" not in names_found
+        assert len(used) == 1
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_572))
+def test_issue_572_refused_although_harmless(form, tmp_path):
+    assert not _printed_572(HARMLESS_572[form], tmp_path), "bash stops before the print"
+    assert "VALUE" in _after_558(HARMLESS_572[form])[0]
+    assert "VALUE" in _source_558(HARMLESS_572[form])[0]
+
+
+def _block_572(*lines: str) -> list[int]:
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, list(lines), 1)
+    return [f["line"] for f in guard.audit_body(body, None, (entry,), set())]
+
+
+@pytest.mark.parametrize(("head", "foot"), [
+    ("while read -r n; do", "done < f"), ("for y in a b; do", "done"), ("f() {", "}"), ("(", ") || true"),
+    ("{", "} | cat"), ("if [ a = b ]; then", "fi"), ("case a in a)", ";; esac"),
+])
+def test_issue_572_a_check_in_a_block_covers_the_lines_of_that_block_only(head, foot):
+    check = "  " + CHECK_572
+    assert _block_572(head, check, PRINT_558, foot) == []
+    assert _block_572(head, check, "for z in a; do", PRINT_558, "done", foot) == []
+    assert _block_572(head, check, "cat <<EOF", "v=$VALUE", "EOF", foot) == []
+    # Below the block, and on its closer's line, nothing says that it ran.
+    assert _block_572(head, CHECK_572, foot, PRINT_558) == [4]
+    assert _block_572(head, CHECK_572, foot + " && " + PRINT_558) == [3]
+    assert _block_572(head, PRINT_558, CHECK_572, foot) == [2]
+
+
+def test_issue_572_a_check_in_one_branch_does_not_cover_another():
+    assert _block_572("if [ a = b ]; then", CHECK_572, "else", PRINT_558, "fi") == [4]
+    assert _block_572("case a in", "b)", CHECK_572, ";;", "a)", PRINT_558, ";;", "esac") == [6]
+
+
+@pytest.mark.parametrize(("lines", "holds"), [
+    (['echo "v=$reason" >> "$GITHUB_OUTPUT"'], True),
+    (["printf 'a' >> \"$GITHUB_OUTPUT\"", "{", '  echo "v=$reason"', '} >> "$GITHUB_OUTPUT"'], True),
+    (['echo "v=$reason"'], False),
+    (['echo "v=$reason" > /dev/null'], False),
+    (['x=\'echo "v=$reason" >> "$GITHUB_OUTPUT"\''], False),
+    (["if false; then", 'echo "v=$reason" >> "$GITHUB_OUTPUT"', "fi"], False),
+    (["f() {", 'echo "v=$reason" >> "$GITHUB_OUTPUT"', "}"], False),
+    (["false && {", '  echo "v=$reason"', '} >> "$GITHUB_OUTPUT"'], False),
+])
+def test_issue_572_a_source_may_name_the_write_of_the_output(lines, holds):
+    write_text = 'echo "v=$reason"'
+    names_found, used = _source_558(lines, write_text)
+    assert ("VALUE" not in names_found, len(used) == 1) == (holds, holds)
+    # It constrains nothing in the body itself, and its words alone name nothing.
+    assert "VALUE" in _after_558(lines, write_text)[0]
+    assert "VALUE" in _source_558(lines, "v=$reason")[0]
+
+
+def test_issue_572_set_e_is_not_relied_on_in_a_script():
+    path = "actions/x/x.sh"
+    entry = guard.Allowed(path, "VALUE", "r", after="ANCHOR")
+    for check, held in (('[ "$VALUE" = ANCHOR ]', False), (CHECK_572, True)):
+        found = guard.audit_body(guard.Body(path, "x.sh", {}, [check, PRINT_558], 1), None, (entry,), set())
+        assert (found == []) is held
+
+
+@pytest.mark.parametrize("before", [
+    # What the test tests is the reason's.
+    ['[ x != ANCHOR ] || exit 1'],
+    ['[[ "$VALUE" == ANCHOR ]] && exit 1 || true'],
+    # An `exit` replaced, or `set -e` switched off, where the guard doesn't read it.
+    ["printf 'exi%s() { :; }' t > f; source ./f", CHECK_572],
+    ["printf 'set \\053e' > f; source ./f", '[ "$VALUE" = ANCHOR ]'],
+])
+def test_issue_572_documented_gap_a_check_that_passes_the_value(before, tmp_path):
+    assert _printed_572(before, tmp_path)
+    assert "VALUE" not in _after_558(before)[0]
+    assert "VALUE" not in _source_558(before)[0]
+
+
+def test_issue_572_a_text_quoted_with_its_blanks_is_a_word_of_the_test(tmp_path):
+    before = ["[ -n '" + CHECK_572 + "' ] || exit 1"]
+    assert _printed_572(before, tmp_path)
+    for check in (TEST_572, '"$VALUE" != ANCHOR'):
+        assert "VALUE" in _after_558(before, check)[0] and "VALUE" in _source_558(before, check)[0]
+        assert "VALUE" not in _after_558([CHECK_572], check)[0] + _source_558([CHECK_572], check)[0]
+    # "Not covered": a text without a blank.
+    assert "VALUE" not in _after_558(before)[0] + _source_558(before)[0]
+
+
+def test_issue_572_the_structure_is_read_once_for_all_readings_and_anew_when_lines_change(monkeypatch):
+    calls = []
+    checks = guard.Checks
+    monkeypatch.setattr(guard, "Checks", lambda *args: calls.append(1) or checks(*args))
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, ["x='a", "b'", CHECK_572, PRINT_558], 1)
+    assert guard.audit_body(body, None, ()) == [] or not calls, "no entry asks: nothing is read"
+    assert calls == []
+    assert guard.audit_body(body, None, (entry,)) == [] and len(calls) == 1
+    body.lines[2] = "x='" + CHECK_572 + "'"
+    assert guard.audit_body(body, None, (entry,)) != [] and len(calls) == 2
+
+
+@pytest.mark.parametrize("line", [
+    lambda n: "; ".join([CHECK_572] * n),
+    lambda n: "true && " * n + CHECK_572,
+    lambda n: TEST_572 + " && :" * n + " && exit 1 || true",
+    lambda n: "[[ a " * n,
+    lambda n: "[[ a || " * n,
+    lambda n: "[[ a; " * n + CHECK_572,
+    lambda n: "true; " + TEST_572 + " ANCHOR" * n,
+    lambda n: CHECK_572 + " || true" * n,
+    lambda n: ": ${x:-" + "; " * n + "}; " + CHECK_572,
+])
+def test_issue_572_the_checks_of_a_long_line_are_read_in_linear_time(line):
+    # The reader itself: the audit's other rules take their own time.
+    start = time.process_time()
+    guard.checks_of(guard.Body(W_558, "Step", {}, [line(8000)], 1)).lines("ANCHOR")
+    assert time.process_time() - start < 10
+
+
+# --- #573: a check's block ends at its own `fi`, not at a later block's -------
+
+LATER_573 = ["if true; then", "  y=1", "fi"]
+MULTI_573 = ["if " + TEST_572 + "; then", "  echo no", "  exit 1", "fi"]
+# A body, and the lines that still are a finding with the entry.
+BODIES_573 = {
+    # The check ends on its own line, whatever block follows.
+    "the issue's reproduction": (['if [ "$VALUE" = "$ANCHOR" ]; then exit 1; fi', PRINT_558, *LATER_573], []),
+    "a one-line if": ([CHECK_572, PRINT_558, *LATER_573], []),
+    "a one-line if, not": (['if ! [[ "$VALUE" == ANCHOR ]]; then exit 1; fi', PRINT_558, *LATER_573], []),
+    "a one-line if and a comment": ([CHECK_572 + " # no", PRINT_558, *LATER_573], []),
+    "a one-line if and a command": ([CHECK_572 + "; y=2", PRINT_558, *LATER_573], []),
+    "a later block with another print": ([CHECK_572, "if true; then", "  " + PRINT_558, "fi", PRINT_558], []),
+    "a later else with another print": (
+        [CHECK_572, "if [ a = b ]; then", "  y=1", "else", "  " + PRINT_558, "fi"], []),
+    "a heredoc in a later block": ([CHECK_572, "if true; then", "cat <<EOF", "v=$VALUE", "EOF", "fi"], []),
+    "a fi in later text": ([CHECK_572, PRINT_558, ": '", "fi", "'"], []),
+    "a fi in a later heredoc": ([CHECK_572, PRINT_558, "cat > f <<'E'", "fi", "E"], []),
+    "a heredoc before it": (
+        ["cat <<EOF >> \"$SUMMARY\"", "fi", "EOF", "cat <<< a", CHECK_572, PRINT_558, *LATER_573], []),
+    "in a group": (["{", CHECK_572, PRINT_558, *LATER_573, "}"], []),
+    "in a loop": (["for y in 1 2; do", CHECK_572, PRINT_558, *LATER_573, "done"], []),
+    "in a branch": (["if [ a = a ]; then", "  " + CHECK_572, "  " + PRINT_558, "  if true; then", "  y=1", "  fi",
+                     "fi"], []),
+    "between two checks": ([CHECK_572, PRINT_558, *MULTI_573], []),
+    # A check over several lines ends at its own `fi`, however that is written.
+    "a fi and a comment": ([*MULTI_573[:-1], "fi # no", PRINT_558, *LATER_573], []),
+    "a fi indented otherwise": ([*MULTI_573[:-1], "  fi", PRINT_558, *LATER_573], []),
+    "a fi behind the exit": ([*MULTI_573[:2], "  exit 1; fi", PRINT_558, *LATER_573], []),
+}
+# Not moved by a later block, before #573 either.
+HELD_573 = {
+    "a one-line if alone": ([CHECK_572, PRINT_558], []),
+    "a list": (['[ "$VALUE" = ANCHOR ] || exit 1', PRINT_558, *LATER_573, PRINT_558], []),
+    "a list, &&": ([TEST_572 + " && exit 1 || true", PRINT_558, *LATER_573], []),
+    "a list in a loop": (["for y in 1; do", TEST_572 + " && exit 1 || true", PRINT_558, *LATER_573, "done"], []),
+    "an if over lines": ([*MULTI_573, PRINT_558, *LATER_573], []),
+    "an if over lines behind another": (["if true; then " + MULTI_573[0], *MULTI_573[1:], PRINT_558, "fi"], []),
+}
+# The check stops the step only below it, or not at all: bash prints the value.
+PRINTS_573 = {
+    "inside the check's block": ([*MULTI_573[:2], "  " + PRINT_558, *MULTI_573[2:], *LATER_573], [3]),
+    "inside the check's block, its fi with a comment": (
+        ["if " + TEST_572 + "; then", "  " + PRINT_558, "  exit 1", "fi # no", *LATER_573], [2]),
+    "on the check's line": (["if " + TEST_572 + "; then " + PRINT_558 + "; exit 1; fi", *LATER_573], [1]),
+    "above the check": ([PRINT_558, CHECK_572, *LATER_573], [1]),
+    "above the check, in a loop": (["for y in 1 2; do", PRINT_558, CHECK_572, *LATER_573, "done"], [2]),
+    "between two checks, the first in a dead branch": (
+        ["if [ a = b ]; then", CHECK_572, "fi", PRINT_558, *MULTI_573], [4]),
+    "below a block that doesn't run": (["if [ a = b ]; then " + CHECK_572 + "; fi", PRINT_558, *LATER_573], [2]),
+    "below a loop left before it": (
+        ["while true; do", 'br"ea"k', CHECK_572, "done", PRINT_558, *LATER_573], [5]),
+    "below a loop left before it, a named break": (
+        ["b=break; while true; do $b; " + CHECK_572 + "; done", PRINT_558, *LATER_573], [2]),
+    "below a check that leaves a loop": (
+        ["for y in 1; do", "if " + TEST_572 + "; then br\\eak; exit 1; fi", "done", PRINT_558, *LATER_573], [4]),
+    "a check with no exit": (["if " + TEST_572 + "; then echo exit 1; fi", PRINT_558, *LATER_573], [2]),
+    "a check in a subshell": (["( " + CHECK_572 + " ) || true", PRINT_558, *LATER_573], [2]),
+    "a check in a pipeline": ([CHECK_572 + " | cat || true", PRINT_558, *LATER_573], [2]),
+    "a check in the background": ([CHECK_572 + " &", PRINT_558, *LATER_573], [2]),
+    "a check in a heredoc": (["cat > f <<'E'", CHECK_572, "E", PRINT_558, *LATER_573], [4]),
+    # The second heredoc is read as statements ("Not covered"): the opener's line is refused too.
+    "a check in a line's second heredoc": (
+        ["cat > f <<A <<B", "x", "A", CHECK_572, "B", PRINT_558, *LATER_573], [1, 6]),
+    "a check in a heredoc whose << is split": (
+        ["cat > f <\\", "<E", CHECK_572, "E", PRINT_558, *LATER_573], [1, 5]),
+    "a check in a heredoc whose delimiter a backslash joins": (
+        ["cat > f <<E", "x \\", "E", CHECK_572, "E", PRINT_558, *LATER_573], [6]),
+    "a check in quoted text, opened below a comment's backslash": (
+        ["true # \\", "x='", CHECK_572, "'", PRINT_558, *LATER_573], [5]),
+    "a check in quoted text": (["x='", CHECK_572, "'", PRINT_558, *LATER_573], [4]),
+}
+# bash stops before the print, but the end is the next `fi` alone on its line
+# ("Refused although harmless").
+HARMLESS_573 = {
+    "an if that names the text and is no check": (
+        ["if " + TEST_572 + "; then echo no; fi", CHECK_572, PRINT_558, *LATER_573], [3]),
+    "a block opened before the check": (["if true; then " + CHECK_572, PRINT_558, "fi"], [2]),
+    "a shift in the body": ([CHECK_572, PRINT_558, "if true; then", "  y=$((1<<2))", "fi"], [2]),
+    "a backslash at a heredoc's line end": (
+        ["cat > f <<'E'", "x \\", "E", CHECK_572, PRINT_558, *LATER_573], [5]),
+    "a # in a statement over lines": (["x='#", "'", CHECK_572, PRINT_558, *LATER_573], [4]),
+    "a << in text": (['echo "<<E" > f', CHECK_572, PRINT_558, *LATER_573], [3]),
+    # Checks the guard doesn't count (#572), so their end isn't asked for.
+    "a case": (['case "$VALUE" in ANCHOR) ;; *) exit 1;; esac', PRINT_558, *LATER_573], [2]),
+    "a loop": (["while " + TEST_572 + "; do exit 1; done", PRINT_558, *LATER_573], [2]),
+}
+
+
+def _run_573(lines: list[str]) -> tuple[list[int], int]:
+    """The lines refused with the entry, and how many entries applied."""
+    entry = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+    used: set = set()
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted(f["line"] for f in guard.audit_body(body, None, (entry,), used)), len(used)
+
+
+def _bash_prints_573(lines: list[str], root, value: str = "9Zq") -> bool:
+    script = root / "step.sh"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    said = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=root,
+                          env={"PATH": "/usr/bin:/bin", "VALUE": value, "ANCHOR": "9Zq", "SUMMARY": "s"}, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=30)
+    return f"v={value}" in said.stdout + said.stderr
+
+
+@pytest.mark.parametrize("form", sorted(BODIES_573 | HELD_573))
+def test_issue_573_a_checks_block_ends_at_its_own_fi(form, tmp_path):
+    lines, refused = (BODIES_573 | HELD_573)[form]
+    assert not _bash_prints_573(lines, tmp_path), "bash stops before the print"
+    assert _run_573(lines) == (refused, 1)
+
+
+@pytest.mark.parametrize("form", sorted(PRINTS_573))
+def test_issue_573_a_print_the_check_does_not_stop_is_still_refused(form, tmp_path):
+    lines, refused = PRINTS_573[form]
+    assert _bash_prints_573(lines, tmp_path), "bash prints the value"
+    assert _run_573(lines) == (refused, 0)
+
+
+@pytest.mark.parametrize("form", sorted(HARMLESS_573))
+def test_issue_573_refused_although_harmless(form, tmp_path):
+    lines, refused = HARMLESS_573[form]
+    assert not _bash_prints_573(lines, tmp_path), "bash stops before the print"
+    assert _run_573(lines) == (refused, 0)
+
+
+def test_issue_573_a_source_check_on_one_line_holds_whatever_block_follows():
+    for check in (CHECK_572, '[ "$VALUE" = ANCHOR ] || exit 1'):
+        names_found, used = _source_558([check, *LATER_573])
+        assert "VALUE" not in names_found and len(used) == 1
+
+
+@pytest.mark.parametrize("lines", [
+    lambda n: [CHECK_572, PRINT_558] * n,
+    lambda n: [CHECK_572, *LATER_573 * n],
+    lambda n: ["if true; then " * n + CHECK_572 + "; fi" * n, "fi"],
+    lambda n: ["; ".join([CHECK_572] * n), "fi"],
+    lambda n: [CHECK_572, 'cat "a" ' * n + '<<E "', "E", '"'],
+    lambda n: [CHECK_572, *["cat <<E > f", "a", "E"] * n],
+])
+def test_issue_573_the_end_of_a_check_is_read_in_linear_time(lines):
+    body = guard.Body(W_558, "Step", {}, lines(4000), 1)
+    start = time.process_time()
+    guard.checks_of(body).end_line("ANCHOR", 0)
+    assert time.process_time() - start < 10
+
+
+# --- #576: an entry is used where it suppresses a finding in every reading ----
+
+AFTER_576 = guard.Allowed(W_558, "VALUE", "r", after="ANCHOR")
+ENV_576 = guard.Allowed(W_558, "VALUE", "r", env="${{ inputs.value }}")
+LINE_576 = guard.Allowed(W_558, "VALUE", "r", line=PRINT_558)
+STEP_576 = guard.Allowed(W_558, "VALUE", "r", step="Step")
+ASSIGNED_576 = guard.Allowed(W_558, "x", "r", assigned='x="$1"')
+EVAL_576 = guard.Allowed(W_558, guard.EVAL_NAME, "r")
+# A check and its print in an `if`: read line by line, the block of an `if`
+# in a quote before them ends at this `fi`, below the print.
+NESTED_576 = ["if true; then", "  " + CHECK_558, "  " + PRINT_558, "fi"]
+# The entry applies in one reading, another reports the finding all the same:
+# the lines, the entry, the lines refused.
+SUPPRESSES_NOTHING_576 = {
+    "after, an awk script's if": (["awk '", "if (/ANCHOR/) print", "' f", *NESTED_576], AFTER_576, [6]),
+    "after, an if in a single quote": ([": '", "if ANCHOR", "'", *NESTED_576], AFTER_576, [6]),
+    "after, an if in a double quote": (['x="', "if ANCHOR", '"', *NESTED_576], AFTER_576, [6]),
+    "after, an if in an ANSI-C quote": ([": $'\\'", "if ANCHOR", "'", *NESTED_576], AFTER_576, [6]),
+    "after, an if in a substitution": ([": $(", "if ANCHOR", "true )", *NESTED_576], AFTER_576, [6]),
+    "after, a check in a quote": ([": '", CHECK_558, "'", *NESTED_576], AFTER_576, [6]),
+    "env": (['x="', "VALUE=x$1", '"', PRINT_558], ENV_576, [4]),
+    "line": ([": '", PRINT_558, "'", PRINT_558], LINE_576, [2, 4]),
+    "step": (["awk '{", 'x="p$VALUE"', "}' f", "x=1", 'echo "x=$x"'], STEP_576, [5]),
+}
+# Nor does one for one of two names a refused print is built from.
+PART_576 = {
+    "part of a value": ([CHECK_558, 'x="$VALUE$OTHER"', 'echo "v=$x"'], AFTER_576, [3]),
+}
+# What stays isn't the finding the entry is for: it is used.
+SUPPRESSES_576 = {
+    "a leading value": ([CHECK_558, 'echo "$VALUE"'], AFTER_576, [2]),
+    "another name": ([CHECK_558, 'echo "v=$VALUE o=$OTHER"'], AFTER_576, [2]),
+    "another name in an eval": ([CHECK_558, 'eval "x=$VALUE$OTHER"'], AFTER_576, [2]),
+    "the summary's rule": ([CHECK_558, 'echo "v=$VALUE" >> "$GITHUB_STEP_SUMMARY"; echo "v=$VALUE"'], AFTER_576, [2]),
+    "a print before the check": ([PRINT_558, CHECK_558, PRINT_558], AFTER_576, [1]),
+    "another print kept by one reading": (
+        [CHECK_558, PRINT_558, 'x="', "VALUE=x$1", "if ANCHOR", '"', *NESTED_576], AFTER_576, []),
+    "a name the print is built from": ([CHECK_558, 'x="$VALUE"', 'echo "v=$x"'], AFTER_576, []),
+    "an assignment": (['x="$1"', 'echo "v=$x"'], ASSIGNED_576, []),
+}
+
+
+def _run_576(lines: list[str], *entries) -> tuple[list[dict], set]:
+    """The findings, and the entries counted as used."""
+    used: set = set()
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}", "OTHER": "${{ inputs.other }}"}, lines, 1)
+    return guard.audit_body(body, None, entries, used), used
+
+
+def _lines_576(findings: list[dict]) -> list[int]:
+    return sorted({f["line"] for f in findings})
+
+
+def test_issue_576_the_entry_of_the_issue_is_stale():
+    # Closed by #572 already (its check stands in a quote); pinned here.
+    findings, used = _run_576([": '", CHECK_558, "'", PRINT_558], AFTER_576)
+    assert (_lines_576(findings), used) == ([4], set())
+
+
+@pytest.mark.parametrize("form", sorted(SUPPRESSES_NOTHING_576 | PART_576))
+def test_issue_576_an_entry_that_suppresses_nothing_is_not_used(form):
+    lines, entry, refused = (SUPPRESSES_NOTHING_576 | PART_576)[form]
+    findings, used = _run_576(lines, entry)
+    assert (_lines_576(findings), used) == (refused, set())
+    assert findings == _run_576(lines)[0], "without the entry the findings are the same"
+
+
+@pytest.mark.parametrize("form", sorted(SUPPRESSES_576))
+def test_issue_576_an_entry_that_suppresses_a_finding_is_used(form):
+    lines, entry, refused = SUPPRESSES_576[form]
+    findings, used = _run_576(lines, entry)
+    assert (_lines_576(findings), used) == (refused, {entry})
+    assert findings != _run_576(lines)[0], "without the entry a finding comes back"
+
+
+def test_issue_576_two_entries_for_one_finding_are_both_used():
+    for entries in ((AFTER_576, ENV_576), (AFTER_576, STEP_576)):
+        assert _run_576([CHECK_558, PRINT_558], *entries) == ([], set(entries))
+
+
+def test_issue_576_two_entries_that_hold_in_one_reading_each_are_both_used():
+    # `after` fails where the quote's lines are read as statements, `env` where
+    # the quote is read whole and the assignment after it with it.
+    lines = ["y='", "if ANCHOR", "' VALUE=$1", *NESTED_576]
+    assert [_lines_576(_run_576(lines, entry)[0]) for entry in (AFTER_576, ENV_576)] == [[6], [6]]
+    assert _run_576(lines, AFTER_576, ENV_576) == ([], {AFTER_576, ENV_576})
+
+
+def test_issue_576_an_entry_for_an_eval_line_covers_every_name_on_it():
+    lines = [CHECK_558, 'eval "x=$VALUE$OTHER"']
+    assert _run_576(lines, EVAL_576) == ([], {EVAL_576})
+    assert _run_576(lines, AFTER_576, EVAL_576) == ([], {AFTER_576, EVAL_576})
+    # A masked name is one eval reads all the same: the line names it still.
+    masked = [CHECK_558, 'eval "x=$VALUE $(shown "$VALUE")"']
+    findings, used = _run_576(masked, AFTER_576)
+    assert (_lines_576(findings), used) == ([2], set())
+
+
+def test_issue_576_an_entry_for_a_name_an_eval_finding_keeps_is_not_used():
+    # One reading names only OTHER, another both: VALUE stays reported.
+    lines = ['x="', "VALUE=x$1", '"', 'eval "y=$VALUE$OTHER"']
+    findings, used = _run_576(lines, ENV_576)
+    assert (_lines_576(findings), used) == ([4], set())
+    kept = [f for f in findings if f not in _run_576(lines)[0]]
+    assert len(kept) == 1 and "(OTHER)" in kept[0]["message"], "all the entry adds is the shorter message"
+
+
+def test_issue_576_the_audit_names_the_entry_as_stale(tmp_path):
+    lines, entry, _ = SUPPRESSES_NOTHING_576["after, an awk script's if"]
+    write(tmp_path, W_558, "jobs:\n  a:\n    steps:\n      - name: Step\n        env:\n"
+          "          VALUE: ${{ inputs.value }}\n        run: |\n" + "".join(f"          {line}\n" for line in lines))
+    findings, stale = guard.audit(tmp_path, (entry,))
+    assert len(findings) == 1 and stale == [entry]
+
+
+# --- #564: the closers of a line, and the lines above a print, are read once --
+
+INTO_SUMMARY_564 = '>> "$GITHUB_STEP_SUMMARY"'
+TEE_ENV_564 = '| tee "$GITHUB_ENV"'
+CLOSERS_564 = {
+    "a group, piped": (4000, lambda n: ["{ echo a; } | cat; " * n, "true"]),
+    "a subshell in a group, piped": (4000, lambda n: ["{ ( echo a ) | cat; } | cat; " * n, "true"]),
+    "an if, piped": (4000, lambda n: ["if true; then echo a; fi | cat; " * n, "true"]),
+    "a loop, piped": (4000, lambda n: ["while read -r x; do echo a; done | cat; " * n, "true"]),
+    "a group, piped into tee": (4000, lambda n: ["{ echo a; } | tee f; " * n, "true"]),
+    "groups nested on the line, piped": (8000, lambda n: ["{ " * n + "echo a; " + "} | cat; " * n, "true"]),
+    "groups over lines, closed on one": (8000, lambda n: ["{"] * n + ["echo a", "} | cat; " * n, "true"]),
+    "groups nested over lines, piped": (24000, lambda n: ["{"] * n + ["echo a"] + ["} | cat"] * n),
+    "subshells nested over lines, into the summary":
+        (24000, lambda n: ["("] * n + ["echo a"] + [f") {INTO_SUMMARY_564}"] * n),
+}
+
+
+@pytest.mark.parametrize("form", sorted(CLOSERS_564))
+def test_issue_564_many_group_closers_are_read_in_linear_time(form):
+    # Each closer copied and searched the rest of its line, and listed every
+    # line of its group: over 15 s before, a second or two at most since.
+    n, lines = CLOSERS_564[form]
+    units = guard.logical_lines(lines(n))
+    start = time.process_time()
+    guard.redirected_groups(units)
+    assert time.process_time() - start < 8
+
+
+def test_issue_564_a_line_of_many_piped_groups_is_audited_in_linear_time():
+    # 20 s at 2000 and about a minute at 4000 before, about 5 s since.
+    start = time.process_time()
+    n, lines = CLOSERS_564["a group, piped"]
+    assert audit_lines(lines(n)) == []
+    assert time.process_time() - start < 30
+
+
+def test_issue_564_many_cats_on_one_line_are_searched_for_a_here_string_in_linear_time():
+    # Each `cat` searched the rest of the line for its `<<<`: over 20 s before.
+    start = time.process_time()
+    assert guard.print_words("{ true; } | cat; " * 100000) == []
+    assert time.process_time() - start < 8
+
+
+def test_issue_564_a_cat_reads_the_next_here_string_of_its_part():
+    line = "cat a cat b <<< c; cat <<< d; cat e; cat f <<< g"
+    ends = [line.index(text) for text in (" c;", " d;", " g")]
+    assert [(p.start(1), p.end()) for p in guard.print_words(line)] == [
+        (0, ends[0]), (6, ends[0]), (19, ends[1]), (30, ends[2]), (37, ends[2])]
+    # Only up to the end of the part asked for.
+    assert [(p.start(1), p.end()) for p in guard.print_words(line, 19, 35)] == [(19, ends[1])]
+
+
+def test_issue_564_many_prints_over_lines_are_read_in_linear_time():
+    # Each print of a value walked over all the lines above it for a refusal.
+    n = 24000
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, [PRINT_558] * n, 1)
+    checker = guard.Checker(body, [body], (), set())
+    start = time.process_time()
+    assert not any(checker.refused_before("VALUE", k) for k in range(n))
+    assert time.process_time() - start < 5
+
+
+@pytest.mark.parametrize(("lines", "redirected", "envfile", "summary", "piped"), [
+    # The file stands after the first closer and before the second, whose
+    # group goes into `cat` only -- and the other way round.
+    (["{", "echo a", f"}} {TEE_ENV_564}; {{", "echo b", "} | cat"],
+     set(), {0, 1, 2}, set(), {0, 1, 2, 3, 4}),
+    (["{", "echo a", "} | cat; {", "echo b", f"}} {TEE_ENV_564}"], set(), {2, 3, 4}, set(), {0, 1, 2, 3, 4}),
+    # One match answers for both closers it stands behind, not for the third.
+    (["{", "{", "{", "echo a", f"}} | cat; }} {TEE_ENV_564}; }} | cat"],
+     set(), {1, 2, 3, 4}, set(), {0, 1, 2, 3, 4}),
+    # A match that starts inside an earlier one counts for a later closer.
+    (["{", "{", "echo a", f"}} | tee ( }} {TEE_ENV_564}"], set(), {0, 1, 2, 3}, set(), {0, 1, 2, 3}),
+    # Both files after one closer: the summary is read first.
+    (["true; {", "echo a", f"}} {TEE_ENV_564} | tee \"$GITHUB_STEP_SUMMARY\""],
+     {1}, set(), {0, 1, 2}, {0, 1, 2}),
+    # Nothing but blanks after the pipe: the next shell line with text, a comment too.
+    (["{", "echo a", "} |  ", "", TEE_ENV_564[2:]], set(), {0, 1, 2}, set(), {0, 1, 2}),
+    (["{", "echo a", "} |", "# x", TEE_ENV_564[2:]], set(), set(), set(), {0, 1, 2}),
+    (["{", "echo a", "} |"], set(), set(), set(), {0, 1, 2}),
+    # A statement before the opener or after the closer keeps its own line a log line.
+    (["true; {", "echo a", f"}} {INTO_SUMMARY_564}; true"], {1}, set(), {0, 1, 2}, set()),
+    (["true; { echo a; } " + INTO_SUMMARY_564 + "; true"], set(), set(), {0}, set()),
+    # A heredoc's line inside the group is no shell line.
+    (["true; {", "cat <<E", "a", "E", f"}} {TEE_ENV_564}"], set(), {0, 1, 3}, set(), {0, 1, 3}),
+    # Nested subshells over lines: the inner one only, then both.
+    (["(", "(", "echo a", ') >> "$GITHUB_ENV"', ")"], set(), {1, 2, 3}, set(), set()),
+    (["(", "(", "echo a", ') >> "$GITHUB_ENV"', f") {INTO_SUMMARY_564}"],
+     set(), {1, 2, 3}, {0, 1, 2, 3, 4}, set()),
+])
+def test_issue_564_each_closer_sends_its_group_where_it_did(lines, redirected, envfile, summary, piped):
+    assert guard.redirected_groups(guard.logical_lines(lines)) == (redirected, envfile, summary, piped)
+
+
+REFUSAL_564 = ["if [[ \"$VALUE\" == *[[:cntrl:]]* || \"$VALUE\" == *'##['* ]]; then", "  exit 1", "fi"]
+OTHER_564 = [line.replace("VALUE", "OTHER") for line in REFUSAL_564]
+
+
+@pytest.mark.parametrize(("lines", "refused"), [
+    ([PRINT_558, *REFUSAL_564, PRINT_558], [1]),  # only below its `fi`
+    ([*OTHER_564, PRINT_558], [4]),
+    ([*OTHER_564, *REFUSAL_564, PRINT_558], []),
+    # The first refusal that holds counts: one without its `exit`, then one with it.
+    ([REFUSAL_564[0], "  true", "fi", PRINT_558, *REFUSAL_564, PRINT_558], [4]),
+    # An assignment after a refusal voids it, also below the print; a later refusal holds.
+    ([*REFUSAL_564, PRINT_558, 'VALUE="$1"'], [4]),
+    ([*REFUSAL_564, PRINT_558, 'VALUE="$1"', *REFUSAL_564, PRINT_558], [4]),
+    (['VALUE="$1"', *REFUSAL_564, PRINT_558], []),
+])
+def test_issue_564_a_refusal_covers_the_prints_it_did(lines, refused):
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    assert sorted({f["line"] for f in guard.audit_body(body, entries=())}) == refused
+
+
+# --- #567: the assignments of a line are read in place, not on copies of it ---
+
+# A character of four bytes makes a copy of a line that ends in it dear.
+TAIL_567 = "echo '" + "a" * 2000000 + "' \U00020000"
+ASSIGNMENTS_567 = {
+    "statements, a long tail": (32000, lambda n: "x=1; " * n + TAIL_567, [("x", "1")]),
+    "case arms, a long tail": (32000, lambda n: "case x in " + "x) a[1<<b]=x;; " * n + "esac; " + TAIL_567,
+                               [("a", "+x")]),
+    "after a !": (16000, lambda n: "! x=1; " * n, [("x", "1")]),
+    "one chain": (500000, lambda n: "x=1 " * n, [("x", "1")]),
+}
+
+
+@pytest.mark.parametrize("form", sorted(ASSIGNMENTS_567))
+def test_issue_567_many_assignments_on_one_line_are_read_in_linear_time(form):
+    # The rest of the line was copied per assignment, the text before it per
+    # `!`, and a chain's words were taken off its front one by one: 25 to 50 s
+    # on an idle machine before, 3 s at most since.
+    n, line, each = ASSIGNMENTS_567[form]
+    unit = guard.Logical(0, line(n), "sh")
+    start = time.process_time()
+    found = guard.assignments(unit)
+    assert time.process_time() - start < 12
+    assert found == each * n
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    # A `!` starts a statement at the line's start, after an operator and
+    # after a reserved word, blanks between or not.
+    ("! x=1", [("x", "1")]),
+    ("a;! x=1 &&  ! y=2 | ! z=3", [("x", "1"), ("y", "2"), ("z", "3")]),
+    ("if ! x=1; then\t! y=2; fi", [("x", "1"), ("y", "2")]),
+    ("{ ! x=1; }; ( ! y=2 )", [("x", "1"), ("y", "2")]),
+    ("time  ! x=1", [("x", "1")]),
+    # Elsewhere it is an argument.
+    ("[[ ! x=1 ]]", []),
+    ("a ! x=1; ! y=2", [("y", "2")]),
+    ("athen ! x=1", []),
+    ("! ! x=1", []),
+    ("'a;' ! x=1", []),
+    # A command word after the last assignment: they set its environment.
+    ("x=1 y=2 cmd; z=3", [("x", None), ("y", None), ("z", "3")]),
+    ("x=1 2cmd", [("x", None)]),
+    ("x=1 'a b'", [("x", None)]),
+    # A redirect, a comment or an operator is none.
+    ("x=1 2> f; y=2 > f; z=3 # c", [("x", "1"), ("y", "2"), ("z", "3")]),
+    ("x=1  && y=2  ", [("x", "1"), ("y", "2")]),
+])
+def test_issue_567_the_assignments_of_a_line_are_the_same(line, found):
+    assert guard.assignments(guard.Logical(0, line, "sh")) == found
+
+
+# --- #574: the prints of a line, and the lines an entry names, are read once --
+
+LEADS_574 = "<leading value>"
+PRINTS_574 = {
+    'echo "a" ': [],
+    "echo a ": [],
+    "echo 'a' ": [],
+    'echo -n "a" ': [],
+    'echo -e "a$VALUE" ': ["VALUE", guard.ESCAPE_NAME],
+    'echo "$VALUE" ': ["VALUE", LEADS_574],
+    'printf "a" ': [],
+    'printf "%s" "a" ': None,
+    '/bin/echo "a" ': [],
+    'command echo "a" ': [],
+    'env A=1 echo "a" ': [],
+    'cat <<< "$VALUE" ': ["VALUE", LEADS_574],
+    'echo "a" >&2 ': [],
+    'echo "a" | ': [],
+    'echo "v=$VALUE" | ': ["VALUE"],
+    'echo "$(echo "a")" ': None,
+}
+ENDS_574 = {
+    "joined lines": ['echo "a" \\'] * 2000 + ["true"],
+    "joined lines, piped": ['echo "a" | \\'] * 2000 + ["cat"],
+    "one pipe after all": ['echo "a" ' * 2000 + "| sed p"],
+    "one pipe into a file": ['echo "v=$VALUE" ' * 2000 + '| tee -a "$GITHUB_OUTPUT"'],
+    "a cut default": ['echo "a" ' * 2000 + "${x:-a;b}"],
+    "a format each": [" ".join(f'printf "a{i}%s" "v$VALUE"' for i in range(2000))],
+}
+
+
+def _seconds_574(lines):
+    start = time.process_time()
+    audit_lines(lines)
+    return time.process_time() - start
+
+
+@pytest.mark.parametrize("statement", sorted(PRINTS_574))
+def test_issue_574_many_prints_in_one_statement_are_read_in_linear_time(statement):
+    # Every print has all the words after it, and each read them again: 10 to
+    # 30 s on an idle machine before, under a second since.
+    assert _seconds_574([statement * 2000 + "true"]) < 4
+
+
+@pytest.mark.parametrize("form", sorted(ENDS_574))
+def test_issue_574_prints_with_a_common_end_are_read_in_linear_time(form):
+    assert _seconds_574(ENDS_574[form]) < 4
+
+
+@pytest.mark.parametrize("statement", sorted(s for s, names in PRINTS_574.items() if names is not None))
+def test_issue_574_many_prints_in_one_statement_are_found_as_one_is(statement):
+    assert audit_lines([statement * 3 + "true"]) == PRINTS_574[statement]
+
+
+def _checker_574(lines, *entries):
+    body = guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return guard.Checker(body, [body], entries, set())
+
+
+def test_issue_574_many_prints_below_an_after_check_are_read_in_linear_time():
+    # The issue's own form, linear since #564: each print walked over all the
+    # lines above it before, over a minute.
+    n = 24000
+    checker = _checker_574([CHECK_558] + [PRINT_558] * n, AFTER_576)
+    start = time.process_time()
+    assert all(checker.clean_shell("VALUE", k) for k in range(1, n + 1))
+    assert time.process_time() - start < 8
+
+
+def test_issue_574_a_line_entry_is_looked_up_in_the_body_once():
+    n = 6000
+    lines = [f'echo "v{i}=$VALUE"' for i in range(n)]
+    checker = _checker_574(lines, guard.Allowed(W_558, "VALUE", "r", line=lines[7]))
+    start = time.process_time()
+    assert [k for k in range(n) if checker.allowed("VALUE", k, shell=True)] == [7]
+    assert time.process_time() - start < 2
+
+
+def test_issue_574_an_assigned_entry_is_looked_up_in_the_body_once():
+    n = 24000
+    origin = 'x="$(cat f)"'
+    checker = _checker_574([PRINT_558, origin] + ['echo "v=$x"'] * n, guard.Allowed(W_558, "x", "r", assigned=origin))
+    start = time.process_time()
+    assert [k for k in range(n + 2) if not checker.allowed("x", k, shell=True)] == [0, 1]
+    assert time.process_time() - start < 12
+
+
+@pytest.mark.parametrize("line", [
+    'echo "a" echo -n -e "x\\n$V" echo "$V" b',
+    "echo -e a\\ '\\c' echo \"$V\" echo -E -e '\\n' $V",
+    "printf '%s\\n' a printf '%s%s ' \"$V\" b printf 'a%b' $V c",
+    "printf '%d %s' 1 $V printf '%*d' 2 $V printf '%s\\c' a $V",
+    "printf '\\n' $V printf '%%' $V printf -- ' %s' $V printf -v x $V",
+    "echo > f a echo 2>&1 $V > g echo >&2",
+    "echo $V; echo a # echo $V",
+    "printf 'a%s' $V a printf 'b%s' $V a printf 'b\\n%s' a $V",
+])
+def test_issue_574_each_print_of_a_line_prints_what_it_would_alone(line):
+    for m in guard.shell_prints(line):
+        words = guard.shell_print_words(line, m.end())
+        if m.group(1) == "echo":
+            options = list(itertools.takewhile(lambda w: re.fullmatch("-[neE]+", w), words))
+            flags = [c for c in "".join(options) if c in "eE"]
+            printed = " ".join(words[len(options):])
+            escapes = flags[-1:] == ["e"]
+            expected = guard.print_escapes(printed) if escapes else printed, escapes and guard.VALUE in printed
+        elif words[0] == "-v":
+            expected = "", False
+        else:
+            words = words[1:] if words[0] == "--" else words
+            printed, escaped = guard._printf_output(words[0], words[1:])
+            expected = printed, escaped or guard.VALUE in words[0]
+        starts = any(part.lstrip(" \t\v\f").startswith(guard.VALUE)
+                     for part in expected[0].split(guard.PRINT_STOP)[0].split("\n"))
+        assert guard.print_args(line).printed(m) == (starts, expected[1]), line[m.start(1):]
+
+
+@pytest.mark.parametrize(("line", "kept"), [
+    ('echo "a" echo "$b" c', [(0, 20)]),
+    ("echo 'a' \\\" echo ${b:-\"c\"} $", [(0, 28)]),
+    # The second copy starts in the quote the first leaves open.
+    ("echo '$b' echo \"a", [(0, 17), (10, 17)]),
+    ("echo a echo 'b", [(0, 14), (7, 14)]),
+    ("echo } echo ${b:-a", [(0, 18), (7, 18)]),
+    ("echo a echo ${b:-a", [(0, 18)]),  # no `}` in either: no expansion
+])
+def test_issue_574_only_a_repeated_end_is_read_once(line, kept):
+    spans = [(m.start(1), len(line)) for m in guard.shell_prints(line)]
+    assert len(spans) == 2
+    assert guard.without_repeated_ends(line, spans) == kept
+
+
+@pytest.mark.parametrize(("line", "names"), [
+    ("echo '$VALUE' echo b", []),
+    # In the open quote, the text of the second print is read as expanded, as before.
+    ("echo a echo '$VALUE' \"b", ["VALUE", guard.OPEN_QUOTE_NAME]),
+    ("echo a echo \"$VALUE\" | tee \"$OTHER\" | sed \"$x\"", ["VALUE", LEADS_574, "x"]),
+    ("printf '%d' 1 printf '%s' \"$x\" printf 'a%d' \"$VALUE\"", ["x", "VALUE", LEADS_574]),
+])
+def test_issue_574_the_names_of_a_line_of_prints_are_the_same(line, names):
+    assert sorted(set(audit_lines([line]))) == sorted(set(names))
+
+
+@pytest.mark.parametrize("line", ["echo -n ", "echo -e ", "x=1; echo -n  "])
+def test_issue_574_an_echo_option_and_a_blank_at_the_line_end_is_read(line):
+    # An IndexError before (#593): the line was copied from the next word on.
+    assert audit_lines([line]) == []

@@ -19,7 +19,7 @@ permissions:
 jobs:
   static:
     name: "Chain Bench"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Chain Bench
         id: chain-bench

@@ -49,6 +49,9 @@ jobs:
     permissions:
       contents: write # squash-merges the PR
       pull-requests: write # reads and updates PR state
+    # The called workflow uses no cache. An explicit limit keeps a callee from
+    # requesting cache writes under this low-trust trigger (cache poisoning).
+    cache-mode: none
     uses: ./.github/workflows/reusable-automerge.yaml
     with:
       app-id: ${{ vars.PORTFOLIO_APP_ID }}

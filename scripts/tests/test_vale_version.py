@@ -114,7 +114,10 @@ def test_renovate_manager_matches_the_committed_file():
     text = (REPO_ROOT / ".vale-version").read_text(encoding="utf-8")
     [match_string] = manager["matchStrings"]
     found = [m.group("currentValue") for m in re.finditer(match_string.replace("(?<", "(?P<"), text, re.MULTILINE)]
-    assert found == ["3.15.2"]
+    # The expected version comes from .tool-versions, so a Vale bump does not
+    # have to touch this test; test_this_repository_pins_agree ties the two.
+    [pinned] = re.findall(r"^vale (\S+)$", (REPO_ROOT / ".tool-versions").read_text(encoding="utf-8"), re.MULTILINE)
+    assert found == [pinned]
     assert manager["datasourceTemplate"] == "github-releases"
     assert re.fullmatch(manager["extractVersionTemplate"].replace("(?<", "(?P<"), "v3.15.2").group("version") == "3.15.2"
     [rule] = [r for r in preset["packageRules"] if r.get("matchPackageNames") == ["vale-cli/vale"]]

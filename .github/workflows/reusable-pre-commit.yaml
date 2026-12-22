@@ -93,10 +93,10 @@ permissions:
 jobs:
   static:
     name: "Static CI Tests"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Not persisted, like the consumer checkout in
           # `reusable-docs-freshness.yaml` (the remaining checkouts follow in
@@ -115,7 +115,7 @@ jobs:
           # would need a workflow of its own rather than a token left lying here.
           persist-credentials: false
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Concrete rather than '3.x', matching the other reusables and
           # .tool-versions. This workflow sits behind `static / Static CI Tests`,
@@ -202,7 +202,7 @@ jobs:
       # runner context can.
       - name: Restore pre-commit hook environments
         id: cache-restore
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: ${{ steps.cache-key.outputs.key }}
@@ -230,7 +230,7 @@ jobs:
         # a miss: a cache entry is immutable, so saving over a hit would only
         # emit a "cache already exists" warning.
         if: ${{ github.event_name == 'pull_request' && steps.cache-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: ${{ steps.cache-key.outputs.key }}
@@ -251,7 +251,7 @@ jobs:
         # consuming repository -- strictly worse than the rate limit this step
         # exists to avoid. The next step says out loud which mode was used.
         continue-on-error: true
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ inputs.dockerhub-username }}
           password: ${{ secrets.dockerhub-token }}

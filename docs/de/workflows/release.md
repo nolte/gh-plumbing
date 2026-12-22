@@ -5,8 +5,8 @@ Das Release-Handling erstreckt sich über vier Workflows und eine Probot-Konfigu
 - **`reusable-release-drafter.yml`** pflegt den Release-Entwurf mit generiertem Changelog, sobald Pull Requests gemerged werden.
 - **`reusable-release-drafter-autolabel.yml`** setzt das Typ-Label aus dem Titel jedes Pull Requests und entfernt Typ-Labels, die der Titel nicht mehr ergibt, damit der Changelog ihn unter genau einer Kategorie führt.
 - **`reusable-release-publish.yml`** befördert den offenen Entwurf zu einem veröffentlichten Release für einen bestimmten Tag, mit optionalem Dry-Run-Validierungs-Gate.
-- **`reusable-release-cd-refresh-master.yml`** richtet den Präsentationsbranch auf den veröffentlichten Release-Tag aus, damit er immer dem aktuellen Release entspricht. Er liest die Protection des Ziels und wählt die Schreibstrategie daraus: einen Merge-Commit, wo Merge-Commits erlaubt sind, einen `force-with-lease`-Reset, wo sie es nicht sind, und eine laute Verweigerung, wo das Ziel beides verbietet. Siehe [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
-- **`_extends: gh-plumbing:.github/commons-release-drafter.yml`** liefert die geteilte Release-Drafter-Kategorisierung.
+- **`reusable-release-cd-refresh-master.yml`** richtet den Präsentationsbranch auf den veröffentlichten Release-Tag aus, damit er immer dem aktuellen Release entspricht. Er spult den Branch zuerst per Fast-Forward vor: ein einfacher Push ohne Force und ohne Merge-Commit, sobald der Branch ein Vorfahre des Release-Commits ist. Das funktioniert unter Linear History und unter einem Verbot von Force-Pushes. Eine Pull-Request-Pflicht, also eine `pull_request`-Ruleset-Regel oder klassisch verlangte Reviews, verhindert den Versuch nicht: GitHub nimmt den Push an, wenn der Actor des Tokens die Pflicht umgehen darf, und ein gescheiterter Push lässt den Lauf mit einer Diagnose scheitern, die sie als wahrscheinliche Ursache nennt. Ein Branch, der den Release-Commit schon enthält, etwa beim erneuten Lauf eines älteren Tags, wird nicht bewegt. Erst wenn der Branch divergiert ist, liest er die Protection des Ziels: einen Merge-Commit, wo Merge-Commits erlaubt sind oder wo nur die klassische Protection nicht lesbar ist und kein Ruleset Linear History verlangt; sonst einen `force-with-lease`-Reset, wo er gelesen hat, dass Force-Pushes erlaubt sind; sonst eine laute Verweigerung mit Diagnose. Auf eine Protection, die er nicht lesen kann, setzt er nie zurück, und die Ruleset-Regeln liest er über alle Seiten. Ein per Merge aktualisierter Branch bleibt divergiert, spätere Releases mergen also erneut. Siehe [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
+- **`_extends: gh-plumbing:.github/commons-release-drafter-v8.yml`** liefert die geteilte Release-Drafter-Kategorisierung. Ein Aufrufer, dessen Pin noch Release-Drafter v6 ausführt, erweitert stattdessen `commons-release-drafter.yml`, siehe [Umstieg auf Release-Drafter v8](#umstieg-auf-release-drafter-v8).
 
 ---
 
@@ -30,8 +30,17 @@ jobs:
 ### Probot
 
 ```yaml title=".github/release-drafter.yml"
-_extends: gh-plumbing:.github/commons-release-drafter.yml
+_extends: gh-plumbing:.github/commons-release-drafter-v8.yml
 ```
+
+Welche Datei zu erweitern ist, richtet sich nach der Release-Drafter-Version hinter deinem Pin der Reusable-Workflows:
+
+| Gepinntes gh-plumbing-Release | Release-Drafter | `_extends`-Ziel |
+| --- | --- | --- |
+| Das Release, das die Migration auf Release-Drafter v8 enthält ([#625](https://github.com/nolte/gh-plumbing/issues/625)), oder ein späteres | v8 | `gh-plumbing:.github/commons-release-drafter-v8.yml` |
+| Jedes frühere Release | v6 | `gh-plumbing:.github/commons-release-drafter.yml` |
+
+Beide Dateien enthalten dieselben Kategorien, Labels und Versionsregeln. Die v8-Datei erweitert die andere und überschreibt nur `change-template`.
 
 !!! tip "Kategorisierung"
     Release-Drafter sortiert PRs anhand von Labels. [commons-settings](../probot/settings.md) deklariert die geteilte Label-Palette, und [boring-cyborg](../probot/labelling.md) hängt die Labels an die einzelnen PRs.
@@ -40,7 +49,7 @@ _extends: gh-plumbing:.github/commons-release-drafter.yml
 
 Die Kategorien greifen nur auf *Typ*-Labels: `feat`, `fix`, `chore`, `docs`. Der Block `autolabeler:` in der geteilten Konfiguration leitet dieses Label aus dem Conventional-Commits-Titel ab. Release-Drafter führt ihn nur bei Pull-Request-Events aus, nie beim Push, der den Entwurf aktualisiert. Ohne den folgenden Workflow landet ein Pull Request, der ohne von Hand gesetztes Typ-Label gemerged wird, unter keiner Kategorie.
 
-Release-Drafter fügt Labels nur hinzu. Wechselt ein Titel den Typ, etwa von `feat:` zu `fix:`, bliebe das alte Label stehen, und der Changelog führte den Pull Request zweimal. Deshalb entfernt der Reusable nach Release-Drafter jedes andere Typ-Label vom Pull Request. Ein Titel, der kein Typ-Label ergibt, etwa `refactor:`, `ci:` oder freier Text, entfernt nichts, ein von Hand gesetztes Label bleibt also stehen. Andere Labels wie `documentation`, `release` oder `experimental` werden nie entfernt. Fehlt dem Pull Request das Label, das sein Titel ergibt, protokolliert der Schritt das und entfernt nichts. Das ist der Normalfall für ein Repository, dessen eigene Release-Drafter-Konfiguration andere Label-Namen verwendet. Ein Repository, dessen Konfiguration `feat`, `fix`, `chore` oder `docs` über Dateipfad oder Branch vergibt, verliert dieses Label, wenn der Titel ein anderes ergibt und der Pull Request dieses trägt. Das Entfernen braucht keine zusätzliche Berechtigung: `pull-requests: write` deckt es ab.
+Release-Drafter fügt Labels nur hinzu, solange seine Konfiguration nicht `sync-labels: true` setzt, und die geteilte Konfiguration setzt es nicht. Wechselt ein Titel den Typ, etwa von `feat:` zu `fix:`, bliebe das alte Label stehen, und der Changelog führte den Pull Request zweimal. Deshalb entfernt der Reusable nach Release-Drafter jedes andere Typ-Label vom Pull Request. Ein Titel, der kein Typ-Label ergibt, etwa `refactor:`, `ci:` oder freier Text, entfernt nichts, ein von Hand gesetztes Label bleibt also stehen. Andere Labels wie `documentation`, `release` oder `experimental` werden nie entfernt. Fehlt dem Pull Request das Label, das sein Titel ergibt, protokolliert der Schritt das und entfernt nichts. Das ist der Normalfall für ein Repository, dessen eigene Release-Drafter-Konfiguration andere Label-Namen verwendet. Ein Repository, dessen Konfiguration `feat`, `fix`, `chore` oder `docs` über Dateipfad oder Branch vergibt, verliert dieses Label, wenn der Titel ein anderes ergibt und der Pull Request dieses trägt. Das Entfernen braucht keine zusätzliche Berechtigung: `pull-requests: write` deckt es ab.
 
 ```yaml title=".github/workflows/release-drafter-autolabel.yml"
 on:
@@ -65,6 +74,36 @@ jobs:
 
 !!! note "Bereichs-Labels sind keine Kategorien"
     boring-cyborg-Labels wie `documentation` oder `cicd` beschreiben, *wo* ein Pull Request etwas geändert hat. Eine Kategorie, die auf eines davon griff, listete den Pull Request ein zweites Mal neben seinem Typ. Ein Pre-commit-Hook in diesem Repository verweigert diese Kombination.
+
+### Umstieg auf Release-Drafter v8
+
+Das Release, das die Migration auf Release-Drafter v8 enthält ([#625](https://github.com/nolte/gh-plumbing/issues/625)), hebt `reusable-release-drafter.yml` und `reusable-release-drafter-autolabel.yml` von Release-Drafter v6 auf v8. v8 lehnt die Change-Variablen `$TITLE`, `$NUMBER` und `$AUTHOR` in `change-template` ab und lässt den Lauf scheitern. v6 kennt deren Nachfolger wie `$CHANGE_TITLE` nicht und gibt sie als reinen Text aus. Kein Template funktioniert für beide Versionen, deshalb liefert gh-plumbing zwei geteilte Dateien.
+
+Dein Pin entscheidet, welche Release-Drafter-Version läuft. Die geteilte Konfiguration folgt diesem Pin nicht: Release-Drafter liest sie vom Default-Branch von gh-plumbing. Ändere deshalb beides im selben Pull Request:
+
+1. Hebe den Pin von `reusable-release-drafter.yml` und `reusable-release-drafter-autolabel.yml` auf dieses Release oder ein späteres.
+2. Richte `.github/release-drafter.yml` auf die v8-Datei aus:
+
+    ```yaml title=".github/release-drafter.yml"
+    _extends: gh-plumbing:.github/commons-release-drafter-v8.yml
+    ```
+
+!!! warning "Pin und Zeiger gemeinsam ändern"
+    Mit neuem Pin und altem Zeiger scheitert der Release-Drafter-Lauf mit `'change-template' uses variables removed from change-entry templates`. Umgekehrt geht es ebenso wenig: Release-Drafter v6 kann die v8-Datei nicht verwenden. Stelle den Zeiger deshalb im selben Pull Request um wie den Pin, nicht vorher.
+
+!!! note "Eigene Templates"
+    Ein Repository, das `change-template`, `pr-template` oder `commit-template` in seiner eigenen `.github/release-drafter.yml` überschreibt, verwendet unter v8 die `$CHANGE_*`-Namen, zum Beispiel `$CHANGE_TITLE` statt `$TITLE`.
+
+!!! note "Eine Datei im selben Repository erweitern"
+    v8 löst ein relatives `_extends`-Ziel im selben Repository und Ref gegen das Verzeichnis der erweiternden Datei auf. Ein Ziel in einem anderen Repository beginnt weiterhin an dessen Wurzel, der Zeiger aus den vorstehenden Schritten braucht also keine Änderung. Ein Repository, das eine eigene Datei erweitert, schreibt einen führenden `/`, der an der Repository-Wurzel beginnt: `/.github/<file>`. gh-plumbing selbst verwendet `gh-plumbing:/.github/commons-release-drafter-v8.yml`.
+
+!!! note "Woher v8 deine Konfiguration liest"
+    Unter v8 liest Release-Drafter die eigene `.github/release-drafter.yml` des Repositorys von dem Ref, für den der Workflow läuft. v6 las sie immer vom Default-Branch. Bei einem Push auf den Default-Branch und bei `pull_request_target` für einen Pull Request gegen den Default-Branch ist beides derselbe Ref.
+
+!!! note "Deprecation-Warnungen im Log"
+    v8 protokolliert in jedem Release-Drafter-Lauf, der den Entwurf aktualisiert, Deprecation-Warnungen für `categories[*].labels`, `exclude-labels` und `version-resolver.*.labels`. Sie stammen aus der geteilten Basisdatei, die weiterhin Aufrufer auf v6 bedient. Ein Lauf von `reusable-release-drafter-autolabel.yml` zeigt sie nicht. Sie sind erwartet und erfordern keine Aktion.
+
+Die Workflow-Dateien brauchen keine weitere Änderung. v8 bezieht sein Token aus einem Input der Action, und beide Reusable-Workflows übergeben ihn. `secrets.token`, `app-id` und die `permissions:` des aufrufenden Jobs bleiben, wie sie sind.
 
 ---
 
@@ -149,8 +188,25 @@ jobs:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+!!! note "`GITHUB_TOKEN` und ein divergiertes Ziel"
+    `GITHUB_TOKEN` kann die klassische Branch-Protection meist nicht lesen,
+    deshalb behandelt der Workflow sie als unbekannt. Das Token der
+    Portfolio-App kann sie ebenso wenig lesen: Die App hat absichtlich keine
+    `administration`-Berechtigung, siehe das [Setup](../portfolio-app/setup.md).
+    Das betrifft nur ein Ziel mit klassischer Protection. Ein Ziel, das allein
+    durch Rulesets geschützt ist, meldet in seiner Branch-Antwort
+    `protection.enabled: false`, und der Workflow liest das als „keine
+    klassische Protection". Ein Fast-Forward gelingt trotzdem. Auf einem
+    divergierten Ziel, dessen klassische Protection er nicht lesen kann,
+    versucht der Workflow einen Merge, wenn kein Ruleset Linear History
+    verlangt, und setzt nie zurück. Lehnt GitHub den Merge ab oder verlangt ein
+    Ruleset Linear History, scheitert der Lauf und nennt die wahrscheinliche
+    Ursache und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
+    Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern
+    keine Anforderung direkte Schreibzugriffe darauf verbietet.
+
 !!! warning "Direkte Commits auf master"
-    Nicht direkt auf `master` committen — der Workflow überschreibt lokale Änderungen beim nächsten Release.
+    Nicht direkt auf `master` committen. Ein Commit dort lässt den Branch vom nächsten Release abweichen, sodass dessen Refresh nicht vorspulen kann: Der Workflow mergt dann, setzt zurück und verwirft den Commit, oder verweigert, je nach Protection des Branches. Bis dahin lässt ein erneuter Lauf des aktuellen Releases den Branch, wo er ist.
 
 ---
 
@@ -185,5 +241,13 @@ jobs:
     ```yaml
     {%
        include "../../../.github/commons-release-drafter.yml"
+    %}
+    ```
+
+=== "Release-Drafter-Probot-Konfiguration, v8"
+
+    ```yaml
+    {%
+       include "../../../.github/commons-release-drafter-v8.yml"
     %}
     ```

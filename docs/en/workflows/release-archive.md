@@ -77,7 +77,7 @@ jobs:
 | `task-target` | required | Task target that builds the archive, run at the draft's target commit with `RELEASE_TAG` set to the draft tag |
 | `assets` | required | Newline-separated paths or globs of the files to attach; `**` matches across directories |
 | `tag` | empty | Draft to attach to; empty resolves the single open draft |
-| `task-version` | `3.52.0` | Exact Task release that runs the target |
+| `task-version` | `3.55.0` | Exact Task release that runs the target <!-- renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$ --> |
 | `dry-run` | `false` | Build and attest, upload nothing |
 
 The workflow returns the resolved `tag`, the `target-sha` it built from, and

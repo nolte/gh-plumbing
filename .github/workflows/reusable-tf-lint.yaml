@@ -7,7 +7,8 @@ on:
         description: TFLint release to install, and part of the cache key.
         required: false
         type: string
-        default: v0.44.1
+        # renovate: datasource=github-releases depName=terraform-linters/tflint
+        default: v0.66.0
       config_path:
         description: |
           Path to the TFLint config that determines which plugins get
@@ -31,14 +32,20 @@ permissions:
 
 jobs:
   tflint:
+    # A matrix leg without `name:` is named after its matrix value, which is
+    # the check context a consumer's branch protection requires. The labels
+    # are pinned and Renovate raises them, so the name maps each label to the
+    # OS family label the legs carried before the pin: `tflint (ubuntu-latest)`
+    # and its siblings stay the same check through every runner bump.
+    name: tflint (${{ startsWith(matrix.os, 'ubuntu-') && 'ubuntu-latest' || startsWith(matrix.os, 'macos-') && 'macos-latest' || 'windows-latest' }})
     runs-on: ${{ matrix.os }}
 
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-26.04, macos-26, windows-2025]
 
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
       name: Checkout source code
@@ -141,12 +148,12 @@ jobs:
     # path; only running tflint isolated from the runner context can.
     - name: Restore plugin dir
       id: cache-restore
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.tflint.d/plugins
         key: ${{ steps.cache-key.outputs.key }}
 
-    - uses: terraform-linters/setup-tflint@6e1e0642c0289bd619021bf6b34e3c08ed1e005a # v6.3.0
+    - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
       name: Setup TFLint
       with:
         tflint_version: ${{ inputs.tflint_version }}
@@ -162,7 +169,7 @@ jobs:
       # entry is immutable, so saving over a hit would only emit a "cache
       # already exists" warning.
       if: ${{ github.event_name == 'pull_request' && steps.cache-restore.outputs.cache-hit != 'true' }}
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.tflint.d/plugins
         key: ${{ steps.cache-key.outputs.key }}

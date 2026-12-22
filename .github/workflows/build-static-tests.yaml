@@ -77,6 +77,18 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/reusable-shellcheck.yaml
+  # terraform/portfolio-app ships a module and a `terraform test` suite, and
+  # nothing else runs `fmt`, `validate` or `test` on it (#503). No path filter:
+  # it runs on every event this workflow runs on, like its neighbours (#462).
+  # The suite mocks the GitHub provider, so the job needs no secret. Not a
+  # required context, as decided on #503: a registry outage during `init`
+  # turns this job red without blocking a merge.
+  terraform-checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-terraform-checks.yaml
+    with:
+      working_directory: terraform/portfolio-app
   static:
     uses: ./.github/workflows/reusable-pre-commit.yaml
   docs:
@@ -93,7 +105,7 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts/pr-lint
-      install-command: pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: check_pr_body
       pytest-args: tests
   # The branch-protection audit is Python too, and its verdicts are the kind
@@ -104,7 +116,9 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts
-      install-command: pip install pytest==9.1.1 pytest-cov==7.1.0
+      # PyYAML comes from the audit's own hash-pinned requirements: the tests
+      # of an unparsable settings file run the real parser (#537).
+      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: branch_protection_audit
       # Named explicitly rather than `tests`, which would run every suite in
       # the directory and report their lines against this job's coverage
@@ -117,7 +131,7 @@ jobs:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts
-      install-command: pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: docs_freshness
       pytest-args: tests/test_docs_freshness.py
   # Guards the class behind #462: a required context whose workflow never runs
@@ -158,13 +172,26 @@ jobs:
   # reusable-shellcheck.yaml against a stub ShellCheck, so the job keeps
   # failing exactly at or above `fail_level` (#519); shell again, no coverage
   # line.
+  # tests/test_refresh_master_strategy.py drives the strategy, refresh and
+  # refusal steps of reusable-release-cd-refresh-master.yml against a stub gh
+  # and real git repositories (#524, #525), and
+  # tests/test_gh_api_error_capture.py is the #524 class guard that no
+  # workflow reads a `gh api` error body as data. Both had run in no job
+  # (#525); shell and workflow files again, so no coverage line.
+  # tests/test_renovate_terraform_default.py holds the regex manager of
+  # renovate.json to the three places that carry the Terraform default (#533):
+  # a manager without a hit reports no error. Configuration, so no coverage
+  # line.
+  # tests/test_workflow_command_masking_bash.py runs the masking guard and bash
+  # over a generated corpus and fails where bash prints a value the guard
+  # accepts (#548); it adds to the guard's coverage line.
   required-check-triggers-tests:
     uses: ./.github/workflows/reusable-python-coverage.yaml
     with:
       working-directory: scripts
-      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.1.1 pytest-cov==7.1.0
+      install-command: pip install --require-hashes --no-deps -r requirements-audit.txt && pip install pytest==9.2.0 pytest-cov==7.1.0
       coverage-source: required_check_triggers
-      pytest-args: --cov=checkout_credentials tests/test_required_check_triggers.py tests/test_checkout_credentials.py tests/test_setup_vale.py tests/test_release_publish_vale.py --cov=vale_version tests/test_vale_version.py --cov=builtin_action_cache tests/test_builtin_action_cache.py --cov=workflow_command_masking tests/test_workflow_command_masking.py tests/test_workflow_command_injection.py tests/test_step_summary_markdown.py tests/test_reusable_shellcheck.py
+      pytest-args: --cov=checkout_credentials tests/test_required_check_triggers.py tests/test_checkout_credentials.py tests/test_setup_vale.py tests/test_release_publish_vale.py --cov=vale_version tests/test_vale_version.py --cov=builtin_action_cache tests/test_builtin_action_cache.py --cov=workflow_command_masking tests/test_workflow_command_masking.py tests/test_workflow_command_masking_bash.py tests/test_workflow_command_injection.py tests/test_step_summary_markdown.py tests/test_reusable_shellcheck.py tests/test_refresh_master_strategy.py tests/test_gh_api_error_capture.py tests/test_renovate_terraform_default.py
   # The check itself, not its tests. It runs on the pull request so a page
   # added in one language only, or a reference to a workflow that no longer
   # exists, fails here rather than reaching a release.

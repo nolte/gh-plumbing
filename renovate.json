@@ -6,5 +6,150 @@
     "managerFilePatterns": [
       "/requirements.*.txt/"
     ]
-  }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Age the Terraform CLI default of reusable-terraform-checks.yaml (nolte/gh-plumbing#533). The workflow hands hashicorp/setup-terraform the expression inputs.terraform_version, so no built-in manager sees the literal, and the default would age silently. The same version is repeated in the terraform_version table row of the English and the German static-tests page; one dependency name over all three places puts them on one branch, so they move in one pull request. The first expression starts at the terraform_version input key, six spaces deep, and walks only lines indented eight spaces or more up to that input's own default, so it can't reach the default of another input. The second expression takes the version cell that directly follows the terraform_version name cell. Release tags are v-prefixed (v1.17.3) and the files hold the bare version, hence extractVersionTemplate. Repository-local on purpose: the file names and the row belong to this repository, so the shared preset stays untouched. The depType terraform-version-default is the handle for a packageRules entry.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/reusable-terraform-checks\\.yaml$/",
+        "/^docs/(en|de)/workflows/static-tests\\.md$/"
+      ],
+      "matchStrings": [
+        "\\n {6}terraform_version:\\n(?: {8}[^\\n]*\\n)*? {8}default: \"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"",
+        "\\| `terraform_version` \\| `(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)` \\|"
+      ],
+      "depNameTemplate": "hashicorp/terraform",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$",
+      "versioningTemplate": "semver",
+      "depTypeTemplate": "terraform-version-default"
+    },
+    {
+      "customType": "regex",
+      "description": "Age every version that a renovate: comment marks in a workflow or a workflow docs page. A workflow_call input default, an env value, or the with: input of an action Renovate doesn't know reaches no built-in manager: the action gets the expression ${{ inputs.x }}, which Renovate can't resolve, so the literal ages silently (tflint_version stood at v0.44.1). In a workflow the comment sits on the line directly above the pinned key: # renovate: datasource=<datasource> depName=<name> [packageName=<name>] [versioning=<id>] [extractVersion=<regex>]. In a docs table row it sits as an HTML comment at the end of the row whose second cell holds the version. The options must keep that order. versioning defaults to semver-coerced and extractVersion to the release name as it is, so a v-prefixed pin such as tflint's stays v-prefixed. One depName over several files puts every place on one branch, so a workflow default and its docs row move in one pull request. Repository-local on purpose: the reusable workflows live here, so the shared preset stays untouched. The depType renovate-annotation is the handle for a packageRules entry.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/",
+        "/^docs/(en|de)/workflows/[^/]+\\.md$/"
+      ],
+      "matchStrings": [
+        "#[ \\t]*renovate:[ \\t]*datasource=(?<datasource>[a-z-]+)[ \\t]+depName=(?<depName>\\S+)(?:[ \\t]+packageName=(?<packageName>\\S+))?(?:[ \\t]+versioning=(?<versioning>\\S+))?(?:[ \\t]+extractVersion=(?<extractVersion>\\S+))?[ \\t]*\\n[ \\t]*[A-Za-z_][A-Za-z0-9_-]*:[ \\t]*[\\\"']?(?<currentValue>[^\\\"'\\s]+)",
+        "\\|[ \\t]*`[^`\\n]+`[ \\t]*\\|[ \\t]*`(?<currentValue>[^`\\n]+)`[ \\t]*\\|[^\\n]*?<!--[ \\t]*renovate:[ \\t]*datasource=(?<datasource>[a-z-]+)[ \\t]+depName=(?<depName>\\S+)(?:[ \\t]+packageName=(?<packageName>\\S+))?(?:[ \\t]+versioning=(?<versioning>\\S+))?(?:[ \\t]+extractVersion=(?<extractVersion>\\S+))?[ \\t]+-->"
+      ],
+      "packageNameTemplate": "{{#if packageName}}{{{packageName}}}{{else}}{{{depName}}}{{/if}}",
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}",
+      "extractVersionTemplate": "{{#if extractVersion}}{{{extractVersion}}}{{else}}^(?<version>.+)${{/if}}",
+      "depTypeTemplate": "renovate-annotation"
+    },
+    {
+      "customType": "regex",
+      "description": "Age the runner labels of an os: matrix list. The github-actions manager reads a runner label only from a literal runs-on: value, so runs-on: ${{ matrix.os }} in reusable-tf-lint.yaml leaves its labels unread. The first expression takes one os: [ ... ] list, the second each ubuntu-, macos- or windows- label in it, against the same github-runners datasource the built-in manager uses, so a matrix label and a runs-on: label of one OS move on one branch. A -latest label carries no version and doesn't match: pin the label to keep it aging.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStringsStrategy": "recursive",
+      "matchStrings": [
+        "\\n[ \\t]*os:[ \\t]*\\[[^\\]\\n]*\\]",
+        "\\b(?<depName>ubuntu|macos|windows)-(?<currentValue>[0-9][0-9.]*(?:-[a-z]+)?)\\b"
+      ],
+      "datasourceTemplate": "github-runners",
+      "depTypeTemplate": "github-runner-matrix"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Keep a ShellCheck bump off automerge. The renovate: comment in reusable-shellcheck.yaml lets Renovate rewrite SHELLCHECK_VERSION, but it can't recompute SHELLCHECK_SHA256, so the bump pull request needs a human to copy the digest of the new linux.x86_64 asset (gh api repos/koalaman/shellcheck/releases/tags/v<version>, field digest). Until then the install step refuses the stale checksum.",
+      "matchPackageNames": [
+        "koalaman/shellcheck"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Drop the git-refs proposals for hassfest and hacs/action. The github-actions manager now resolves a digest pinned with a branch comment (# master, # main) through the github-digest datasource itself (hassfest's bump lands on renovate/digests), so the git-refs custom managers of the shared preset propose the same digest on a second branch, and the two pull requests conflict on one line. hacs/action has no update today, but would split the same way once main moves. Local until the preset drops both managers (#603).",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDepNames": [
+        "home-assistant/actions",
+        "hacs/action"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Group the minor and patch updates of GitHub Actions into one pull request. Each carries a changelog, but a minor action bump rarely needs more than a green run, and one pull request per action used most of the open pull request budget. Runner labels (depType github-runner) stay out: an image change is its own decision. nolte/gh-plumbing stays out, as the preset requires.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "matchPackageNames": [
+        "!nolte/gh-plumbing"
+      ],
+      "groupName": "github-actions (non-major)",
+      "groupSlug": "github-actions-non-major"
+    },
+    {
+      "description": "Group the major updates of the official actions/* actions. They usually move the Node runtime of the action together, so they land as one reviewed change; a breaking one holds the group until it is fixed or split out.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "actions/**"
+      ],
+      "groupName": "actions (major)",
+      "groupSlug": "actions"
+    },
+    {
+      "description": "Group the major updates of the docker/* actions. reusable-docker-lint-build.yaml and reusable-docker-publish.yaml use them together, so they are tested together.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "action"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "docker/**"
+      ],
+      "groupName": "docker actions (major)",
+      "groupSlug": "docker-actions"
+    },
+    {
+      "description": "Group the minor and patch updates of the Python tooling from PyPI: the MkDocs stack in requirements-dev.txt, the hash-pinned audit requirements and the inline pip pins of the workflows. A major update stays its own pull request (pymdown-extensions broke the docs build once, #365). pre-commit keeps the group of the preset.",
+      "matchDatasources": [
+        "pypi"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "matchPackageNames": [
+        "!pre-commit"
+      ],
+      "groupName": "python tooling (non-major)",
+      "groupSlug": "python-tooling-non-major"
+    },
+    {
+      "description": "Bump the Vale binary and the nolte/vale-style rules together. Both change which alerts the spelling check and the release-notes gate raise, and the Vale bump needs a human anyway (checksum line, .tool-versions), so one review covers both. The preset keeps vale-cli/vale off automerge.",
+      "matchPackageNames": [
+        "vale-cli/vale",
+        "nolte/vale-style"
+      ],
+      "groupName": "vale",
+      "groupSlug": "vale"
+    }
+  ]
 }

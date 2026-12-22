@@ -18,15 +18,15 @@ permissions:
 jobs:
   molecule:
     name: "Ansible Molecule Tests"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout master
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Start ansible molecule Based Tests
-        uses: gofrolist/molecule-action@2f3cabc46b44fd81be92d7879407fde9c4479df1 # v2.7.79
+        uses: gofrolist/molecule-action@0cba947537b06eb8cdb7fcc489d6bc4ec1d74081 # v2.9.24
         with:
           molecule_working_dir: ${{ inputs.molecule_working_dir }}
           molecule_args: ${{ inputs.molecule_args }}

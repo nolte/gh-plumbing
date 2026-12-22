@@ -10,8 +10,11 @@ cache scope, which every branch restores from. #472 and #476 fixed this for
 combined `actions/cache` steps (the `no-combined-actions-cache` pre-commit
 hook refuses those); #494 found the same shape in `actions/setup-node`, whose
 `package-manager-cache` input defaults to true and caches npm's store whenever
-the caller's package.json names npm as its package manager. This script
-refuses the class for the setup actions this repository uses.
+the caller's package.json names npm as its package manager; #504 found it in
+`aquasecurity/trivy-action`, whose `cache` input defaults to true and saves
+the vulnerability database through a combined `actions/cache` step inside the
+action, after the caller's tree was scanned. This script refuses the class
+for the actions this repository uses.
 
 Predicate: EVERY step, in every workflow under `.github/workflows/` and every
 composite action under `.github/actions/` or `actions/`, whose `uses:` is
@@ -22,7 +25,9 @@ composite action under `.github/actions/` or `actions/`, whose `uses:` is
   * `actions/setup-python@<ref>` sets no `with.cache` (it caches only when
     asked, so absence is the safe state);
   * `terraform-linters/setup-tflint@<ref>` sets `with.cache` to nothing but a
-    literal `false` (its default).
+    literal `false` (its default);
+  * `aquasecurity/trivy-action@<ref>` sets `with.cache` to a literal `false`
+    -- a missing key is the implicit `true`.
 
 An expression (`${{ ... }}`) is not a literal `false`: the guard can't tell
 what it resolves to, so it is a finding, as in checkout_credentials.py. Every
@@ -42,10 +47,8 @@ step added to any workflow is covered without anyone opting it in.
 
 Not covered:
 
-  * other actions with a cache of their own. `aquasecurity/trivy-action`
-    (input `cache`, default true, a combined `actions/cache` step inside the
-    action) is a known open one; a new action with such an input needs a
-    rule in RULES, or it passes unseen.
+  * other actions with a cache of their own. A new action with such an
+    input needs a rule in RULES, or it passes unseen.
   * caches saved inside third-party actions' own steps, and caches written
     by hand from a `run:` step.
   * a step whose `uses:` itself comes in through a merge key: the selector
@@ -76,6 +79,7 @@ RULES: dict[str, dict[str, str]] = {
     "actions/setup-node": {"package-manager-cache": "false", "cache": "absent"},
     "actions/setup-python": {"cache": "absent"},
     "terraform-linters/setup-tflint": {"cache": "off"},
+    "aquasecurity/trivy-action": {"cache": "false"},
 }
 
 
