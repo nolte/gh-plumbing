@@ -1047,16 +1047,17 @@ jobs:
           # A bot's handle is an identifier, not prose: release-drafter writes
           # `@[renovate[bot]](https://github.com/apps/renovate)`, and a style
           # that knows the product name then reports the handle's spelling on
-          # every entry the bot authored. The copy Vale reads has such a handle
-          # removed; the draft itself is not touched. Removing adds no
-          # backtick, so a handle inside a code span can't open or close one.
-          # Only the handle goes: the link form must point at a GitHub App
-          # page, so no other text can ride in its destination. A human handle
-          # stays.
+          # every entry the bot authored. In the copy Vale reads, the plain word
+          # `bot` stands in for such a handle; the draft itself is not touched.
+          # A word, not nothing and not inline code: an empty replacement or an
+          # added backtick can turn the prose around it into code, which Vale
+          # skips. Only the handle is replaced: the link form must point at a
+          # GitHub App page, so no other text can ride in its destination. A
+          # human handle stays.
           bot_handles() {
             sed -E \
-              -e 's/@\[[A-Za-z0-9-]+\[bot\]\]\(https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\)//g' \
-              -e 's/(^|[ (,])@[A-Za-z0-9-]+\[bot\]/\1/g'
+              -e 's/@\[[A-Za-z0-9-]+\[bot\]\]\(https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\)/bot/g' \
+              -e 's/(^|[ (,])@[A-Za-z0-9-]+\[bot\]/\1bot/g'
           }
           printf '%s\n' "$body" | bot_handles > "$notes"
 

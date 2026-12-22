@@ -131,16 +131,22 @@ def test_clean_notes_pass(run):
     [
         (
             "- `chore(deps): update x` (#1) @[renovate[bot]](https://github.com/apps/renovate)",
-            "- `chore(deps): update x` (#1) ",
+            "- `chore(deps): update x` (#1) bot",
         ),
-        ("- `chore(deps): update x` (#1) @dependabot[bot]", "- `chore(deps): update x` (#1) "),
-        ("@renovate[bot] opened it", " opened it"),
+        ("- `chore(deps): update x` (#1) @dependabot[bot]", "- `chore(deps): update x` (#1) bot"),
+        ("@renovate[bot] opened it", "bot opened it"),
+        # A stand-in word keeps prose prose: nothing here becomes a code block or span.
+        ("@renovate[bot]    sentense with speling erors", "bot    sentense with speling erors"),
+        (
+            "- `@[renovate[bot]](https://github.com/apps/renovate)` sentense with speling erors `` end",
+            "- `bot` sentense with speling erors `` end",
+        ),
         (
             "Thanks (@renovate[bot], @[github-actions[bot]](https://github.com/apps/github-actions))",
-            "Thanks (, )",
+            "Thanks (bot, bot)",
         ),
-        # Inside a code span the handle goes too, and no backtick is added.
-        ("- `ci: skip automerge for @renovate[bot] pulls` (#5) @nolte", "- `ci: skip automerge for  pulls` (#5) @nolte"),
+        # Inside a code span the handle is replaced too, and no backtick is added.
+        ("- `ci: skip automerge for @renovate[bot] pulls` (#5) @nolte", "- `ci: skip automerge for bot pulls` (#5) @nolte"),
         # Left alone: text in a link destination that is no App page, a human
         # handle, an `@` that is no handle, an address.
         (
