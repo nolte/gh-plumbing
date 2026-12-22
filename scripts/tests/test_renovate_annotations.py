@@ -135,6 +135,12 @@ def test_the_runner_matrix_manager_stays_in_the_os_input():
             "      other:\n        type: string\n"
             "        default: '[\"ubuntu-22.04\"]'\n")
     assert _runner_lists(text) == []
+    # With a default of its own, that default alone is read: neither the
+    # description's label nor the next input's.
+    own = text.replace("        type: string\n      other:",
+                       "        type: string\n        default: '[\"macos-15\"]'\n      other:")
+    assert own != text
+    assert _runner_lists(own) == ["""default: '["macos-15"]"""]
 
 
 def test_no_workflow_runs_on_a_latest_label():
