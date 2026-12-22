@@ -149,8 +149,6 @@ _TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
               r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
 
 GAPS = (
-    Gap("doc-quoted-paren-in-substitution", 'x=$(: ")"); echo "$VALUE"',
-        rf"(\$\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
     Gap("doc-quote-in-backtick", ': "`: "`"; echo "$VALUE"', r"`: \"`", "`:`"),
     Gap("doc-redirect-split", 'echo "$VALUE" > /dev/null >\\\n&2', r">\\\n&", ">&"),
     Gap("doc-case-in-substitution", 'echo "$(case a in a) echo "$VALUE" >&2;; esac)" > /dev/null',
@@ -184,8 +182,6 @@ GAPS = (
         rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),
     Gap("#581-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
         rf"({_CLOSER}{_TO_STDERR}.{{0,200}}?{_CLOSER})[ \t]+1?>[>|]?(?=[ \t]*[\"']?(?:\w|/dev/null))", r"\1 | cat >"),
-    Gap("#582-quoted-paren-in-process-substitution", 'cat <(echo "a ) $VALUE")',
-        rf"([<>]\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
     Gap("#582-quoted-brace-in-expansion", "x=a; echo a ${x:-'}'} \"$VALUE\"", r"(\$\{\w+:?[-+=?])'\}'", r"\1'a'"),
     Gap("#581-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
         rf"(\|&?\s*){_COMPOUND}", r"\1cat > /dev/null"),

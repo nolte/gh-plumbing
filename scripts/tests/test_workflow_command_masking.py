@@ -9198,3 +9198,39 @@ def test_issue_601_multiline_single_quoted_depth_text_stays_literal():
     body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
     found = guard.audit_body(body, entries=())
     assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def test_issue_601_quoted_parens_in_process_substitution_do_not_hide_print():
+    line = "true <(true '('); " * 65 + 'echo "prefix $VALUE" >&2'
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["message"].startswith("`VALUE`") for f in found)
+
+
+def test_issue_601_nested_regex_conditional_restores_outer_regex_mode():
+    deep = "x=$(" * 65 + 'echo "prefix $VALUE" >&2' + ")" * 65
+    line = "[[ foo =~ $( [[ a == a ]]; printf %s foo)(foo)#$(" + deep + ") ]] || true"
+    assert guard.substitution_depth(line) > guard.SUBSTITUTION_DEPTH
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def test_issue_601_parameter_expansion_nested_quotes_do_not_hide_ansi_c_substitution():
+    line = "unset v; x=\"${v:-\"$'\\'$(echo \"prefix $VALUE\" >&2)\"}\""
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert any(f["message"].startswith("`VALUE`") for f in found)
+
+
+def test_issue_601_carried_arithmetic_grouping_parentheses_are_not_substitutions():
+    lines = ["x=$(( " + "(" * 64, "1", ")" * 64 + " ))"]
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    found = guard.audit_body(body, entries=())
+    assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def test_issue_601_quoted_parens_inside_substitution_do_not_leave_it_open():
+    blanked = guard.unquoted("echo $(printf '%s' ')') > f")
+    assert blanked.endswith("> f")
+    assert "printf" not in blanked

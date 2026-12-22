@@ -2476,9 +2476,10 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
                 inner = c
             elif c == "#" and text[i - 1] in " \t;&|()":
                 commented = depth
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth:
-                inner = None
+            if inner is None:
+                depth += {"(": 1, ")": -1}.get(c, 0)
+                if not depth:
+                    inner = None
             out.append(fill)
         elif text.startswith(("$(", "<(", ">("), i):
             depth = 1
@@ -3711,20 +3712,48 @@ def _escaped_at(text: str, pos: int) -> bool:
 
 def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...], int | None, int]:
     """`context_scan`, and the fewest contexts open at any point of the text (`stack`'s own count at most)."""
+    open_, _, cut, low = _context_walk_full(text, stack)
+    return open_, cut, low
+
+
+def context_scan_with_kinds(text: str, stack: tuple[str, ...] = (),
+                            stack_kinds: tuple[str | None, ...] | None = None) -> tuple[tuple[str, ...], tuple[str | None, ...], int | None]:
+    """`context_scan`, with the kind of each open context (`sub`, `paren`, `pattern` or None)."""
+    open_, kinds, cut, _ = _context_walk_full(text, stack, stack_kinds)
+    return open_, kinds, cut
+
+
+def _context_walk_full(text: str, stack: tuple[str, ...] = (),
+                       stack_kinds: tuple[str | None, ...] | None = None) -> tuple[tuple[str, ...], tuple[str | None, ...], int | None, int]:
     open_ = list(stack)
-    kinds: list[str | None] = [None] * len(open_)
+    kinds: list[str | None] = list(stack_kinds) if stack_kinds is not None else [None] * len(open_)
+    cond: list[tuple[bool, bool]] = [(False, False)] * (len(open_) + 1)
     closed_subst_at = -1
     low = len(open_)
     in_cond = False
     regex_cond = False
+
+    def push(tok: str, kind: str | None) -> None:
+        nonlocal in_cond, regex_cond
+        open_.append(tok)
+        kinds.append(kind)
+        cond.append((in_cond, regex_cond))
+        in_cond, regex_cond = False, False
+
+    def pop() -> None:
+        nonlocal in_cond, regex_cond
+        open_.pop()
+        kinds.pop()
+        if cond:
+            in_cond, regex_cond = cond.pop()
+
     i = 0
     while i < len(text):
         c = text[i]
         top = open_[-1] if open_ else None
         if top == "'":
             if c == "'":
-                open_.pop()
-                kinds.pop()
+                pop()
                 low = min(low, len(open_))
             i += 1
             continue
@@ -3736,22 +3765,17 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
             continue
         if top == "$'":
             if c == "'":
-                open_.pop()
-                kinds.pop()
+                pop()
         elif top == "`":
             if c == "`":
-                open_.pop()
-                kinds.pop()
+                pop()
         elif top == '"':
             if c == '"':
-                open_.pop()
-                kinds.pop()
+                pop()
             elif c == "`":
-                open_.append("`")
-                kinds.append(None)
+                push("`", None)
             elif text.startswith(("$(", "${"), i):
-                open_.append(text[i + 1])
-                kinds.append("sub" if text[i + 1] == "(" else None)
+                push(text[i + 1], "sub" if text[i + 1] == "(" else None)
                 i += 1
         elif c == "[" and not in_cond and text.startswith("[[", i) \
                 and (i == 0 or text[i - 1] in " \t;&|()") \
@@ -3768,42 +3792,36 @@ def context_walk(text: str, stack: tuple[str, ...] = ()) -> tuple[tuple[str, ...
             regex_cond = True
             i += 1
         elif regex_cond and c == "(":
-            open_.append("(")
-            kinds.append("pattern")
+            push("(", "pattern")
         elif c == "#" and top != "{" and (
             i == 0 or (text[i - 1] in " \t;&|()" and not _escaped_at(text, i - 1)
                        and closed_subst_at != i - 1)
         ):
-            return tuple(open_), i, low  # a comment to the line end: what is open stays open
+            return tuple(open_), tuple(kinds), i, low  # a comment to the line end: what is open stays open
         elif text.startswith("$'", i):
-            open_.append("$'")
-            kinds.append(None)
+            push("$'", None)
             i += 1
         elif c in "@*+?!" and text.startswith("(", i + 1):
-            open_.append("(")
-            kinds.append("pattern")
+            push("(", "pattern")
             i += 1
         elif text.startswith(("$(", "<(", ">(", "${"), i):
-            open_.append(text[i + 1])
-            kinds.append("sub" if text[i + 1] == "(" else None)
+            push(text[i + 1], "sub" if text[i + 1] == "(" else None)
             i += 1
         elif c in "'\"`":
-            open_.append(c)
-            kinds.append(None)
+            push(c, None)
         elif top == "(" and c in "()":
             if c == "(":
-                open_.append("(")
-                kinds.append("paren")
+                push("(", "paren")
             else:
-                open_.pop()
-                if kinds.pop() in ("sub", "pattern"):
+                kind = kinds[-1] if kinds else None
+                pop()
+                if kind in ("sub", "pattern"):
                     closed_subst_at = i
         elif top == "{" and c == "}":
-            open_.pop()
-            kinds.pop()
+            pop()
         low = min(low, len(open_))
         i += 1
-    return tuple(open_), None, low
+    return tuple(open_), tuple(kinds), None, low
 
 
 # What `arithmetic_walk` reads as arithmetic: a `((` or `$((` (`for ((` too)
@@ -5545,35 +5563,7 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
     Not one in quotes, a backtick substitution or a `$(...)`, whose output
     is captured. An unclosed one runs to the end of the line.
     """
-    out = []
-    i, quote, depth, body = 0, None, 0, None
-    while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote in ("'", "`"):
-            quote = None if c == quote else quote
-        elif quote == '"' and not depth:
-            quote = None if c == '"' else quote
-            if text.startswith("$(", i):
-                depth, body = 1, None
-                i += 2
-                continue
-        elif depth:
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth and body is not None:
-                out.append((body[0], body[1], i))
-        elif text.startswith(("$(", "<(", ">("), i):
-            depth, body = 1, None if c == "$" else (c, i + 2)
-            i += 2
-            continue
-        elif c in "'\"`":
-            quote = c
-        i += 1
-    if depth and body is not None:
-        out.append((body[0], body[1], len(text)))
-    return out
+    return [(kind, start, stop) for kind, start, stop in substitutions(text) if kind in "<>"]
 
 
 # The prints `logged_prints` and `substituted_log_prints` read, per text,
@@ -5664,39 +5654,55 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
     one runs to the end of the line.
     """
     out = []
-    i, quote = 0, None
+    i = 0
+    stack: list[str] = []
     while i < len(text):
         c = text[i]
-        if c == "\\" and quote != "'":
+        top = stack[-1] if stack else None
+        if c == "\\" and top != "'":
             i += 2
             continue
-        if quote == "'":
-            quote = None if c == "'" else quote
-        elif c == "$" and text.startswith("$$", i):
+        if top == "'":
+            if c == "'":
+                stack.pop()
+            i += 1
+            continue
+        if top == "$'":
+            if c == "'":
+                stack.pop()
+            i += 1
+            continue
+        if c == "$" and text.startswith("$$", i):
             i += 2
             continue
-        elif quote == "$'":
-            quote = None if c == "'" else quote
-        elif quote is None and not heredoc and text.startswith("$'", i):
-            quote = "$'"
+        if not heredoc and top in (None, "{") and text.startswith("$'", i):
+            stack.append("$'")
             i += 2
             continue
-        elif text.startswith("$(", i) or (quote is None and not heredoc and text.startswith(("<(", ">("), i)):
+        if not heredoc and text.startswith("${", i) and top in (None, '"', "{"):
+            stack.append("{")
+            i += 2
+            continue
+        if text.startswith("$(", i) or (top is None and not heredoc and text.startswith(("<(", ">("), i)):
             stop = _skip_balanced(text, i + 2, "(", ")")
             closed = text[stop - 1:stop] == ")" and stop > i + 2
             out.append((c if c in "<>" else "$", i + 2, stop - 1 if closed else stop))
             i = stop
             continue
-        elif c == "`":
+        if c == "`" and top in (None, '"', "{"):
             stop = _backtick_end(text, i)
             closed = text[stop - 1:stop] == "`" and stop - 1 > i
             out.append(("`", i + 1, stop - 1 if closed else stop))
             i = stop
             continue
-        elif quote == '"':
-            quote = None if c == '"' else quote
-        elif c in "'\"" and not heredoc and quote is None:
-            quote = c
+        if not heredoc:
+            if top == '"':
+                if c == '"':
+                    stack.pop()
+            elif c in "'\"" and top in (None, "{"):
+                stack.append(c)
+            elif top == "{" and c == "}":
+                stack.pop()
         i += 1
     return out
 
@@ -10518,24 +10524,26 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
     findings = []
     tight = tight_lines(body.lines) if "<" in "\n".join(body.lines) or "\\" in "\n".join(body.lines) else {}
     carry: tuple[str, ...] = ()
+    carry_kinds: tuple[str | None, ...] = ()
     deep = set()
     for unit in checker.units:
         if unit.lang not in ("sh", "sh-heredoc"):
-            carry = ()
+            carry, carry_kinds = (), ()
             continue
         if unit.lang == "sh-heredoc":
-            carry = ()
+            carry, carry_kinds = (), ()
             if substitution_depth(unit.text, True) > SUBSTITUTION_DEPTH or (
                     unit.text in tight and substitution_depth(tight[unit.text][0]) > SUBSTITUTION_DEPTH):
                 deep.add(unit.index)
             continue
-        prefix = "".join(CONTEXT_OPENER[c] for c in carry)
+        prefix = "".join(CONTEXT_OPENER[c] if not (c == "(" and kind in ("paren", "pattern", None)) else "("
+                         for c, kind in zip(carry, carry_kinds))
         measured = prefix + unit.text
         if substitution_depth(measured) > SUBSTITUTION_DEPTH or (
                 unit.text in tight
                 and substitution_depth(prefix + tight[unit.text][0]) > SUBSTITUTION_DEPTH):
             deep.add(unit.index)
-        carry = context_scan(unit.text, carry)[0]
+        carry, carry_kinds, _ = context_scan_with_kinds(unit.text, carry, carry_kinds)
     deep = sorted(deep)
     for index in deep:
         findings.append(finding(
