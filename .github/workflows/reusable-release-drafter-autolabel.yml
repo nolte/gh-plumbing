@@ -3,10 +3,14 @@ name: Release Drafter Autolabel
 # Runs the `autolabeler:` block of the release-drafter configuration -- and
 # nothing else -- so every pull request carries the type label its
 # Conventional-Commits title implies and lands under one changelog category.
+# It uses release-drafter's separate `autolabeler` action. The action that
+# writes the release draft is not part of this workflow at all, so a pull
+# request cannot rewrite the draft whatever inputs or configuration it meets.
 # A second step then removes the type labels the title no longer implies:
-# release-drafter's autolabeler only ever adds (v6.4.0 `index.js` calls
-# `issues.addLabels` and nothing else), so `feat: x` retitled to `fix: x`
-# otherwise kept both and was listed under two categories (#479).
+# release-drafter's autolabeler only adds labels unless the configuration sets
+# `sync-labels: true`, which the shared configuration doesn't, so `feat: x`
+# retitled to `fix: x` otherwise kept both and was listed under two categories
+# (#479).
 #
 # release-drafter evaluates `autolabeler:` only on `pull_request` and
 # `pull_request_target` events. `reusable-release-drafter.yml` runs on the
@@ -19,8 +23,9 @@ name: Release Drafter Autolabel
 # here because nothing from the pull request is executed -- there is no
 # checkout, and release-drafter reads only metadata -- the title, head branch
 # name and body from the event payload, and the changed file names through the
-# API -- matching them against rules from the configuration on the
-# repository's default branch. The removal step reads the title through `env:`
+# API -- matching them against rules from the configuration on the ref the
+# workflow runs for. Under `pull_request_target` that is the pull request's
+# base branch, never its head. The removal step reads the title through `env:`
 # only and matches it with bash regexes; it never evaluates it or passes it to
 # a command. Keep it that way: never add a checkout of the pull request head
 # to this workflow.
@@ -76,13 +81,14 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Apply type label from the title
-        uses: release-drafter/release-drafter@6a93d829887aa2e0748befe2e808c66c0ec6e4c7 # v6.4.0
+        # The `autolabeler` sub-action only labels. The draft is maintained on
+        # push by reusable-release-drafter.yml; a pull request must not
+        # rewrite it, and this action has no code path that could.
+        uses: release-drafter/release-drafter/autolabeler@219950ee989b0cc9e6515de35a006bb6686309b7 # v8.0.0
         with:
-          # Autolabel only. The draft is maintained on push by
-          # reusable-release-drafter.yml; a pull request must not rewrite it.
-          disable-releaser: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.token }}
+          # The action takes its token from this input, not from GITHUB_TOKEN
+          # in `env:`.
+          token: ${{ secrets.token }}
 
       # Runs only after release-drafter succeeded. With the shared
       # configuration the label the title implies is then on the pull request;

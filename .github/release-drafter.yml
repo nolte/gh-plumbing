@@ -1,4 +1,10 @@
 ---
 # These settings are synced to GitHub by https://probot.github.io/apps/release-drafter/
 
-_extends: gh-plumbing:.github/commons-release-drafter.yml
+# The leading `/` is specific to this repository. From v8 on release-drafter
+# resolves a relative `_extends` target in the same repository and ref against
+# this file's directory, which would look for `.github/.github/...`; a leading
+# `/` starts at the repository root. Every other repository keeps the
+# documented `gh-plumbing:.github/commons-release-drafter.yml`: a target in
+# another repository still starts at that repository's root.
+_extends: gh-plumbing:/.github/commons-release-drafter.yml

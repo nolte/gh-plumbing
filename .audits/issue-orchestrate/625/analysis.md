@@ -127,4 +127,14 @@ P1 → P2 → P3 → P4
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
 
+## Plan revision 1 (2026-12-22, operator answer "Zweite Commons-Datei")
+
+- **Refuted by P1, re-measured by the orchestrator:** "behaviour stays, commons comments only". v8.0.0 (219950e) `packages/core/src/config/merge-input-and-config.ts:231-246` throws on `$TITLE`, `$NUMBER`, `$AUTHOR`, `$AUTHORS` in `change-template`; validation runs on the composed `_extends` chain (`gh-actions/src/common/config/get-release-drafter-config.ts`). v6 prints unknown variables verbatim. No template serves both.
+- **Refuted: "consumers call the reusable workflows at `@develop`"** (issue Scope). All 23 consumer `release-drafter.yml` callers pin a tag or SHA (`gh api …/contents/.github/workflows/release-drafter.yml`, 2026-12-22); the commons file is read from gh-plumbing's default branch. So the commons must stay v6-readable until consumers bump their pin.
+- **Decision:** P1b adds `.github/commons-release-drafter-v8.yml` (`_extends: /.github/commons-release-drafter.yml`, overrides only `change-template: '- `$CHANGE_TITLE` ($CHANGE_REFERENCE) @$CHANGE_AUTHOR'`). gh-plumbing's own pointer becomes `gh-plumbing:/.github/commons-release-drafter-v8.yml`. `commons-release-drafter.yml` keeps its template; only its comments change. Specialist: same as P1.
+- **P3 widened:** the docs show the v8 pointer `gh-plumbing:.github/commons-release-drafter-v8.yml` as the form for callers on the v8 reusable and keep the old one for v6 pins; the change is a required consumer action when bumping the pin (breaking-change label, release notes).
+- **Scope correction:** "no consumer edit" holds only until a consumer bumps; the pointer switch is then required. Consumer repos themselves stay out of this run.
+
 ## Dispatch log
+
+2026-12-22 P1 dispatched to general-purpose applying nolte-shared:cicd-pipeline-design — three files patched (both reusables on v8.0.0 with `with: token`, own pointer absolute); hypotheses 1-4 confirmed; refutation: `change-template` rejected by v8 (see Plan revision 1); actionlint rc=0 (shellcheck integration not run), pytest 1 failed (known baseline) / 5912 passed, pre-commit rc=0.
