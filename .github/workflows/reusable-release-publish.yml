@@ -1044,7 +1044,22 @@ jobs:
           # `[*.md]` section the same way it does for any documentation page.
           notes=release-notes.vale.md
           trap 'rm -f "$notes"' EXIT
-          printf '%s\n' "$body" > "$notes"
+          # A bot's handle is an identifier, not prose: release-drafter writes
+          # `@[renovate[bot]](https://github.com/apps/renovate)`, and a style
+          # that knows the product name then reports the handle's spelling on
+          # every entry the bot authored. In the copy Vale reads, the plain word
+          # `bot` stands in for such a handle; the draft itself is not touched.
+          # A word, not nothing and not inline code: an empty replacement or an
+          # added backtick can turn the prose around it into code, which Vale
+          # skips. Only the handle is replaced: the link form must point at a
+          # GitHub App page, so no other text can ride in its destination. A
+          # human handle stays.
+          bot_handles() {
+            sed -E \
+              -e 's/@\[[A-Za-z0-9-]+\[bot\]\]\(https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\)/bot/g' \
+              -e 's/(^|[ (,])@[A-Za-z0-9-]+\[bot\]/\1bot/g'
+          }
+          printf '%s\n' "$body" | bot_handles > "$notes"
 
           if ! vale --minAlertLevel=error "$notes" 2>&1 | neutralise; then
             echo "::error::The release notes for '$TAG' carry Vale errors. Edit the draft body (gh release edit '$TAG' --notes-file ...) and re-run -- publishing freezes this text."
