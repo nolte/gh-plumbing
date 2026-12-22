@@ -98,10 +98,10 @@ Your pin decides which release-drafter version runs. The shared configuration do
     Under v8, release-drafter resolves a relative `_extends` target in the same repository and ref starting from the folder of the extending file. A target in another repository still starts at that repository's root, so the pointer in the preceding steps needs no change. A repository that extends a file of its own writes a leading `/`, which starts at the repository root: `/.github/<file>`. This repository itself uses `gh-plumbing:/.github/commons-release-drafter-v8.yml`.
 
 !!! note "Where v8 reads your configuration"
-    Under v8, release-drafter reads the repository's own `.github/release-drafter.yml` from the ref the workflow runs for. Under v6, it always came from the default branch. For a push to the default branch and for `pull_request_target`, both are the same ref.
+    Under v8, release-drafter reads the repository's own `.github/release-drafter.yml` from the ref the workflow runs for. Under v6, it always came from the default branch. For a push to the default branch, and for `pull_request_target` on a pull request against the default branch, both are the same ref.
 
 !!! note "Deprecation warnings in the log"
-    On every run, v8 logs deprecation warnings for `categories[*].labels`, `exclude-labels`, and `version-resolver.*.labels`. They come from the shared base file, which still serves callers on v6. They're expected and need no action.
+    In every Release Drafter run that updates the draft, v8 logs deprecation warnings for `categories[*].labels`, `exclude-labels`, and `version-resolver.*.labels`. They come from the shared base file, which still serves callers on v6. A run of `reusable-release-drafter-autolabel.yml` doesn't show them. They're expected and need no action.
 
 The workflow files need no other change. Under v8, the action takes its token from an input, and both reusable workflows pass it. `secrets.token`, `app-id`, and the `permissions:` of the calling job stay as they are.
 

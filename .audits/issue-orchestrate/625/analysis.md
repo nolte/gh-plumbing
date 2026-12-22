@@ -130,6 +130,14 @@ P1 → P2 → P3 → P4
 | category-label guard and its pre-commit hook didn't see the `-v8` file | specialist result (P1b) | fixed directly | scratch copy with `categories: []` in the `-v8` file: rc=1 after the fix; `.pre-commit-config.yaml:23` | none |
 | `AUDIENCES.md:143` revisit trigger (new `commons-*.yml`) fires | specialist result (P3) | noted in Risk / rollout notes; artifact owned by `audience-identify`, fails (a) | `AUDIENCES.md:143` | none |
 | v8 logs deprecation warnings for `categories[*].labels`, `exclude-labels`, top-level `version-resolver` | specialist result (P1) | noted in Risk / rollout notes; rewriting them would break v6 callers of the base file, fails (b) | `parse-categories.ts:105-112,223-233` @ 219950e | none |
+| docs claimed a specific symptom for "new pointer, old pin" that no run showed | diff review @ 874848b | fixed directly (symptom removed) | `docs/en/workflows/release.md:92`; reviewer read of `@probot/octokit-plugin-config` `_extends` regex (main, not the bundled version) | none |
+| `-v8` comment limited the leading `/` to gh-plumbing; autolabel comment said "base branch"; docs line 52 "only ever adds labels" | diff review @ 874848b, security review | fixed directly | `normalize-filepath.ts:38-46` @ 219950e | none |
+| guard didn't check the `-v8` file's `_extends` target | security review (N6) | fixed directly | scratch copy with a changed `_extends`: rc=1 | none |
+| docs note equated `pull_request_target` ref with the default branch; "on every run" too wide | diff review @ f00e255 (0 blocking) | fixed directly | `docs/en/workflows/release.md:100-104` | none |
+| proof workflow's dry-run depends on `commitish` not being set in configuration; restore step outside dry-run | security review (S1, N1, N2) | accepted for the proof; removal before ready is a closing condition | `release-orchestration.ts:111-124` @ 219950e | none |
+| three drafts tagged `v3.0.0` made capture/restore ambiguous | diff review @ 874848b | two older drafts deleted on operator approval 2026-12-22 (488173377, 470679129) | `gh api repos/nolte/gh-plumbing/releases` | none |
+| `CLAUDE.md:52` still names the old pointer pattern | diff review @ 874848b | not changed: project instructions, operator decision pending | `CLAUDE.md:52` | none |
+| App token carries the installation's full permissions; backtick escape inside a code span | security review (N5, N7) | pre-existing, noted in Risk / rollout notes | `reusable-release-drafter.yml:69-72` | none |
 
 ## Plan revision 1 (2026-12-22, operator answer "Zweite Commons-Datei")
 

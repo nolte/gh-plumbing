@@ -98,10 +98,10 @@ Dein Pin entscheidet, welche Release-Drafter-Version läuft. Die geteilte Konfig
     v8 löst ein relatives `_extends`-Ziel im selben Repository und Ref gegen das Verzeichnis der erweiternden Datei auf. Ein Ziel in einem anderen Repository beginnt weiterhin an dessen Wurzel, der Zeiger aus den vorstehenden Schritten braucht also keine Änderung. Ein Repository, das eine eigene Datei erweitert, schreibt einen führenden `/`, der an der Repository-Wurzel beginnt: `/.github/<file>`. gh-plumbing selbst verwendet `gh-plumbing:/.github/commons-release-drafter-v8.yml`.
 
 !!! note "Woher v8 deine Konfiguration liest"
-    Unter v8 liest Release-Drafter die eigene `.github/release-drafter.yml` des Repositorys von dem Ref, für den der Workflow läuft. v6 las sie immer vom Default-Branch. Bei einem Push auf den Default-Branch und bei `pull_request_target` ist beides derselbe Ref.
+    Unter v8 liest Release-Drafter die eigene `.github/release-drafter.yml` des Repositorys von dem Ref, für den der Workflow läuft. v6 las sie immer vom Default-Branch. Bei einem Push auf den Default-Branch und bei `pull_request_target` für einen Pull Request gegen den Default-Branch ist beides derselbe Ref.
 
 !!! note "Deprecation-Warnungen im Log"
-    v8 protokolliert bei jedem Lauf Deprecation-Warnungen für `categories[*].labels`, `exclude-labels` und `version-resolver.*.labels`. Sie stammen aus der geteilten Basisdatei, die weiterhin Aufrufer auf v6 bedient. Sie sind erwartet und erfordern keine Aktion.
+    v8 protokolliert in jedem Release-Drafter-Lauf, der den Entwurf aktualisiert, Deprecation-Warnungen für `categories[*].labels`, `exclude-labels` und `version-resolver.*.labels`. Sie stammen aus der geteilten Basisdatei, die weiterhin Aufrufer auf v6 bedient. Ein Lauf von `reusable-release-drafter-autolabel.yml` zeigt sie nicht. Sie sind erwartet und erfordern keine Aktion.
 
 Die Workflow-Dateien brauchen keine weitere Änderung. v8 bezieht sein Token aus einem Input der Action, und beide Reusable-Workflows übergeben ihn. `secrets.token`, `app-id` und die `permissions:` des aufrufenden Jobs bleiben, wie sie sind.
 
