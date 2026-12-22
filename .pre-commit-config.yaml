@@ -20,7 +20,7 @@ repos:
             entry: .github/scripts/check-release-category-labels.py
             language: python
             additional_dependencies: ['pyyaml']
-            files: '^\.github/commons-(release-drafter|boring-cyborg)\.yml$'
+            files: '^\.github/commons-(release-drafter(-v8)?|boring-cyborg)\.yml$'
             pass_filenames: false
           # A combined `actions/cache` step saves in its post step, after
           # everything the job ran -- third-party code included -- could
