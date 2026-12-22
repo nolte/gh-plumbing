@@ -32,8 +32,11 @@ def test_every_test_module_runs_in_a_job():
     args = " ".join(str((j.get("with") or {}).get("pytest-args", ""))
                     for j in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"].values())
     # Deselecting filters hide tests without naming a file; refuse them here.
-    assert not {"-k", "--deselect", "--ignore", "--ignore-glob"} & {
-        a.split("=", 1)[0] for a in args.split()}, "filter options hide tests from this guard"
+    # -k and -m also take their value attached (-kname, -mslow).
+    assert not [a for a in args.split()
+                if a.split("=", 1)[0] in {"--deselect", "--ignore", "--ignore-glob"}
+                or (a.startswith(("-k", "-m")) and not a.startswith("--"))], (
+        "filter options hide tests from this guard")
     if "tests" in wired:  # a job running the whole directory covers them all
         return
     unwired = sorted(f"tests/{p.name}" for p in TESTS.glob("test_*.py")
