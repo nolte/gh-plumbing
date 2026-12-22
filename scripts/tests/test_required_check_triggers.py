@@ -359,6 +359,134 @@ def test_own_entry_overrides_commons_entry_of_the_same_name(repo):
     assert contexts == [("master", "other / Other")]
 
 
+# --- Declarations of the wrong shape (#578) --------------------------------
+#
+# Read with `or []`, each of these declared no contexts, and a guard with no
+# contexts to check passed. The shape is branch_protection_audit's own
+# is_settings_mapping(), so the audit and this guard refuse the same files.
+
+SHAPE_FAULTS = {
+    "a-list": "- develop\n",
+    "a-string": "develop\n",
+    "branches-an-empty-mapping": "branches: {}\n",
+    "branches-zero": "branches: 0\n",
+    "branches-an-empty-string": 'branches: ""\n',
+    "branches-false": "branches: false\n",
+    "branches-a-string": "branches: develop\n",
+    "an-entry-a-string": "branches: [develop]\n",
+    **{f"name-{label}": f"branches:\n  - name: {value}\n    protection:\n      required_status_checks:\n"
+                        "        contexts: [nope / never-produced]\n"
+       for label, value in {"a-float": "1.0", "a-number": "5", "true": "true", "an-empty-string": '""'}.items()},
+    "protection-a-list": "branches:\n  - name: develop\n    protection: [x]\n",
+    **{f"protection-{name}": f"branches:\n  - name: develop\n    protection: {value}\n"
+       for name, value in {"zero": "0", "an-empty-string": '""', "false": "false",
+                           "an-empty-list": "[]"}.items()},
+    "checks-a-list": "branches:\n  - name: develop\n    protection:\n      required_status_checks: [x]\n",
+    **{f"{field}-{name}": ("branches:\n  - name: develop\n    protection:\n"
+                           f"      required_status_checks:\n        {field}: {value}\n")
+       for field in ("contexts", "checks")
+       for name, value in {"zero": "0", "an-empty-mapping": "{}", "an-empty-string": '""',
+                           "false": "false"}.items()},
+    "contexts-an-empty-name": ("branches:\n  - name: develop\n    protection:\n"
+                               "      required_status_checks:\n        contexts: [\"\"]\n"),
+}
+SETTINGS_REFUSED = guard.SHAPE_REFUSED.format(".github/settings.yml")
+COMMONS_REFUSED = guard.SHAPE_REFUSED.format(".github/commons-settings.yml")
+
+
+@pytest.mark.parametrize("text", SHAPE_FAULTS.values(), ids=SHAPE_FAULTS.keys())
+def test_a_settings_file_of_the_wrong_shape_is_refused(repo, capsys, text):
+    write(repo / ".github" / "settings.yml", text)
+    with pytest.raises(SystemExit) as caught:
+        guard.main(["--root", str(repo)])
+
+    assert caught.value.code == SETTINGS_REFUSED
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("text", SHAPE_FAULTS.values(), ids=SHAPE_FAULTS.keys())
+def test_an_extended_commons_file_of_the_wrong_shape_is_refused(repo, text):
+    write(repo / ".github" / "settings.yml", "_extends: x:.github/commons-settings.yml\n" + SETTINGS)
+    write(repo / ".github" / "commons-settings.yml", text)
+    with pytest.raises(SystemExit) as caught:
+        guard.audit(repo)
+
+    assert caught.value.code == COMMONS_REFUSED
+
+
+def test_a_commons_file_of_the_wrong_shape_is_not_read_without_extends(repo):
+    """The commons are used only when the settings extend them, and refused only then."""
+    write(repo / ".github" / "commons-settings.yml", SHAPE_FAULTS["branches-zero"])
+    assert kinds(repo) == []
+
+
+def test_a_refused_declaration_exits_non_zero_without_a_traceback(repo):
+    import subprocess
+    import sys
+
+    write(repo / ".github" / "settings.yml", SHAPE_FAULTS["contexts-zero"])
+    run = subprocess.run([sys.executable, str(MODULE_PATH), "--root", str(repo)],
+                         capture_output=True, text=True, check=False)
+
+    assert run.returncode == 1
+    assert run.stderr == SETTINGS_REFUSED + "\n"
+    assert run.stdout == ""
+
+
+PARSE_FAULTS = {"a-scanner-error": "branches: [\n", "an-int-tag": "branches: !!int x\n"}
+
+
+@pytest.mark.parametrize("text", PARSE_FAULTS.values(), ids=PARSE_FAULTS.keys())
+def test_a_settings_file_that_does_not_parse_is_refused_without_a_traceback(repo, text):
+    import subprocess
+    import sys
+
+    write(repo / ".github" / "settings.yml", text)
+    run = subprocess.run([sys.executable, str(MODULE_PATH), "--root", str(repo)],
+                         capture_output=True, text=True, check=False)
+
+    assert run.returncode == 1
+    assert run.stderr == guard.PARSE_REFUSED.format(".github/settings.yml") + "\n"
+    assert run.stdout == ""
+
+
+@pytest.mark.parametrize("text", PARSE_FAULTS.values(), ids=PARSE_FAULTS.keys())
+def test_an_extended_commons_file_that_does_not_parse_is_refused(repo, text):
+    write(repo / ".github" / "settings.yml", "_extends: x:.github/commons-settings.yml\n" + SETTINGS)
+    write(repo / ".github" / "commons-settings.yml", text)
+    with pytest.raises(SystemExit) as caught:
+        guard.main(["--root", str(repo)])
+
+    assert caught.value.code == guard.PARSE_REFUSED.format(".github/commons-settings.yml")
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+def test_a_name_not_a_string_was_read_as_requiring_nothing():
+    """Why a name must be a string: `name: 1.0` is a float, and 1.0 is not "1.0" (#578)."""
+    import yaml
+
+    settings = yaml.safe_load(SHAPE_FAULTS["name-a-float"])
+    assert guard.branch_protection_audit.declared_contexts(settings, {}, "1.0") == []
+
+
+def test_contexts_zero_was_read_as_requiring_nothing():
+    """Why the shape is checked first: declared_contexts() reads `contexts: 0` as no contexts (#578)."""
+    import yaml
+
+    settings = yaml.safe_load(SHAPE_FAULTS["contexts-zero"])
+    assert guard.branch_protection_audit.declared_contexts(settings, {}, "develop") == []
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "branches:\n", "branches: []\n",
+                                  "branches:\n  - name: develop\n    protection:\n"],
+                         ids=["empty", "a-comment", "branches-null", "branches-empty", "protection-null"])
+def test_a_declaration_of_nothing_still_passes(repo, text):
+    """Absent, null and empty keep meaning "nothing declared" (#578)."""
+    write(repo / ".github" / "settings.yml", text)
+    assert kinds(repo) == []
+
+
 MATRIX_REUSABLE = """on:
   workflow_call:
 jobs:
@@ -453,6 +581,8 @@ def test_this_repository_has_no_findings():
     # Guard against a vacuous pass: a moved settings file would yield no contexts.
     assert contexts
     assert guard.audit(REPO_ROOT) == []
+    for name in (".github/settings.yml", ".github/commons-settings.yml"):
+        guard.check_declaration(guard.load_declaration(REPO_ROOT / name, name), name)
 
 
 def test_this_repository_branch_entries_apply_and_do_not_race():
