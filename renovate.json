@@ -43,13 +43,14 @@
     },
     {
       "customType": "regex",
-      "description": "Age the runner labels of an os: matrix list. The github-actions manager reads a runner label only from a literal runs-on: value, so runs-on: ${{ matrix.os }} in reusable-tf-lint.yaml leaves its labels unread. The first expression takes one os: [ ... ] list, the second each ubuntu-, macos- or windows- label in it, against the same github-runners datasource the built-in manager uses, so a matrix label and a runs-on: label of one OS move on one branch. A -latest label carries no version and doesn't match: pin the label to keep it aging.",
+      "description": "Age the runner labels of an os: matrix list and of the default of an os workflow_call input. The github-actions manager reads a runner label only from a literal runs-on: value, so runs-on: ${{ matrix.os }} in reusable-tf-lint.yaml leaves its labels unread; since #599 that matrix is fromJSON(inputs.os), so its labels stand in the input default as a one-line JSON array in single quotes. The first expression takes either a literal os: [ ... ] list or the os input key, six spaces deep, walking only lines indented eight spaces or more up to that input's own default: '[ ... ]', so it can't reach the default of another input. The second narrows that to the list itself, so a label named in the input's description is never read. The third takes each ubuntu-, macos- or windows- label in the list, bare or inside JSON quotes, against the same github-runners datasource the built-in manager uses, so a matrix label and a runs-on: label of one OS move on one branch. A -latest label carries no version and doesn't match: pin the label to keep it aging.",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
       ],
       "matchStringsStrategy": "recursive",
       "matchStrings": [
-        "\\n[ \\t]*os:[ \\t]*\\[[^\\]\\n]*\\]",
+        "\\n(?: {6}os:\\n(?: {8}[^\\n]*\\n)*? {8}default:[ \\t]*'\\[[^\\]\\n]*\\]'|[ \\t]*os:[ \\t]*\\[[^\\]\\n]*\\])",
+        "(?:default:[ \\t]*'|os:[ \\t]*)\\[[^\\]\\n]*\\]",
         "\\b(?<depName>ubuntu|macos|windows)-(?<currentValue>[0-9][0-9.]*(?:-[a-z]+)?)\\b"
       ],
       "datasourceTemplate": "github-runners",
