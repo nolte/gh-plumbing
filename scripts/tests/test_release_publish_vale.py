@@ -33,6 +33,7 @@ printf '%s' "$STUB_BODY"
 VALE_STUB = """#!/usr/bin/env bash
 echo "vale $*" >> "$STUB_LOG"
 if [[ "$1" == "sync" ]]; then exit "$STUB_SYNC_EXIT"; fi
+cp "$2" "$STUB_SEEN"
 exit "$STUB_CHECK_EXIT"
 """
 
@@ -68,6 +69,7 @@ def run(tmp_path):
             "VALE_OUTCOME": outcome,
             "VALE_RESULT": result,
             "STUB_LOG": str(log),
+            "STUB_SEEN": str(tmp_path / "seen.md"),
             "STUB_BODY": body,
             "STUB_SYNC_EXIT": str(sync),
             "STUB_CHECK_EXIT": str(check),
@@ -119,6 +121,31 @@ def test_clean_notes_pass(run):
     assert proc.returncode == 0
     assert "Release notes pass Vale at error level." in proc.stdout
     assert calls[-1] == "vale --minAlertLevel=error release-notes.vale.md"
+
+
+# --- bot handles are identifiers, not prose ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "seen"),
+    [
+        (
+            "- `chore(deps): update x` (#1) @[renovate[bot]](https://github.com/apps/renovate)",
+            "- `chore(deps): update x` (#1) `@renovate[bot]`",
+        ),
+        ("- `chore(deps): update x` (#1) @dependabot[bot]", "- `chore(deps): update x` (#1) `@dependabot[bot]`"),
+        ("Thanks (@renovate[bot], @[github-actions[bot]](https://github.com/apps/github-actions))",
+         "Thanks (`@renovate[bot]`, `@github-actions[bot]`)"),
+        # Left alone: a human handle, an `@` inside a code span, an address.
+        ("- `fix: y` (#2) @nolte", "- `fix: y` (#2) @nolte"),
+        ("Pin `owner/repo/.github/workflows/x.yaml@v3.0.0`.", "Pin `owner/repo/.github/workflows/x.yaml@v3.0.0`."),
+        ("Mail 49699333+dependabot[bot]@users.noreply.github.com", "Mail 49699333+dependabot[bot]@users.noreply.github.com"),
+    ],
+)
+def test_vale_reads_a_bot_handle_as_code(run, tmp_path, line, seen):
+    proc, _ = run("success", "installed", body=f"## Changes\n\n{line}\n")
+    assert proc.returncode == 0
+    assert (tmp_path / "seen.md").read_text(encoding="utf-8") == f"## Changes\n\n{seen}\n"
 
 
 @pytest.mark.parametrize("result", ["invalid-pin", "unsupported-platform", "run-failed", "", "something-new"])

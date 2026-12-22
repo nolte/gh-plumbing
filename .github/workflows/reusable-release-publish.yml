@@ -1044,7 +1044,19 @@ jobs:
           # `[*.md]` section the same way it does for any documentation page.
           notes=release-notes.vale.md
           trap 'rm -f "$notes"' EXIT
-          printf '%s\n' "$body" > "$notes"
+          # A bot's handle is an identifier, not prose: release-drafter writes
+          # `@[renovate[bot]](https://github.com/apps/renovate)`, and a style
+          # that knows the product name then reports the handle's spelling on
+          # every entry the bot authored. The copy Vale reads carries such a
+          # handle as inline code; the draft itself is not touched. Only the
+          # two bot forms are rewritten, so a human handle and an `@` inside a
+          # code span stay as they are.
+          bot_handles() {
+            sed -E \
+              -e 's/@\[([A-Za-z0-9-]+\[bot\])\]\([^)]*\)/`@\1`/g' \
+              -e 's/(^|[ (,])@([A-Za-z0-9-]+\[bot\])/\1`@\2`/g'
+          }
+          printf '%s\n' "$body" | bot_handles > "$notes"
 
           if ! vale --minAlertLevel=error "$notes" 2>&1 | neutralise; then
             echo "::error::The release notes for '$TAG' carry Vale errors. Edit the draft body (gh release edit '$TAG' --notes-file ...) and re-run -- publishing freezes this text."
