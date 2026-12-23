@@ -18,6 +18,19 @@ on:
         required: false
         type: string
         default: ""
+      from:
+        description: |
+          Ref, tag, branch, or commit SHA that release-drafter compares
+          against while the repository has no published release, for
+          example the root commit. release-drafter v8 lists changes since
+          the last published release and writes `* No changes` when there
+          is none (#637). The value is passed to the action only until a
+          release that is neither a draft nor a prerelease exists; after
+          that it is ignored and the last release is the baseline again,
+          so a caller may leave it set.
+        required: false
+        type: string
+        default: ""
     secrets:
       token:
         required: true
@@ -150,9 +163,36 @@ jobs:
           echo "captured_tag=$captured_tag" >> "$GITHUB_OUTPUT"
           echo "Captured marker block from draft '$captured_tag' ($(wc -l < .release-drafter-cache/markers.md) lines)."
 
+      # `from` wins over the last published release inside release-drafter,
+      # so passing it unconditionally would pin the baseline for good and
+      # every later draft would list the whole history again. This step only
+      # answers whether a published release exists; the caller's text never
+      # reaches the shell.
+      - name: Look for a published release
+        id: baseline
+        if: ${{ inputs.from != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          published=$(gh release list --repo "$REPO" \
+            --exclude-drafts --exclude-pre-releases --limit 1 \
+            --json tagName --jq 'length')
+          if [[ "$published" == "0" ]]; then
+            echo "No published release: the caller's 'from' is the comparison baseline."
+            echo "use_from=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "A published release exists: 'from' is ignored."
+            echo "use_from=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Update Release Draft
         uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7 # v8.0.0
         with:
+          # Empty unless the step above found no published release; the
+          # action reads an empty input as unset.
+          from: ${{ steps.baseline.outputs.use_from == 'true' && inputs.from || '' }}
           # From v8 on the action takes its token from this input, which
           # defaults to github.token; GITHUB_TOKEN in `env:` no longer selects
           # it. Without the input the App token would be silently dropped.
