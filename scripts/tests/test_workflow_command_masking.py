@@ -2437,8 +2437,9 @@ def test_a_write_to_a_file_the_heredoc_opens_is_not_read(tmp_path, opener):
 def test_a_file_that_may_be_a_stream_is_read(tmp_path, line):
     # The bypasses of an "own file" exception (#511): every one reaches the log.
     # A line that hands sys.stderr on is refused on its own as well (#588).
-    found = check(tmp_path, SHOWN_PY.format("", line), env=P_ENV)
-    assert [name for name in found if name != guard.UNKNOWN_WRITER] == ["p"]
+    # One in a string (`exec`) isn't seen.
+    handed_on = re.search(r'(?<!exec\("f = )sys\.stderr|import stderr', line)
+    assert check(tmp_path, SHOWN_PY.format("", line), env=P_ENV) == ["p"] + [guard.UNKNOWN_WRITER] * bool(handed_on)
 
 
 @pytest.mark.parametrize("line, name", [
@@ -10754,6 +10755,27 @@ def test_issue_588_a_look_alike_stays_accepted(lang, code):
 ])
 def test_issue_588_documented_harmless_refusals(lang, code):
     assert audit_lines(interpreter_lines(lang, code)) == [guard.UNKNOWN_WRITER]
+
+
+@pytest.mark.parametrize("lang, code, refused", [
+    # Each refused idiom, then what the module docstring says to write instead.
+    ("py", "subprocess.run(['a'], stderr=sys.stderr)", True),
+    ("py", "subprocess.run(['a'])", False),
+    ("py", "logging.basicConfig(stream=sys.stderr)", True),
+    ("py", "logging.basicConfig()", False),
+    ("py", "traceback.print_exc(file=sys.stderr)", True),
+    ("py", "traceback.print_exc()", False),
+    ("py", "parser.print_help(sys.stderr)", True),
+    ("py", "parser.print_help()", False),
+    ("py", "json.dump(x, sys.stderr)", True),
+    ("py", 'print("x", file=sys.stderr)', False),
+    ("py", 'sys.stderr.write("x")', False),
+    ("js", "child.stderr.pipe(process.stderr)", True),
+    ("js", "spawn('a', [], {stdio: ['ignore', 'pipe', process.stderr]})", True),
+    ("js", "spawn('a', [], {stdio: ['ignore', 'pipe', 'inherit']})", False),
+])
+def test_issue_588_documented_stderr_idioms(lang, code, refused):
+    assert audit_lines(interpreter_lines(lang, code)) == ([guard.UNKNOWN_WRITER] if refused else [])
 
 
 @pytest.mark.parametrize("lang, code, refused", [

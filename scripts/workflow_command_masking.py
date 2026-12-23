@@ -1063,7 +1063,22 @@ Not covered (each would need a parser this script doesn't have):
     stdout, a name built at run time or written with an escape
     (`eval("pro" + "cess")`, `proc\\u0065ss`), and the object taken from
     another one that holds it (`globalThis["process"]`, `const {process: q}
-    = globalThis`, `subprocess.sys`). A print's `file=` is read (#511): `sys.stdout` and
+    = globalThis`, `subprocess.sys`). Nor, for the same reason, the object
+    or a stream reached by another call or spelling: in Node
+    ``require(`process`)``, `require(('process'))`, `const r = require;
+    r('process')`, ``import(`node:process`)``,
+    `createRequire(...)('process')`, `process.valueOf()['stdout']`,
+    `process.__lookupGetter__('stdout')()` and `process._rawDebug(p)`; in
+    Python `import_module(name='sys')`, `__import__(r'sys')`, `i =
+    __import__; i('sys')`, `from sys import modules as m`, `from sys import
+    __dict__ as d`, `globals()['sys']` and
+    `pkgutil.resolve_name('sys:stdout')`. Nor an alias in code that
+    `js_code` or `py_code` takes for a regex or a string (between the `/` of
+    `const x = 1. / 2; ...; const y = 3 / 1`, or the quotes of `export
+    default /'/; ...; const t = '/'` and, since Python 3.12, of `x =
+    f"{'"'}"; ...; y = ' '`), or a name an unquoted heredoc splits by a
+    backslash at the line end (`pro\\` then `cess`, `import s\\` then `ys
+    as s`), which the shell joins. A print's `file=` is read (#511): `sys.stdout` and
     `sys.__stdout__` are stdout, `sys.stderr` and `sys.__stderr__` stderr (in
     parentheses too); any other `file=` is read as stdout and as stderr both,
     so it reaches the log and, in an env-file or summary heredoc, that sink
@@ -1407,7 +1422,16 @@ heredoc reading err towards a finding, #507):
     than by `write(` (`traceback.print_exc(file=sys.stderr)`,
     `sys.stderr.writelines(["x"])`; a print's `file=sys.stderr` more than
     JOINED_LINES lines below its `(` too) -- use the plain `sys.argv`,
-    `process.env`, or `<unknown writer>` on ALLOWED with the reason; and
+    `process.env`, or `<unknown writer>` on ALLOWED with the reason. Common
+    idioms among them: `subprocess.run(..., stderr=sys.stderr)`,
+    `logging.basicConfig(stream=sys.stderr)` and
+    `traceback.print_exc(file=sys.stderr)` go without the argument, as
+    stderr is the default; `stdio: [..., process.stderr]` and
+    `child.stderr.pipe(process.stderr)` become `stdio: [..., 'inherit']`;
+    `parser.print_help(sys.stderr)` and `json.dump(x, sys.stderr)` have no
+    such form and need the ALLOWED entry, or `parser.print_help()` on stdout.
+    `print("x", file=sys.stderr)` and `sys.stderr.write("x")` stay accepted.
+    Refused as well:
     such a word in a string or comment past a `/` the guard can't tell for a
     division or a regex, or past a quote it can't close (`js_code`);
   * a stderr print of a heredoc whose opener names `2>&1` or `|&` anywhere,
