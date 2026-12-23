@@ -397,7 +397,9 @@ jobs:
             exit 0
           fi
 
-          if ! vale sync 2>&1 | neutralise; then
+          # Vale runs without the token: `vale sync` fetches the packages the
+          # caller's .vale.ini names, and neither call needs GitHub access.
+          if ! env -u GH_TOKEN vale sync 2>&1 | neutralise; then
             echo "::warning::'vale sync' could not fetch the style packages. Skipping the draft-notes check; the notes were NOT verified."
             exit 0
           fi
@@ -426,7 +428,7 @@ jobs:
           # Vale exits 1 for findings and 2 when it can't run; the two mean
           # different things to the reader of the warning.
           set +e
-          vale --minAlertLevel=error "$notes" 2>&1 | neutralise
+          env -u GH_TOKEN vale --minAlertLevel=error "$notes" 2>&1 | neutralise
           rc=${PIPESTATUS[0]}
           set -e
           case "$rc" in
