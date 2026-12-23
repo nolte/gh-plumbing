@@ -202,6 +202,9 @@ jobs:
           esac
 
       - name: Update Release Draft
+        # The id lets the Vale check below read this run's draft by its
+        # release id (steps.drafter.outputs.id).
+        id: drafter
         uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7 # v8.0.0
         with:
           # Empty unless the step above found no published release; the
@@ -260,3 +263,180 @@ jobs:
           rm -f "$tmpfile"
 
           echo "::notice::Restored release-skill-layer project-context block to draft '$new_tag'."
+
+      # The draft notes get an early prose check here, on every run (#615).
+      # Until then the only Vale run over release notes was the gate in
+      # reusable-release-publish.yml, at the irreversible step: the notes
+      # reached their only prose check when the operator dispatched the
+      # publish, and every release's first dispatch failed there.
+      # release-drafter assembles the notes from pull-request titles while
+      # changes land, so this is where a finding can still be fixed calmly.
+      #
+      # Non-blocking, deliberately: every outcome below ends with exit 0, and
+      # every step of the group carries continue-on-error on top. This job runs
+      # on every push to develop; a wording finding turning it red would turn
+      # develop-health red over prose. The publish gate stays the blocker; this
+      # check only moves its finding forward as a warning.
+      #
+      # The caller's checkout brings .vale.ini and the styles it names. It
+      # comes after the restore step on purpose: actions/checkout empties a
+      # workspace that is not yet a repository, and the capture step keeps
+      # .release-drafter-cache/ there until the restore has read it.
+      - name: Check out the repository for its Vale configuration
+        id: checkout
+        continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # This repository at the commit this workflow runs from, for
+      # actions/setup-vale and its .vale-version -- the same pinned checkout
+      # the publish gate uses, so both read the same Vale. A `uses: ./...`
+      # path resolves in the caller's workspace, which carries neither.
+      # Skipped, like the install, for a caller without .vale.ini: a
+      # repository that does not use Vale downloads nothing.
+      - name: Check out gh-plumbing at the pinned commit
+        if: ${{ hashFiles('.vale.ini') != '' }}
+        continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .gh-plumbing
+          persist-credentials: false
+
+      # Verified against the committed SHA-256 before it is unpacked (#488).
+      # continue-on-error so the check below reads the action's `result`
+      # output and turns every install failure into a warning.
+      - name: Install Vale (checksum-verified)
+        id: vale
+        if: ${{ hashFiles('.vale.ini') != '' }}
+        continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
+        uses: ./.gh-plumbing/actions/setup-vale
+        with:
+          version-file: .gh-plumbing/.vale-version
+
+      # Reads the draft by the release id release-drafter reports, not by
+      # tag: two drafts can carry the same tag (two v3.0.0 drafts existed when
+      # #615 was filed), and a lookup by tag may return the other one.
+      #
+      # `--minAlertLevel=error` like the publish gate, so this warns exactly
+      # where the gate would block, and on nothing softer.
+      - name: Check the draft notes with Vale
+        continue-on-error: true
+        # A hung download or `vale sync` would hold the serialised drafter queue.
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.token }}
+          REPO: ${{ github.repository }}
+          DRAFT_ID: ${{ steps.drafter.outputs.id }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          VALE_OUTCOME: ${{ steps.vale.outcome }}
+          VALE_RESULT: ${{ steps.vale.outputs.result }}
+        run: |
+          set -euo pipefail
+          # Masks $1 for a log line (#492): control characters become '?' and
+          # '##[' becomes '#?[', so the value can neither end the line nor open
+          # the runner's older '##[command]' syntax in the middle of one.
+          shown() { local v="${1//[[:cntrl:]]/?}"; printf '%s' "${v//\#\#\[/#?[}"; }
+          # Vale prints the draft's own text and the caller's style setup
+          # back. Its output passes this filter, which neutralises what the
+          # runner reads as a command: a CR (a line end to it) becomes '?', and
+          # '##[' becomes '#?[' as in shown() (#492).
+          neutralise() { sed -e 's/\r/?/g' -e 's/##\[/#?[/g'; }
+
+          if [[ "$CHECKOUT_OUTCOME" != "success" ]]; then
+            echo "::warning::Could not check out the repository. Skipping the draft-notes Vale check; the notes were NOT verified."
+            exit 0
+          fi
+          # A repository without Vale gets a notice, not a warning on every
+          # push to develop.
+          if [[ ! -f .vale.ini ]]; then
+            echo "::notice::No .vale.ini in the repository root; skipping the draft-notes Vale check."
+            exit 0
+          fi
+
+          # Every install failure warns here, a checksum mismatch included:
+          # this check is an early hint, and the publish gate, which installs
+          # the same pinned Vale, refuses a mismatching asset before anything
+          # is published.
+          if [[ "$VALE_OUTCOME" != "success" ]]; then
+            case "$VALE_RESULT" in
+              download-failed)
+                echo "::warning::Could not download Vale. Skipping the draft-notes check; the notes were NOT verified." ;;
+              checksum-mismatch)
+                echo "::warning::The Vale release asset no longer matches the SHA-256 pinned in gh-plumbing's .vale-version; it was not run. Investigate before publishing: the publish gate refuses the same asset. The draft notes were NOT verified." ;;
+              *)
+                echo "::warning::Installing Vale failed with result '$(shown "$VALE_RESULT")'. Skipping the draft-notes check; the notes were NOT verified." ;;
+            esac
+            exit 0
+          fi
+
+          if [[ ! "$DRAFT_ID" =~ ^[0-9]+$ ]]; then
+            echo "::notice::release-drafter reported no release id; no draft to check."
+            exit 0
+          fi
+          # The exit status decides, never the captured text: on an HTTP error
+          # gh api prints the error body to stdout (#524).
+          if ! release=$(gh api "repos/$REPO/releases/$DRAFT_ID" 2>/dev/null); then
+            echo "::warning::Could not read draft release $(shown "$DRAFT_ID"). Skipping the draft-notes check; the notes were NOT verified."
+            exit 0
+          fi
+          if ! tag=$(jq -r '.tag_name // ""' <<< "$release") || ! body=$(jq -r '.body // ""' <<< "$release"); then
+            echo "::warning::Could not parse draft release $(shown "$DRAFT_ID"). Skipping the draft-notes check; the notes were NOT verified."
+            exit 0
+          fi
+          if [[ -z "${body//[[:space:]]/}" ]]; then
+            echo "::notice::The notes of draft '$(shown "$tag")' are empty; nothing to check."
+            exit 0
+          fi
+
+          # Vale runs without the token: `vale sync` fetches the packages the
+          # caller's .vale.ini names, and neither call needs GitHub access.
+          if ! env -u GH_TOKEN vale sync 2>&1 | neutralise; then
+            echo "::warning::'vale sync' could not fetch the style packages. Skipping the draft-notes check; the notes were NOT verified."
+            exit 0
+          fi
+
+          # Written into the repository root so Vale resolves .vale.ini and its
+          # `[*.md]` section the same way it does for any documentation page,
+          # and the publish gate for the same text.
+          notes=draft-notes.vale.md
+          trap 'rm -f "$notes"' EXIT
+          # The same stand-in as the publish gate (#630), so this check warns
+          # where the gate would block and nowhere else: a bot's handle is an
+          # identifier, not prose. release-drafter writes
+          # `@[renovate[bot]](https://github.com/apps/renovate)`, and a style
+          # that knows the product name reports the handle's spelling on every
+          # entry the bot authored. In the copy Vale reads, the plain word `bot`
+          # stands in for such a handle; the draft itself is not touched. Keep
+          # the two expressions identical to the gate's
+          # (tests/test_release_drafter_vale.py compares them).
+          bot_handles() {
+            sed -E \
+              -e 's/@\[[A-Za-z0-9-]+\[bot\]\]\(https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\)/bot/g' \
+              -e 's/(^|[ (,])@[A-Za-z0-9-]+\[bot\]/\1bot/g'
+          }
+          printf '%s\n' "$body" | bot_handles > "$notes"
+
+          # Vale exits 1 for findings and 2 when it can't run; the two mean
+          # different things to the reader of the warning.
+          set +e
+          env -u GH_TOKEN vale --minAlertLevel=error "$notes" 2>&1 | neutralise
+          rc=${PIPESTATUS[0]}
+          set -e
+          case "$rc" in
+            0)
+              echo "Draft notes pass Vale at error level." ;;
+            1)
+              echo "::warning::The notes of draft '$(shown "$tag")' carry Vale errors, and the Release Publish gate will refuse them. Fix the draft body before dispatching Release Publish: gh release edit '$(shown "$tag")' --notes-file ..." ;;
+            *)
+              echo "::warning::Vale could not check the notes of draft '$(shown "$tag")'. The notes were NOT verified." ;;
+          esac
+          exit 0

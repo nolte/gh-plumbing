@@ -37,6 +37,14 @@ Ein Repository ohne veröffentlichtes Release braucht eine Vergleichsbasis. rele
 
 Der Reusable reicht `from` nur an release-drafter weiter, solange das Repository kein Release hat, das weder Entwurf noch Prerelease ist. Nach dem ersten ignoriert er den Input, und das letzte Release ist wieder die Vergleichsbasis. Die Zeile kann also stehen bleiben. Die Prüfung sieht nur die Releases, nicht deine release-drafter-Konfiguration: Setzt ein Repository `include-pre-releases`, `prerelease`, `filter-by-commitish` oder `tag-prefix`, wählt release-drafter sein letztes Release unter Umständen anders, und `from` wird dann zum falschen Zeitpunkt übergeben oder verworfen.
 
+Nach jeder Aktualisierung prüft der Workflow die Notizen des Entwurfs mit
+demselben gepinnten Vale wie das Publish-Gate, auf Fehlerstufe. Er warnt nur:
+Ein Fund erscheint als Annotation am Release-Drafter-Lauf, mit dem
+`gh release edit`-Befehl zum Korrigieren, und lässt den Lauf nie scheitern.
+Das Publish-Gate lehnt Notizen mit Vale-Fehlern weiterhin ab; korrigiere sie
+also, bevor du den Publish startest. Ein Repository ohne `.vale.ini` im
+Wurzelverzeichnis überspringt die Prüfung.
+
 ### Probot
 
 ```yaml title=".github/release-drafter.yml"
