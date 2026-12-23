@@ -65,7 +65,7 @@ A caller that sets no inputs and commits no `.vale-version` gets the third sourc
 
 The second source means the workspace as it stands when the action runs. A repository that commits a `.vale-version` but runs the action before its checkout, or checks out into another directory without setting `version-file`, gets the third source. Such a repository can assert that `pin-source` is `caller-file`.
 
-The action refuses a source that's present but wrong, and doesn't try the next one. It fails with `invalid-pin` in three cases: the caller sets only one of the two pin inputs, the version file is malformed, or `version-file` names a missing file at another path than the default.
+The action refuses a source that's present but wrong, and doesn't try the next one. It fails with `invalid-pin` when the caller sets only one of the two pin inputs, when the version file is malformed or isn't a regular file, or when `version-file` names a missing file at another path than the default.
 
 Pin the action to a full-length commit hash, like every third-party action:
 
