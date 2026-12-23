@@ -27,6 +27,16 @@ jobs:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+Ein Repository ohne veröffentlichtes Release braucht eine Vergleichsbasis. release-drafter v8 listet die Änderungen seit dem letzten veröffentlichten Release. Fehlt eines, schreibt es `* No changes` und protokolliert `A previous (published) release is required to find changes`. Übergib mit `from` eine Referenz als Vergleichsbasis, in der Regel den Root-Commit (`git rev-list --max-parents=0 HEAD`):
+
+```yaml title=".github/workflows/release-drafter.yml"
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<tag>
+    with:
+      from: <SHA des Root-Commits>
+```
+
+Der Reusable reicht `from` nur an release-drafter weiter, solange das Repository kein Release hat, das weder Entwurf noch Prerelease ist. Nach dem ersten ignoriert er den Input, und das letzte Release ist wieder die Vergleichsbasis. Die Zeile kann also stehen bleiben. Die Prüfung sieht nur die Releases, nicht deine release-drafter-Konfiguration: Setzt ein Repository `include-pre-releases`, `prerelease`, `filter-by-commitish` oder `tag-prefix`, wählt release-drafter sein letztes Release unter Umständen anders, und `from` wird dann zum falschen Zeitpunkt übergeben oder verworfen.
+
 ### Probot
 
 ```yaml title=".github/release-drafter.yml"

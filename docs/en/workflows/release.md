@@ -27,6 +27,16 @@ jobs:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+A repository without a published release needs a comparison baseline. release-drafter v8 lists the changes since the last published release, and without one it writes `* No changes` and logs `A previous (published) release is required to find changes`. Pass `from` with a ref to compare against, usually the root commit (`git rev-list --max-parents=0 HEAD`):
+
+```yaml title=".github/workflows/release-drafter.yml"
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<tag>
+    with:
+      from: <root commit SHA>
+```
+
+The reusable passes `from` to release-drafter only while every release of the repository is a draft or a prerelease, or there is none. After the first full release it ignores the input, and the last release is the baseline again, so you can leave the line in place. The check looks at the releases only, not at your release-drafter configuration: a repository that sets `include-pre-releases`, `prerelease`, `filter-by-commitish`, or `tag-prefix` may have release-drafter select its last release differently, and then `from` is passed or dropped at the wrong time.
+
 ### Probot
 
 ```yaml title=".github/release-drafter.yml"
