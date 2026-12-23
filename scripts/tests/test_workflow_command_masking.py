@@ -10956,11 +10956,11 @@ def test_issue_597_what_nests_nothing_deep_passes(lines):
 
 @pytest.mark.parametrize("line", [
     nested(5000),
-    nested(5000, opener="<(", word="cat "),
-    nested(5000, opener="$(`", closer="`)"),
-    nested(1700, opener='"$(cat <(x=${y:-', closer='}))"'),
-    nested(5000, opener="${x:-", closer="}", word=""),
-    "x=$(" * 5000,
+    nested(400, opener="<(", word="cat "),
+    nested(700, opener="$(`", closer="`)"),  # every other `$(` stands in a backtick, and nests nothing
+    nested(400, opener='"$(cat <(x=${y:-', closer='}))"'),
+    nested(1100, opener="${x:-", closer="}", word=""),
+    "x=$(" * 400,
 ], ids=["command", "process", "backtick", "mixed", "expansion", "unclosed"])
 def test_issue_597_no_depth_raises(line):
     found = named_lines(["cat > f <<E", line, "E", line, 'echo "v=$VALUE"'], {"VALUE": "${{ inputs.value }}"})
@@ -10971,3 +10971,115 @@ def test_issue_597_no_depth_raises(line):
 def test_issue_597_bare_backticks_nest_nothing():
     # bash ends a backtick substitution at the next unescaped backtick.
     assert named_lines(["x=`" * 5000, 'echo "v=$VALUE"']) == [(2, "VALUE")]
+
+
+ESCAPED_597 = r"\${x:-"
+
+
+@pytest.mark.parametrize("lines, at", [
+    # An escaped `${` is text, however many there are: it was counted for the
+    # cut, the print after it cut out, and no finding named the line.
+    ([": " + ESCAPED_597 * 1001 + '; echo "v=$VALUE"; : ' + "}" * 1001], 1),
+    (["cat > f <<E", ESCAPED_597 * 1001 + ' $(echo "v=$VALUE" >&2) ' + "}" * 1001, "E"], 2),
+    ([": '" + "${x:-" * 1001 + "'; echo \"v=$VALUE\"; : '" + "}" * 1001 + "'"], 1),
+    # Nor does a `${` with no name after it open an expansion the guard reads.
+    ([": " + "${" * 1001 + '; echo "v=$VALUE"; : ' + "}" * 1001], 1),
+], ids=["escaped", "escaped in a heredoc", "single-quoted", "nameless"])
+def test_issue_597_an_expansion_that_is_text_hides_no_print(lines, at):
+    assert named_lines(lines) == [(at, "VALUE")]
+
+
+@pytest.mark.parametrize("line", ["'${${${x'echo'}}}", "\"${${${x'\"echo'}}}"])
+def test_issue_597_an_expansion_that_is_text_hides_no_open_quote(monkeypatch, line):
+    monkeypatch.setattr(guard, "EXPANSION_DEPTH", 2)
+    assert named_lines([line]) == [(1, "<open quote>")]
+
+
+SHAPES_597 = {
+    "line": lambda text: [text],
+    "print": lambda text: [f'{text}; echo "v=$VALUE"'],
+    "single-quoted": lambda text: [f": '{text}'"],
+    "double-quoted": lambda text: [f': "{text}"'],
+    "comment line": lambda text: [f"# {text}"],
+    "comment": lambda text: [f"true # {text}"],
+    "trap": lambda text: [f"trap '{text}' EXIT"],
+    "heredoc": lambda text: ["cat > f <<E", text, "E"],
+    "quote in a heredoc": lambda text: ["cat > f <<E", f"'{text}'", "E"],
+    "quoted heredoc": lambda text: ["cat > f <<'E'", text, "E"],
+    "over lines": lambda text: ["true", *text.replace("; ", "\n").split("\n")],
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES_597)
+@pytest.mark.parametrize("opener, closer", [
+    ("$(", ")"), ("<(", ")"), ("$(`", "`)"), ("${x:-", "}"), ('"${x:-', '}"'), (r"\$(", ")"), (ESCAPED_597, "}"),
+])
+def test_issue_597_a_line_is_read_whole_or_refused(monkeypatch, shape, opener, closer):
+    # Every text a reader is given in place of a longer one passes
+    # `without`: where it took anything out, the body is refused, and where
+    # it took nothing out, the body reads as it does without a bound.
+    cut = []
+    without = guard.without
+
+    def watched(text, spans, fill=""):
+        read = without(text, spans, fill)
+        cut.append(read != text)
+        return read
+
+    monkeypatch.setattr(guard, "without", watched)
+    for bound in (2, 6):
+        for depth in (bound, bound + 1, bound + 3):
+            lines = SHAPES_597[shape](nested(depth, 'echo "v=$VALUE" >&2; true', opener, closer, word=""))
+            found = {}
+            for limit in (bound, 100):
+                monkeypatch.setattr(guard, "SUBSTITUTION_DEPTH", limit)
+                monkeypatch.setattr(guard, "EXPANSION_DEPTH", limit)
+                guard.nested_spans.cache_clear()
+                cut.clear()
+                found[limit] = named_lines(lines)
+                assert any(cut) == any(name == DEEP_597 for _, name in found[limit]), lines
+            assert any(name == DEEP_597 for _, name in found[bound]) or found[bound] == found[100], lines
+            # What was reported without a bound is never passed with one.
+            assert found[bound] or not found[100], lines
+    guard.nested_spans.cache_clear()
+
+
+def test_issue_597_a_text_a_reader_put_together_is_refused_on_its_line():
+    # No line of the body is cut where the reader is given a text of its own.
+    cuts = guard.DeepCuts()
+    token = guard.DEEP_CUTS.set(cuts)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(guard.RECURSION_FRAMES)  # as `audit_body` does
+    try:
+        deep = nested(1002, "$VALUE", "${x:-", "}", word="")
+        assert "VALUE" not in [name for name, _, _ in guard.shell_refs(deep)]
+        guard.substitution_bodies(nested(400))
+    finally:
+        sys.setrecursionlimit(limit)
+        guard.DEEP_CUTS.reset(token)
+    assert cuts.texts == [deep, nested(400)]
+    assert cuts.reported(["true", f"trap '{deep}' EXIT", nested(400)]) == [1, 2]
+    # Held by no line, it is the line that opens the most.
+    assert cuts.reported(["true", "$(true)"]) == [1]
+
+
+def test_issue_597_the_recursion_limit_holds_on_a_deep_stack_and_is_restored():
+    limit = sys.getrecursionlimit()
+
+    def called(frames: int):
+        return called(frames - 1) if frames else named_lines([nested(guard.SUBSTITUTION_DEPTH - 1, STDERR_597)])
+
+    sys.setrecursionlimit(9500)
+    try:
+        assert called(9000) == [(1, "VALUE")]
+        assert sys.getrecursionlimit() == 9500
+    finally:
+        sys.setrecursionlimit(limit)
+
+
+def test_issue_597_many_escaped_expansions_are_read_in_linear_time():
+    # Each was read to the line's end: 35 KB took 20 s, and 1 s for these
+    # 140 KB since the line is read once.
+    start = time.process_time()
+    assert named_lines([ESCAPED_597 * 20_000]) == []
+    assert time.process_time() - start < 15
