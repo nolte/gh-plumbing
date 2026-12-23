@@ -1293,11 +1293,15 @@ Not covered (each would need a parser this script doesn't have):
     those that each hold a redirect before a common pipe (`echo "a" >&2 `
     2000 times, then `| sed p > f`: 5 s), printfs whose formats all differ in
     their conversions (4 s at 2000) and a `${` or `$(` each print leaves open
-    (`echo ${V:-a;` 2000 times: 7 s). Not linear either is a body where one
-    name is assigned on many lines and printed on many (`x=1`, then `echo
-    "$x"`, 1000 times: some 20 s; `x="$(shown "$VALUE")"` in its place:
-    seconds at 4000): `clean_shell` reads every assignment to the name once
-    per print of it;
+    (`echo ${V:-a;` 2000 times: 7 s). A body where one name is assigned on
+    many lines and printed on many is read in linear time since #594 (`x=1`,
+    then `echo "$x"`, 4000 times: some 2 s, 47 s at 2000 before; the
+    assignments in `if` or loop blocks, or masked, `x="$(shown "$VALUE")"`:
+    under 10 s): the assignments to a name are read once (`built_clean`), and
+    so is where they hold (`Holding.holds_from`), not once per print. Still
+    read once per use, in quadratic time as before, are those of a name used
+    on many lines that write the step summary (`clean_summary`) or run
+    `eval` (`constant_shell`): some 10 s at 1000 each;
   * a comment inside a backtick that ends in a backslash (``x=`x=a #
     c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
     bash ends the comment at the line end and reads the next line as a
@@ -9052,7 +9056,12 @@ class Holding:
         self._assigning: dict[tuple[str, int], list[tuple[int, list[str | None], bool, bool]]] = {}
         self._held: dict[tuple[str, int], bool] = {}
         self._sets: dict[tuple[str, int, bool], bool] = {}
-        self._events: dict[str, list[tuple[int, int]]] = {}  # the statements that always assign a name, in order
+        # The statements that always assign a name, in order, by the block each
+        # stands in directly (None: in none), and by the block around it each
+        # block that holds one, with the first it holds (`places`, #594).
+        self._places: dict[str, tuple[dict[int | None, list[tuple[int, int]]],
+                                      dict[int | None, dict[int, tuple[int, int]]]]] = {}
+        self._holds_from: dict[tuple[str, int | None, bool], tuple[int, int] | None] = {}
         self._rebound: bool | None = None  # `exit` or `return` may not leave (`leaves`)
         self._misquoted: bool | None = None  # bash opens a quote the guard doesn't (`quote_in_expansion_pattern`)
         self._carried: dict[int, str] = {}
@@ -9327,49 +9336,72 @@ class Holding:
             else:
                 uses = [i for i, seg in enumerate(segments) if any(ref == name for ref, _, _ in shell_refs(seg[0]))]
             uses = uses or list(range(len(segments)))
-        if name not in self._events:
-            # Each unit once: `assigning` lists all its assignments to the name.
-            assigned = {self.inner.get(j, (j,))[0] for j, _ in self.assigned.get(name, [])}
-            self._events[name] = sorted((j, s) for j in assigned for s, _, always, _ in self.assigning(name, j)
-                                        if always)
-        events = self._events[name]
         for i in uses:
             # A trap's text runs later, an `eval`'s may define a function:
             # a function's local around it may be gone by then.
             deferred = self.statement(at, i).split()[:1] in (["trap"], ["eval"])
-            if not self.dominated(name, (at, i), events, deferred):
+            if not self.dominated(name, (at, i), deferred):
                 return False
         self._held[key] = True
         return True
 
-    def dominated(self, name: str, use: tuple[int, int], events: list[tuple[int, int]], deferred: bool = False) -> bool:
+    def places(self, name: str) -> tuple[dict[int | None, list[tuple[int, int]]],
+                                         dict[int | None, dict[int, tuple[int, int]]]]:
+        """`_places` of `name`, read once."""
+        if name not in self._places:
+            direct: dict[int | None, list[tuple[int, int]]] = {}
+            within: dict[int | None, dict[int, tuple[int, int]]] = {}
+            # Each unit once: `assigning` lists all its assignments to the name.
+            assigned = {self.inner.get(j, (j,))[0] for j, _ in self.assigned.get(name, [])}
+            for event in sorted((j, s) for j in assigned for s, _, always, _ in self.assigning(name, j) if always):
+                path = self.blocks.paths[event[0]][event[1]]
+                direct.setdefault(path[-1] if path else None, []).append(event)
+                for d in range(len(path) - 1, -1, -1):
+                    held = within.setdefault(path[d - 1] if d else None, {})
+                    if path[d] in held:
+                        break  # so are the blocks around it
+                    held[path[d]] = event
+            self._places[name] = direct, within
+        return self._places[name]
+
+    def holds_from(self, name: str, block: int | None, nested: bool) -> tuple[int, int] | None:
+        """The first statement below which `name` is set for a use inside `block` (None: anywhere), by what stands directly in it.
+
+        That is an event, or the closer of an `if` or a `case` that `sets`
+        the name. `nested`: a function's local doesn't hold for the use. Read
+        once, not once per use, each of which walked back over the events in
+        blocks that hold nothing for it (#594).
+        """
+        key = (name, block, nested)
+        if key not in self._holds_from:
+            direct, within = self.places(name)
+            first = next((e for e in direct.get(block, []) if not (nested and self.scoped(*e))), None)
+            for inner, event in within.get(block, {}).items():
+                if self.blocks.kinds[inner] not in ("if", "case") or inner not in self.blocks.closed:
+                    continue
+                at = max(event, self.blocks.closed[inner])
+                if (first is None or at < first) and self.sets(name, inner, nested):
+                    first = at
+            self._holds_from[key] = first
+        return self._holds_from[key]
+
+    def dominated(self, name: str, use: tuple[int, int], deferred: bool = False) -> bool:
         """An event before the statement `use` holds for it: its blocks all enclose the use, or the compound it is in does and `sets` the name.
 
         Blocks nest, so an event's path and the use's share a prefix; the
         one compound that can hold for the use is the block where they part
         -- an outer one encloses the use, an inner one isn't enclosed by
-        the use's blocks.
+        the use's blocks. So each block around the use is asked for what
+        stands directly in it (`holds_from`), from the innermost out.
         """
-        here = self.blocks.paths[use[0]][use[1]]
-        inside = set(here)
-        seen: set[tuple[int, bool]] = set()
-        for n in range(bisect_left(events, use) - 1, -1, -1):  # the events before the use, nearest first
-            path = self.blocks.paths[events[n][0]][events[n][1]]
-            part = next((d for d, block in enumerate(path) if block not in inside), len(path))
-            # A function's local ends when it returns: it doesn't hold in
-            # the body of a function defined in it, called later (#586).
-            nested = deferred or any(block in self.blocks.functions for block in here[part:])
-            if part == len(path):
-                if nested and self.scoped(*events[n]):
-                    continue
-                return True  # every block around the event encloses the use
-            block = path[part]
-            if (block, nested) in seen:
-                continue
-            seen.add((block, nested))
-            if self.blocks.kinds[block] in ("if", "case") and self.blocks.closed.get(block, use) < use \
-                    and self.sets(name, block, nested):
+        # A function's local ends when it returns: it doesn't hold in the
+        # body of a function defined in it, called later (#586).
+        nested = deferred
+        for block in (*reversed(self.blocks.paths[use[0]][use[1]]), None):
+            first = self.holds_from(name, block, nested)
+            if first is not None and first < use:
                 return True
+            nested = nested or block in self.blocks.functions
         return False
 
     def scoped(self, j: int, i: int) -> bool:
@@ -9491,7 +9523,10 @@ class Checker:
         self.blocks = blocks_of(self.units)
         self._mask_paths: dict[tuple[str, int], tuple[int, ...] | None] = {}
         self.holding = Holding(self.units, self.blocks, self.assigned, joins=True)
-        self._events: dict[str, tuple[list[tuple[int, bool]], set[int]]] = {}
+        self._events: dict[str, tuple[list[tuple[int, bool]], set[int], set[int]]] = {}
+        # Whether a name is built only from clean values, by name and depth,
+        # with the entries that applied on the way to it (`built_clean`, #594).
+        self._built: dict[tuple[str, int], tuple[bool, frozenset[Allowed]]] = {}
         # The function bodies each unit stands in, by their spans.
         self.function_lines: dict[int, set[int]] = {}
         for b in self.blocks.functions:
@@ -9851,7 +9886,7 @@ class Checker:
         segments = self.blocks.segments.get(at)
         if segments is None:
             return False
-        events, raw = self.events_of(name)
+        events, raw, called = self.events_of(name)
         if at in raw:
             return False  # an assignment on the print's own line: order unknown
         # The print is the statement that expands the name, each one if there
@@ -9862,22 +9897,25 @@ class Checker:
         statements = [i for i, seg in enumerate(segments)
                       if unit.lang == "sh" and any(ref == name for ref, _, _ in shell_refs(seg[0]))]
         paths = [self.blocks.paths[at][i] for i in statements or range(len(segments))]
-        return all(self.dominated(name, at, set(path), events, raw) for path in paths)
+        return all(self.dominated(name, at, set(path), events, raw, called) for path in paths)
 
-    def events_of(self, name: str) -> tuple[list[tuple[int, bool]], set[int]]:
-        """(unit, masked) for every assignment to `name`, and the units of the unmasked ones."""
+    def events_of(self, name: str) -> tuple[list[tuple[int, bool]], set[int], set[int]]:
+        """(unit, masked) for every assignment to `name`, in order, the units of the unmasked ones and the function bodies those stand in."""
         if name not in self._events:
             events = [(j, self._is_mask(rhs)) for j, rhs in self.assigned.get(name, [])]
-            self._events[name] = (events, {j for j, masked in events if not masked})
+            raw = {j for j, masked in events if not masked}
+            self._events[name] = (events, raw, {b for j in raw for b in self.function_lines.get(j, ())})
         return self._events[name]
 
-    def dominated(self, name: str, at: int, here: set[int], events: list[tuple[int, bool]], raw: set[int]) -> bool:
+    def dominated(self, name: str, at: int, here: set[int], events: list[tuple[int, bool]], raw: set[int],
+                  called: set[int]) -> bool:
         """A masked assignment to `name` dominates a print on unit `at` whose statement sits in `here`."""
-        if any(self.function_lines.get(j, set()) - here for j in raw):
+        if called - here:
             # A function body runs where it is called, so a raw assignment in
             # one the print is outside of can run between the mask and it.
             return False
-        for j, masked in reversed([event for event in events if event[0] < at]):
+        for n in range(bisect_left(events, (at,)) - 1, -1, -1):  # those before the print, nearest first
+            j, masked = events[n]
             if not masked:
                 return False
             path = self.mask_statement(name, j)
@@ -9913,24 +9951,44 @@ class Checker:
         return False
 
     def clean_shell(self, name: str, k: int, depth: int = 0) -> bool:
-        before = [(j, rhs) for j, rhs in self.assigned.get(name, []) if j < k]
         if self.refused_before(name, k):
             return True
-        if before and self.masked_before(name, k):
+        everywhere = self.assigned.get(name, [])  # in the order of the units
+        if everywhere and everywhere[0][0] < k and self.masked_before(name, k):
             return True
         if self.allowed(name, k, shell=True):
             return True
         if self.rebound:
             return False  # any name may be set at run time (#520)
-        everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
         if not everywhere or depth > 5 or not self.holding.held(name, k):
             return False  # where it isn't set yet, it holds what an earlier step set (#586)
-        # Constant, or built only from clean names: every assignment is a
-        # literal or a string whose expansions are all clean where it stands,
-        # and none is made in a subshell (it doesn't reach the print).
-        for j, rhs in everywhere:
+        return self.built_clean(name, depth)
+
+    def built_clean(self, name: str, depth: int) -> bool:
+        """`name` is constant, or built only from clean names.
+
+        Every assignment is a literal or a string whose expansions are all
+        clean where it stands, and none is made in a subshell (it doesn't
+        reach the print). None of that depends on the print, so it is read
+        once per name and depth, not once per print (#594); the entries that
+        applied on the way count for every print it answers (`answered`,
+        #576). `depth` rises with each name read, so no answer waits for
+        itself.
+        """
+        if (name, depth) not in self._built:
+            before = frozenset(self.used)
+            self.used.clear()
+            clean = self._built_clean(name, depth)
+            self._built[name, depth] = clean, frozenset(self.used)
+            self.used.update(before)
+        clean, entries = self._built[name, depth]
+        self.used.update(entries)
+        return clean
+
+    def _built_clean(self, name: str, depth: int) -> bool:
+        for j, rhs in self.assigned[name]:
             if rhs is None or "$(" in rhs or re.search(r"(?<!\\)`", rhs) or self.in_subshell(name, j):
                 return False
             for ref, masked, numeric in shell_refs(rhs):
