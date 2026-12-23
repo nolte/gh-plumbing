@@ -800,6 +800,13 @@ Not covered (each would need a parser this script doesn't have):
     group opened after a pipe was refused as a whole, harmless or not, which
     refused these forms too; #581 reads such a group's redirect, and these
     forms are left to the shared shell reader this guard lacks.
+    Left to it as well, and refused before #581 for the same reason: a
+    quoted or escaped descriptor on a redirect before the print word in such
+    a group (`true | { >&"2" echo "$V"; } > g`, `1>&"2"`, `>&\\2`), a
+    redirect of its closer that a line continuation splits (`true | { echo
+    "$V"; } >\\<newline>&2`), and its target set anew by a sourced
+    here-string after an assignment the guard reads (`f=g; source /dev/stdin
+    <<< f=/dev/stderr`, then `true | { echo "$V"; } > "$f"`).
   * what another command prints -- `jq`, `git`, `gh`, `vale`, a script run
     from a file, the output of a `$(...)` substitution (its variables are
     checked, its output is not; #492 found `du` echoing a file name that way)

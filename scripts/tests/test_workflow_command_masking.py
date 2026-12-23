@@ -6349,6 +6349,19 @@ def test_issue_532_documented_gap_an_output_redirect_of_a_command_other_than_a_p
     assert audit_lines([': >"$VALUE"']) == []
 
 
+@pytest.mark.parametrize("text", [
+    'true | { >&"2" echo "$VALUE"; } > g',
+    'true | { 1>&"2" echo "$VALUE"; } > g',
+    'true | { >&\\2 echo "$VALUE"; } > g',
+    'true | { echo "$VALUE"; } >\\\n&2',
+    'f=g; source /dev/stdin <<< f=/dev/stderr\ntrue | { echo "$VALUE"; } > "$f"',
+])
+def test_issue_581_documented_gap_a_piped_group_s_redirect_read_as_a_file_is_accepted(text):
+    # bash prints the value on stderr. Refused before #581, as every group
+    # opened after a pipe was.
+    assert audit_lines(text.split("\n")) == []
+
+
 def test_issue_532_a_print_s_redirect_target_is_read():
     assert "VALUE" in audit_lines(['echo a > "$VALUE"'])
 
