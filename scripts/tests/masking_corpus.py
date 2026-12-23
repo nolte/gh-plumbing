@@ -134,23 +134,7 @@ STATEMENTS = {
     "program-message": 'cat "$VALUE" || true',
 }
 
-# One redirect before a command, its target a word or a process substitution.
-_REDIRECT = r"(?:\d|&|\{\w+\})?[<>][<>&|]*[ \t]*(?:[<>]?\([^()\n]*\)|(?:\\\n)?[^\s()<>;&|]+)(?:[ \t]|\\\n)+"
-# The text of a substitution up to a parenthesis quoted or escaped in it, no
-# further substitution opened in between left open, and that parenthesis.
-_TO_QUOTED = (r"(?:\$\(\([^\n\"']*?\)\)|\$\([^()\n\"']*\)|\\\n|(?!\$\()[^\n])*?"
-              r"(?:[\"'][^\"'()\n]*(?=(?:\)|(?<!\$)\(|\((?=[\"']))[^\n]*[\"'])|(?=\\[()]))")
-_QUOTED_PAREN = r"\\?[()]"
-_COMPOUND = (r"(?:\{\s(?:(?!\{\s).)*?\}|if\s(?:(?!\bif\s).)*?\bfi\b|case\s(?:(?!\bcase\s).)*?\besac\b"
-             r"|(?:for|while|until)\s(?:(?!\b(?:for|while|until)\s).)*?\bdone\b)")
-_CLOSER = r"(?:\}|\)|\b(?:fi|done|esac)\b)"
-# What follows a group's closer and sends the group's output to stderr.
-_TO_STDERR = (r"[ \t]*(?:\|[^\n]*?|[<>][^\n;|]*?|)"
-              r"(?:>[ \t]*(?:&2|&3|/dev/stderr|/dev/fd/2)|>\(cat >&2\)|tee /dev/stderr)")
-
 GAPS = (
-    Gap("doc-quoted-paren-in-substitution", 'x=$(: ")"); echo "$VALUE"',
-        rf"(\$\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
     Gap("doc-quote-in-backtick", ': "`: "`"; echo "$VALUE"', r"`: \"`", "`:`"),
     Gap("doc-redirect-split", 'echo "$VALUE" > /dev/null >\\\n&2', r">\\\n&", ">&"),
     Gap("doc-case-in-substitution", 'echo "$(case a in a) echo "$VALUE" >&2;; esac)" > /dev/null',
@@ -177,23 +161,6 @@ GAPS = (
     statement("select-menu"),
     statement("symlink"),
     statement("program-message"),
-    # Found by this corpus.
-    Gap("#581-fd-variable-redirect", 'echo "$VALUE" {n}> f', r"\{\w+\}(?=[<>])", "7"),
-    Gap("#582-comment-backslash", 'echo a > f # b \\\necho "$VALUE"', r"(#[^\n]*)\\$", r"\1"),
-    Gap("#581-redirect-first-in-group", '{ >&2 echo "$VALUE"; } > f',
-        rf"((?:{_REDIRECT})+)((?:\\?echo|printf|cat(?=[ \t]*<<<))\b[^;&|\n]*)", r"\2 \1"),
-    Gap("#581-inner-group-to-stderr", '{ { echo "$VALUE"; } >&2; } > f',
-        rf"({_CLOSER}{_TO_STDERR}.{{0,200}}?{_CLOSER})[ \t]+1?>[>|]?(?=[ \t]*[\"']?(?:\w|/dev/null))", r"\1 | cat >"),
-    Gap("#582-quoted-paren-in-process-substitution", 'cat <(echo "a ) $VALUE")',
-        rf"([<>]\({_TO_QUOTED}){_QUOTED_PAREN}", r"\1a"),
-    Gap("#582-quoted-brace-in-expansion", "x=a; echo a ${x:-'}'} \"$VALUE\"", r"(\$\{\w+:?[-+=?])'\}'", r"\1'a'"),
-    Gap("#581-pipe-into-group-to-file", '{ echo "$VALUE"; true | { cat; } > f; }',
-        rf"(\|&?\s*){_COMPOUND}", r"\1cat > /dev/null"),
-    Gap("#582-heredoc-line-continuation", "cat <<E\na \\\nE\n$VALUE\nE",
-        r"(<<-?[ \t]*(\w+)\b.*?)\\\n(?=\t*\2$)", r"\1"),
-    Gap("#582-substitution-over-heredoc-lines", "cat <<EOF > f\n$(\necho \"$VALUE\" >&2\n)\nEOF",
-        r"(?:(?<=\$\()|(?<=[`|]))\n", " "),
-    Gap("#582-escaped-dollar-in-backtick", "cat <<EOF > f\n`echo \"\\$VALUE\" >&2`\nEOF", r"(`[^`]*?)\\\$", r"\1$"),
 )
 # A message swallows no other one, and no line after its own text. A command's
 # name may hold a line end and a colon.
