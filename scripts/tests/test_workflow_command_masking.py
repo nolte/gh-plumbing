@@ -10856,3 +10856,230 @@ def test_issue_588_a_regex_ends_where_the_pattern_ends_it():
                 continue  # a comment, no regex
             m = regex.match(line)
             assert guard._regex_ends(line)[1] == (m.end() if m else 0), line
+
+
+def test_issue_597_deep_command_substitution_is_refused_not_recursed():
+    line = "echo $(" * 328 + "true" + ")" * 328
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    deep = [f for f in found if f["message"].startswith("`<deep substitution>`")]
+    assert [f["line"] for f in deep] == [1]
+
+
+def test_issue_597_shallow_command_substitution_is_not_refused():
+    line = "echo $(" * 5 + "true" + ")" * 5
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
+    found = guard.audit_body(body, entries=())
+    assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def nested(depth: int, inner: str = "true", opener: str = "$(", closer: str = ")", word: str = "x=") -> str:
+    """`inner` in `depth` substitutions, `word` before each."""
+    return (word + opener) * depth + inner + closer * depth
+
+
+def named_lines(lines: list[str], env: dict[str, str] | None = None) -> list[tuple[int, str]]:
+    """(line, name) of every finding of a body, sorted."""
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step",
+                      env if env is not None else {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted((f["line"], f["message"].split("`")[1]) for f in guard.audit_body(body, entries=()))
+
+
+# Prints the value under bash: the innermost `echo` writes to stderr.
+STDERR_597 = 'x=$(echo "v=$VALUE" >&2)'
+DEEP_597 = "<deep substitution>"
+
+
+def test_issue_597_the_bound_is_as_deep_as_the_guard_read_before():
+    # A line at the bound is read whole; one level more is refused.
+    at = guard.SUBSTITUTION_DEPTH
+    assert at >= 327
+    assert named_lines([nested(at - 1, STDERR_597)]) == [(1, "VALUE")]
+    assert named_lines([nested(at)]) == []
+    assert named_lines([nested(at + 1)]) == [(1, DEEP_597)]
+
+
+def test_issue_597_the_rest_of_a_body_with_a_deep_line_is_audited():
+    deep = nested(guard.SUBSTITUTION_DEPTH + 1)
+    assert named_lines(["echo a", deep, 'echo "v=$VALUE"', deep]) == [(2, DEEP_597), (3, "VALUE"), (4, DEEP_597)]
+
+
+def test_issue_597_a_print_above_the_bound_of_a_deep_line_is_still_named():
+    deep = nested(guard.SUBSTITUTION_DEPTH + 1)
+    assert named_lines([deep + '; echo "v=$VALUE"']) == [(1, DEEP_597), (1, "VALUE")]
+    assert named_lines([nested(3, f'echo "v=$VALUE" >&2; {deep}')]) == [(1, DEEP_597), (1, "VALUE")]
+
+
+@pytest.mark.parametrize("depth", [3, 5])
+def test_issue_597_a_text_cut_off_on_one_line_is_read_whole_on_another(monkeypatch, depth):
+    # The print readings are memoised by text (PRINTS_MEMO). Cut off by the
+    # level a reading had reached, the text on the deep line had no print, and
+    # the memo gave that answer for the same text on its own line too.
+    monkeypatch.setattr(guard, "SUBSTITUTION_DEPTH", depth)
+    guard.nested_spans.cache_clear()
+    try:
+        # The print stands one level below the bound on the deep line.
+        deep = nested(depth, STDERR_597)
+        assert named_lines([deep]) == [(1, DEEP_597)]
+        assert named_lines([deep, STDERR_597]) == [(1, DEEP_597), (2, "VALUE")]
+        assert named_lines([STDERR_597, deep]) == [(1, "VALUE"), (2, DEEP_597)]
+        assert named_lines([f"{deep}; {STDERR_597}"]) == [(1, DEEP_597), (1, "VALUE")]
+        assert named_lines([deep, nested(depth - 1, STDERR_597)]) == [(1, DEEP_597), (2, "VALUE")]
+        assert named_lines(["cat > f <<E", deep, STDERR_597, "E"]) == [(2, DEEP_597), (3, "VALUE")]
+    finally:
+        guard.nested_spans.cache_clear()
+
+
+@pytest.mark.parametrize("heredoc", [False, True])
+def test_issue_597_substitutions_nested_too_deep_over_lines_are_refused_on_the_first(heredoc):
+    opened = 40
+    count = guard.SUBSTITUTION_DEPTH // opened + 1
+    lines = ["x=$(" * opened] * count + ['echo "v=$VALUE" >&2'] + [")" * opened] * count
+    found = named_lines(["cat > f <<E", *lines, "E"] if heredoc else ["true", *lines])
+    assert (2, DEEP_597) in found
+    assert (count + 2, "VALUE") in found
+
+
+@pytest.mark.parametrize("lines", [
+    # A comment, a single-quoted text and the lines of a quoted heredoc
+    # nest nothing.
+    ["# " + nested(400)],
+    ["echo 'a " + nested(400) + "'"],
+    ["cat > f <<'E'", nested(400), "E"],
+    # Side by side, or an opener that nests nothing: only the depth counts.
+    ["x=" + "$(true)" * 400],
+    ["x=a; y=" + "${x:-b}" * 1100],
+])
+def test_issue_597_what_nests_nothing_deep_passes(lines):
+    assert named_lines(lines) == []
+
+
+@pytest.mark.parametrize("line", [
+    nested(5000),
+    nested(400, opener="<(", word="cat "),
+    nested(700, opener="$(`", closer="`)"),  # every other `$(` stands in a backtick, and nests nothing
+    nested(400, opener='"$(cat <(x=${y:-', closer='}))"'),
+    nested(1100, opener="${x:-", closer="}", word=""),
+    "x=$(" * 400,
+], ids=["command", "process", "backtick", "mixed", "expansion", "unclosed"])
+def test_issue_597_no_depth_raises(line):
+    found = named_lines(["cat > f <<E", line, "E", line, 'echo "v=$VALUE"'], {"VALUE": "${{ inputs.value }}"})
+    assert [at for at, name in found if name == DEEP_597] == [2, 4]
+    assert (5, "VALUE") in found
+
+
+def test_issue_597_bare_backticks_nest_nothing():
+    # bash ends a backtick substitution at the next unescaped backtick.
+    assert named_lines(["x=`" * 5000, 'echo "v=$VALUE"']) == [(2, "VALUE")]
+
+
+ESCAPED_597 = r"\${x:-"
+
+
+@pytest.mark.parametrize("lines, at", [
+    # An escaped `${` is text, however many there are: it was counted for the
+    # cut, the print after it cut out, and no finding named the line.
+    ([": " + ESCAPED_597 * 1001 + '; echo "v=$VALUE"; : ' + "}" * 1001], 1),
+    (["cat > f <<E", ESCAPED_597 * 1001 + ' $(echo "v=$VALUE" >&2) ' + "}" * 1001, "E"], 2),
+    ([": '" + "${x:-" * 1001 + "'; echo \"v=$VALUE\"; : '" + "}" * 1001 + "'"], 1),
+    # Nor does a `${` with no name after it open an expansion the guard reads.
+    ([": " + "${" * 1001 + '; echo "v=$VALUE"; : ' + "}" * 1001], 1),
+], ids=["escaped", "escaped in a heredoc", "single-quoted", "nameless"])
+def test_issue_597_an_expansion_that_is_text_hides_no_print(lines, at):
+    assert named_lines(lines) == [(at, "VALUE")]
+
+
+@pytest.mark.parametrize("line", ["'${${${x'echo'}}}", "\"${${${x'\"echo'}}}"])
+def test_issue_597_an_expansion_that_is_text_hides_no_open_quote(monkeypatch, line):
+    monkeypatch.setattr(guard, "EXPANSION_DEPTH", 2)
+    assert named_lines([line]) == [(1, "<open quote>")]
+
+
+SHAPES_597 = {
+    "line": lambda text: [text],
+    "print": lambda text: [f'{text}; echo "v=$VALUE"'],
+    "single-quoted": lambda text: [f": '{text}'"],
+    "double-quoted": lambda text: [f': "{text}"'],
+    "comment line": lambda text: [f"# {text}"],
+    "comment": lambda text: [f"true # {text}"],
+    "trap": lambda text: [f"trap '{text}' EXIT"],
+    "heredoc": lambda text: ["cat > f <<E", text, "E"],
+    "quote in a heredoc": lambda text: ["cat > f <<E", f"'{text}'", "E"],
+    "quoted heredoc": lambda text: ["cat > f <<'E'", text, "E"],
+    "over lines": lambda text: ["true", *text.replace("; ", "\n").split("\n")],
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES_597)
+@pytest.mark.parametrize("opener, closer", [
+    ("$(", ")"), ("<(", ")"), ("$(`", "`)"), ("${x:-", "}"), ('"${x:-', '}"'), (r"\$(", ")"), (ESCAPED_597, "}"),
+])
+def test_issue_597_a_line_is_read_whole_or_refused(monkeypatch, shape, opener, closer):
+    # Every text a reader is given in place of a longer one passes
+    # `without`: where it took anything out, the body is refused, and where
+    # it took nothing out, the body reads as it does without a bound.
+    cut = []
+    without = guard.without
+
+    def watched(text, spans, fill=""):
+        read = without(text, spans, fill)
+        cut.append(read != text)
+        return read
+
+    monkeypatch.setattr(guard, "without", watched)
+    for bound in (2, 6):
+        for depth in (bound, bound + 1, bound + 3):
+            lines = SHAPES_597[shape](nested(depth, 'echo "v=$VALUE" >&2; true', opener, closer, word=""))
+            found = {}
+            for limit in (bound, 100):
+                monkeypatch.setattr(guard, "SUBSTITUTION_DEPTH", limit)
+                monkeypatch.setattr(guard, "EXPANSION_DEPTH", limit)
+                guard.nested_spans.cache_clear()
+                cut.clear()
+                found[limit] = named_lines(lines)
+                assert any(cut) == any(name == DEEP_597 for _, name in found[limit]), lines
+            assert any(name == DEEP_597 for _, name in found[bound]) or found[bound] == found[100], lines
+            # What was reported without a bound is never passed with one.
+            assert found[bound] or not found[100], lines
+    guard.nested_spans.cache_clear()
+
+
+def test_issue_597_a_text_a_reader_put_together_is_refused_on_its_line():
+    # No line of the body is cut where the reader is given a text of its own.
+    cuts = guard.DeepCuts()
+    token = guard.DEEP_CUTS.set(cuts)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(guard.RECURSION_FRAMES)  # as `audit_body` does
+    try:
+        deep = nested(1002, "$VALUE", "${x:-", "}", word="")
+        assert "VALUE" not in [name for name, _, _ in guard.shell_refs(deep)]
+        guard.substitution_bodies(nested(400))
+    finally:
+        sys.setrecursionlimit(limit)
+        guard.DEEP_CUTS.reset(token)
+    assert cuts.texts == [deep, nested(400)]
+    assert cuts.reported(["true", f"trap '{deep}' EXIT", nested(400)]) == [1, 2]
+    # Held by no line, it is the line that opens the most.
+    assert cuts.reported(["true", "$(true)"]) == [1]
+
+
+def test_issue_597_the_recursion_limit_holds_on_a_deep_stack_and_is_restored():
+    limit = sys.getrecursionlimit()
+
+    def called(frames: int):
+        return called(frames - 1) if frames else named_lines([nested(guard.SUBSTITUTION_DEPTH - 1, STDERR_597)])
+
+    sys.setrecursionlimit(9500)
+    try:
+        assert called(9000) == [(1, "VALUE")]
+        assert sys.getrecursionlimit() == 9500
+    finally:
+        sys.setrecursionlimit(limit)
+
+
+def test_issue_597_many_escaped_expansions_are_read_in_linear_time():
+    # Each was read to the line's end: 35 KB took 20 s, and 1 s for these
+    # 140 KB since the line is read once.
+    start = time.process_time()
+    assert named_lines([ESCAPED_597 * 20_000]) == []
+    assert time.process_time() - start < 15
