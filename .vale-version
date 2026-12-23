@@ -3,6 +3,12 @@
 # repository's copy at its own pinned commit. Same format as
 # nolte/claude-shared's .vale-version (nolte/claude-shared#768).
 #
+# It is also the pin of every caller of actions/setup-vale that carries none
+# of its own (#631): with no `version` and `sha256` inputs and no
+# .vale-version in the caller's workspace, the action reads this file from
+# its own checkout, at the commit the caller pins the action to. A change
+# here reaches such a caller when it bumps that pin.
+#
 # VALE_SHA256 is the Linux_64-bit line of the release's
 # vale_<version>_checksums.txt, copied verbatim. The action refuses a checksum
 # line that names another version than VALE_VERSION.

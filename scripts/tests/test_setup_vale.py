@@ -25,6 +25,7 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "actions" / "setup-vale" / "setup-vale.sh"
+PIN_SOURCE_TEST = REPO_ROOT / "actions" / "setup-vale" / "test" / "test-pin-source.sh"
 VERSION = "3.15.2"
 ASSET = f"vale_{VERSION}_Linux_64-bit.tar.gz"
 
@@ -171,7 +172,7 @@ def test_installs_from_version_file(h):
     h.version_file(h.pin())
     proc = h.run()
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert h.outputs() == {"result": "installed", "vale-version": VERSION}
+    assert h.outputs() == {"result": "installed", "vale-version": VERSION, "pin-source": "caller-file"}
     [entry] = h.path_entries()
     installed = pathlib.Path(entry) / "vale"
     assert installed.is_file() and os.access(installed, os.X_OK)
@@ -302,3 +303,25 @@ def test_version_file_is_never_sourced(h):
     proc = h.run()
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not sourced.exists()
+
+
+# --- pin source (#631) ------------------------------------------------------
+
+
+def test_inputs_report_their_source(h):
+    proc = h.run(version=VERSION, sha256=h.sha)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert h.outputs()["pin-source"] == "inputs"
+    assert "pin-source=inputs" in proc.stdout
+
+
+def test_pin_source_precedence_and_fallback():
+    # The fallback to the action's own .vale-version, the precedence of the
+    # caller's pins over it and the refusals that must not fall through live
+    # in the action's own offline test, which builds a scratch checkout so it
+    # owns the shipped file. Run here so the static gate covers them on every
+    # pull request, not only on the ones test-setup-vale.yml is filtered to.
+    proc = subprocess.run(["bash", str(PIN_SOURCE_TEST)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "FAIL" not in proc.stdout
+    assert "cases passed." in proc.stdout

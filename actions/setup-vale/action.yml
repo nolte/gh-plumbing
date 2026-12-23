@@ -3,7 +3,11 @@ description: >-
   Install a pinned Vale binary on a Linux x86-64 runner. The release asset is
   downloaded to RUNNER_TEMP, verified against a committed SHA-256 before it is
   unpacked, run once, and only then added to PATH. Fails closed: on a checksum
-  mismatch nothing is unpacked, run, or put on PATH.
+  mismatch nothing is unpacked, run, or put on PATH. The pin comes from the
+  `version` and `sha256` inputs, else from the caller's version file, else
+  from the `.vale-version` that ships with the action at the pinned commit,
+  so a caller that pins nothing installs the Vale this action was released
+  with.
 
 inputs:
   version-file:
@@ -12,7 +16,10 @@ inputs:
       `VALE_VERSION=<x.y.z>` line and one
       `VALE_SHA256=<sha256>  vale_<x.y.z>_Linux_64-bit.tar.gz` line (the
       Linux_64-bit line of the release's checksums file). Read only when
-      `version` and `sha256` are both empty.
+      `version` and `sha256` are both empty. With the default path and
+      nothing at it in the workspace when the action runs, the action reads
+      the `.vale-version` it ships with instead and says so in a notice. Any
+      other path must exist: a missing file is refused with `invalid-pin`.
     required: false
     default: .vale-version
   version:
@@ -32,6 +39,13 @@ outputs:
   vale-version:
     description: The installed Vale version; empty unless `result` is `installed`.
     value: ${{ steps.install.outputs.vale-version }}
+  pin-source:
+    description: >-
+      Where the pin was read from: `inputs`, `caller-file` (the file at
+      `version-file`) or `action-file` (the `.vale-version` that ships with
+      the action). Set on a later failure too; empty when no source could be
+      read.
+    value: ${{ steps.install.outputs.pin-source }}
   result:
     description: >-
       `installed`, or why the action failed: `invalid-pin`,
