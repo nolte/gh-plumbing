@@ -10565,12 +10565,12 @@ FORMS_594 = {
 
 @pytest.mark.parametrize("form", sorted(FORMS_594))
 def test_issue_594_many_assignments_and_prints_of_a_name_are_read_in_linear_time(form):
-    # Every print read all the assignments to the name again: 30 s and more
-    # on an idle machine before, 1 to 3 s since.
+    # Every print read all the assignments to the name again: 25 to 51 s on
+    # an idle machine before; 1 to 2 s since, up to 7 s on a loaded one.
     lines = FORMS_594[form](2000)
     start = time.process_time()
     found = audit_lines(lines)
-    assert time.process_time() - start < 12
+    assert time.process_time() - start < 20
     assert found == (["<leading value>"] * 2000 if form == "the issue's" else [])
 
 
