@@ -990,16 +990,15 @@ Not covered (each would need a parser this script doesn't have):
     log line nor, in a heredoc whose stderr goes to an env file, as an entry
     (#513): in Python `logging.warning(p)`, `warnings.warn(p)`, an uncaught
     `raise ValueError(p)` (its traceback), `assert False, p`, `sys.exit(p)`,
-    `os.write(2, ...)`, a print or stderr writer under another name (`w =
-    sys.stderr.write`, `say = vars(builtins)["pr" + "int"]`), and every print
-    after `sys.stderr = sys.stdout`; in Node `throw new Error(p)`,
-    `process.emitWarning(p)`, `fs.writeSync(2, ...)` and a stderr writer
-    under another name (`process.stderr.write.bind(process.stderr)`). The
-    set is open-ended: telling it apart needs a Python and a JavaScript
-    parser. An alias that names `print` or `console` is refused as
-    `<unknown writer>` instead (`say = print`, `functools.partial(print,
-    file=sys.stderr)`, `console["error"]`, `const e = console.error`, see
-    below);
+    `os.write(2, ...)`, a print under a name built at run time (`say =
+    vars(builtins)["pr" + "int"]`), and every print after `sys.stderr =
+    sys.stdout`; in Node `throw new Error(p)`, `process.emitWarning(p)` and
+    `fs.writeSync(2, ...)`. The set is open-ended: telling it apart needs a
+    Python and a JavaScript parser. An alias that names `print`, `console`,
+    `sys.stderr` or `process.stderr` is refused as `<unknown writer>`
+    instead (`say = print`, `functools.partial(print, file=sys.stderr)`,
+    `console["error"]`, `const e = console.error`, `w = sys.stderr.write`,
+    `process.stderr.write.bind(process.stderr)`, #588, see below);
   * an interpreter fed by a pipe (`cat <<PY | python3 -`): the heredoc is
     `cat`'s, read as data or shell text, and the interpreter's own stdout is
     not followed; nor a redirect written before the command (`<<'PY' python3
@@ -1050,10 +1049,21 @@ Not covered (each would need a parser this script doesn't have):
     (`sys.stdout.writelines([p])`, `sys.stdout.buffer.write(...)`,
     `json.dump(p, sys.stdout)`, `out = sys.stdout`) where the heredoc's
     stdout reaches the log, an env file or the summary (`<unknown writer>`,
-    #513); not covered: a stream reached without naming those
-    (`from sys import stdout`, `getattr(sys, "stdout")`, `os.write(1,
-    ...)`, `pprint.pprint`, `input(prompt)`, a child process that inherits
-    stdout, `globalThis["console"]`). A print's `file=` is read (#511): `sys.stdout` and
+    #513). So is, since #588, the line that takes such a stream under another
+    name (`const {stdout} = process`, `process['stdout']`, `process/**/
+    .stdout`, `from sys import stdout`, `getattr(sys, "stdout")`), and on
+    every heredoc one that does so with stderr or with the object itself
+    (`const q = process`, `require('process')` bound to another name,
+    `import sys as s`, `s = sys`, `f(sys)`, `process[name]`) -- the line that
+    makes the name, not the prints through it (`stream_aliases`). Not
+    covered, as only running the code or following values tells it: a
+    stream reached by its descriptor (`os.write(1, ...)`, `fs.writeSync(1,
+    ...)`, `Deno.stdout`), a library that prints (`pprint.pprint`,
+    `input(prompt)`, `sys.displayhook(p)`), a child process that inherits
+    stdout, a name built at run time or written with an escape
+    (`eval("pro" + "cess")`, `proc\\u0065ss`), and the object taken from
+    another one that holds it (`globalThis["process"]`, `const {process: q}
+    = globalThis`, `subprocess.sys`). A print's `file=` is read (#511): `sys.stdout` and
     `sys.__stdout__` are stdout, `sys.stderr` and `sys.__stderr__` stderr (in
     parentheses too); any other `file=` is read as stdout and as stderr both,
     so it reaches the log and, in an env-file or summary heredoc, that sink
@@ -1387,6 +1397,19 @@ heredoc reading err towards a finding, #507):
     Python or Node heredoc (`"shown"` in a string, `f(shown=1)`) or an
     `export -f shown` in shell (#513) -- reword, or add `<unknown writer>`
     or `<env file opened>` to ALLOWED with the reason;
+  * a line that takes a standard stream, `process` or `sys` under another
+    name and prints nothing through it (#588): `import sys as s` for
+    `s.argv`, `from sys import stdout` for `stdout.isatty()`, `from sys
+    import stderr` for `print("x", file=stderr)`, `f(process)`
+    and `def f(sys)`, also where `process` or `sys` is a name of the
+    heredoc's own passed on (`items.map(process)`), `process ===
+    undefined`, and stderr handed to a library or written a constant other
+    than by `write(` (`traceback.print_exc(file=sys.stderr)`,
+    `sys.stderr.writelines(["x"])`; a print's `file=sys.stderr` more than
+    JOINED_LINES lines below its `(` too) -- use the plain `sys.argv`,
+    `process.env`, or `<unknown writer>` on ALLOWED with the reason; and
+    such a word in a string or comment past a `/` the guard can't tell for a
+    division or a regex, or past a quote it can't close (`js_code`);
   * a stderr print of a heredoc whose opener names `2>&1` or `|&` anywhere,
     also where stderr stays on the log (`2>&1 >> "$GITHUB_OUTPUT"`): read as
     an env-file entry and as a log line both;
@@ -5915,16 +5938,317 @@ UNKNOWN_WRITER = "<unknown writer>"
 # reaches a sink), and a print or `console` (either stream: read on every
 # heredoc). A reference inside a print call the strict reading names is that
 # call's own.
-PY_STDOUT_REF = re.compile(r"\bsys\s*\.\s*(?:__)?stdout\b")
+PY_STDOUT_REF = re.compile(r"\bsys\s*\.\s*(?:__)?stdout(?:__)?\b")
 JS_STDOUT_REF = re.compile(r"\bprocess\s*\.\s*stdout\b")
 PY_PRINT_REF = re.compile(r"\bprint\b")
 JS_PRINT_REF = re.compile(r"\bconsole\b")
+# The objects those streams hang off, reached under another name (#588): what
+# a heredoc's code (`js_code`, `py_code`) does with `process` or `sys` other
+# than read a plain member of it. `require('process')` is the same object.
+JS_PROCESS = re.compile(r"""(?<![\w$#'"])(?:process(?![\w$'"])"""
+                        r"""|(?:require|getBuiltinModule)\s*\(\s*(['"])(?:node:)?process\1\s*\))""")
+JS_MEMBER = re.compile(r"""\s*(?:(?:\?\.|\.)\s*([\w$]+)|(?:\?\.)?\s*\[\s*(['"])([\w$]+)\2\s*\])""")
+JS_PROCESS_IMPORT = re.compile(r"""\bfrom\s*(['"])(?:node:)?process\1|\bimport\s*\(\s*(['"])(?:node:)?process\2""")
+# Not a read of the object: a function or method of that name called, the name
+# bound (`process = ...`, `process => ...`, `import process from`).
+JS_PROCESS_BOUND = re.compile(r"\s*(?:\(|=(?!=)|from\b)")
+JS_KEY = re.compile(r"\s*:")
+JS_OWN_IMPORT = re.compile(r"\s*(?:process|\*\s*as\s+process)\s*")
+PLAIN_NAMES = re.compile(r"[\w$\s,:]*")
+PY_SYS = re.compile(r"""(?<![\w'"])sys(?![\w'"])""")
+PY_MEMBER = re.compile(r"\s*\.\s*(\w+)")
+PY_SYS_BOUND = re.compile(r"\s*(?:=(?!=)|import\b)")
+PY_GETATTR = re.compile(r"""\s*,\s*(['"])(\w+)\1\s*[,)]""")
+PY_SYS_IMPORT = re.compile(r"\bfrom\s+sys\s+import\b\s*(\([^()]*\)|[^\n;]*)")
+PY_IMPORTED = re.compile(r"\bimport\b\s*(?:\([^()]*\)|[^\n;]*)")
+PY_RENAMED = re.compile(r"\s+as\s+(?!sys\b)")
+PY_SYS_BY_NAME = re.compile(r"""\b(?:(?:import_module|__import__)\s*\(|modules\s*\[|modules\s*\.\s*get\s*\()"""
+                            r"""\s*(['"])sys\1""")
+STDOUT_NAME = re.compile(r"\b(?:stdout|__stdout__)\b")
+STDERR_NAME = re.compile(r"\b(?:stderr|__stderr__)\b")
+# What a mention of stderr outside a print may do: read a property that writes
+# nothing, or rebind it (see "Not covered").
+STDERR_HARMLESS = re.compile(
+    r"\s*(?:=(?!=)|\.\s*(?:isTTY|columns|rows|fd|hasColors|getColorDepth|getWindowSize"
+    r"|flush|isatty|fileno|encoding|errors|closed|name|mode|reconfigure|line_buffering)\b)")
+# The tokens `js_code` and `py_code` tell apart from code.
+JS_LITERAL = re.compile(
+    r"""//[^\n\u2028\u2029]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|[`{}/'"]""", re.S)
+JS_REGEX = re.compile(r"/(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/")
+JS_TEMPLATE_TEXT = re.compile(r"(?:[^\\`$]|\\.|\$(?!\{))*(`|\$\{)", re.S)
+# A `/` after one of these words, or after `)`, `}`, `++` or `--`, may start a
+# regex or divide.
+JS_BEFORE_REGEX = re.compile(r"(?:^|[^\w$])(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield"
+                             r"|instanceof)$")
+PY_LITERAL = re.compile(
+    r"""#[^\n]*|\\\n|([A-Za-z]{0,2})(\'\'\'(?:[^\\]|\\.)*?\'\'\'|\"\"\"(?:[^\\]|\\.)*?\"\"\"|'(?!'')(?:[^'\\\n]|\\.)*'"""
+    r"""|"(?!"")(?:[^"\\\n]|\\.)*")|['"]""", re.S)
+PY_FIELD = re.compile(r"\{\{|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}")
+KEPT_LITERAL = re.compile(r"\w+|node:process")
+BLANKED = re.compile(r"[^\n]")
 # A Python or Node heredoc line that names an env file or the step summary
 # (#513): it can open the file itself (`open(os.environ["GITHUB_ENV"], "a")`,
 # `fs.appendFileSync(process.env.GITHUB_OUTPUT, ...)`), and what it writes
 # there is no print the guard reads.
 ENV_FILE_OPENED = "<env file opened>"
 ENV_FILE_NAMED = re.compile(r"\bGITHUB_(?:ENV|OUTPUT|STATE|PATH|STEP_SUMMARY)\b")
+
+
+def _blank_literal(token: str) -> str:
+    """A string literal with its text blanked, unless that is one plain word (`['stdout']`, `require('process')`)."""
+    if KEPT_LITERAL.fullmatch(token[1:-1]):
+        return token
+    return token[0] + BLANKED.sub("\x01", token[1:-1]) + token[-1]
+
+
+def js_code(text: str) -> str:
+    """A Node heredoc's text, as long, with its comments, regexes and the text of its literals blanked (#588).
+
+    No parser: strings, template literals and comments are told by their
+    delimiters, a regex by the character before its `/`. Failing closed,
+    everything from a place on is left as written, so read as code, where a
+    literal or comment isn't closed or a `/` that may divide or start a regex
+    has a quote, brace or comment mark before the next `/`.
+    """
+    out: list[str] = []
+    at, before = 0, ""  # read to here; the last code character before it
+    templates: list[int] = []  # for each `${` open, how many `{` in it are
+
+    def template(start: int) -> int | None:
+        """Blanks a template literal's text from `start`; where code goes on after it."""
+        nonlocal before
+        m = JS_TEMPLATE_TEXT.match(text, start)
+        if m is None:
+            return None
+        out.append(BLANKED.sub("\x01", text[start:m.start(1)]) + m.group(1))
+        if m.group(1) == "`":
+            before = "`"
+        else:
+            templates.append(0)
+            before = "{"
+        return m.end()
+
+    while (m := JS_LITERAL.search(text, at)) is not None:
+        token = m.group()
+        out.append(text[at:m.start()])
+        before = (out[-1].rstrip() or before)[-1:]
+        after: int | None = m.end()
+        if token.startswith(("//", "/*")):
+            out.append(BLANKED.sub(" ", token))
+        elif len(token) > 1:
+            out.append(_blank_literal(token))
+            before = token[-1]
+        elif token in "'\"":
+            after = None
+        elif token == "`":
+            out.append(token)
+            after = template(m.end())
+            if after is None:
+                out.pop()
+        elif token == "/":
+            regex = JS_REGEX.match(text, m.start())
+            unsure = before in tuple(")}") or text[max(0, m.start() - 40):m.start()].rstrip().endswith(("++", "--")) \
+                or JS_BEFORE_REGEX.search(text[max(0, m.start() - 40):m.start()].rstrip()) is not None
+            if regex is None or not unsure and (before.isalnum() or before in tuple("_$]'\"`/")):
+                out.append(token)
+                before = "/" if regex is None else "*"
+            elif not unsure:
+                out.append("/" + "\x01" * (len(regex.group()) - 2) + "/")
+                after, before = regex.end(), "/"
+            elif re.search(r"['\"`{}*]|//", regex.group()[1:-1]):
+                after = None
+            else:
+                out.append(token)
+                before = "*"
+        elif token == "}" and templates and not templates[-1]:
+            templates.pop()
+            out.append(token)
+            after = template(m.end())
+            if after is None:
+                out.pop()
+        else:
+            if templates:
+                templates[-1] += 1 if token == "{" else -1
+            out.append(token)
+            before = token
+        if after is None:
+            at = m.start()
+            break
+        at = after
+    out.append(text[at:])
+    return "".join(out)
+
+
+def py_code(text: str) -> str:
+    """`js_code` for a Python heredoc: comments, line continuations and the text of its strings blanked (#588).
+
+    The replacement fields of an f- or t-string are kept as code; one with a
+    `{` the pattern doesn't close is kept whole.
+    """
+    out: list[str] = []
+    at = 0
+    while (m := PY_LITERAL.search(text, at)) is not None:
+        token, literal = m.group(), m.group(2)
+        out.append(text[at:m.start()])
+        at = m.end()
+        if literal is None:
+            if token in "'\"":
+                at = m.start()
+                break
+            out.append(" " * len(token))
+            continue
+        out.append(m.group(1))
+        if not set(m.group(1).lower()) & {"f", "t"}:
+            out.append(_blank_literal(literal))
+            continue
+        last = 0
+        for field in PY_FIELD.finditer(literal):
+            if field.group() == "{{":
+                continue
+            out.append(BLANKED.sub("\x01", literal[last:field.start()]) + field.group())
+            last = field.end()
+        rest = literal[last:]
+        out.append(rest if "{" in rest.replace("{{", "") else BLANKED.sub("\x01", rest))
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _code_before(code: str, at: int) -> int:
+    """Just past the last character before `at` that is no whitespace."""
+    while at and code[at - 1].isspace():
+        at -= 1
+    return at
+
+
+def _names_kind(names: str) -> str | None:
+    """Which stream a list of plain names takes from `process` or `sys`: `any` where it isn't one, None for neither."""
+    if PLAIN_NAMES.fullmatch(names) is None or re.search(r"\bdefault\b", names) or STDERR_NAME.search(names):
+        return "any"
+    return "stdout" if STDOUT_NAME.search(names) else None
+
+
+def _destructured(code: str, at: int) -> str | None:
+    """The names in `const {...} = ` right before `at`, or None where no such declaration stands there."""
+    at = _code_before(code, at)
+    if not code.endswith("=", 0, at):
+        return None
+    at = _code_before(code, at - 1)
+    if not code.endswith("}", 0, at):
+        return None
+    start = code.rfind("{", 0, at)
+    end = _code_before(code, max(start, 0))
+    # Without the keyword it is an expression, whose value is the object
+    # (`q = {env} = process`).
+    if start < 0 or re.search(r"(?<![\w$.])(?:const|let|var)$", code[max(0, end - 6):end]) is None:
+        return None
+    return code[start + 1:at - 1]
+
+
+def _js_aliases(text: str) -> list[tuple[int, str]]:
+    code = js_code(text)
+    out: list[tuple[int, str]] = []
+    for m in JS_PROCESS.finditer(code):
+        start, end = m.span()
+        before = _code_before(code, start)
+        if m.group(1) is None:
+            if code.endswith(".", 0, before) and not code.endswith("...", 0, before) and re.search(
+                    r"(?<![\w$.])(?:globalThis|global)\s*\??\.$", code[max(0, before - 40):before]) is None:
+                continue  # another object's member
+            if JS_PROCESS_BOUND.match(code, end) \
+                    or JS_KEY.match(code, end) and code.endswith(("{", ","), 0, before):
+                continue  # a call, a binding or an object's key
+        member = JS_MEMBER.match(code, end)
+        if member is not None:
+            name = member.group(1) or member.group(3)
+            if name == "stdout":
+                exact = text[start:member.end()]
+                if JS_STDOUT_REF.fullmatch(exact) is None or "\n" in exact:
+                    out.append((start, "stdout"))  # else JS_STDOUT_REF reads it
+            elif name == "stderr":
+                if not STDERR_HARMLESS.match(code, member.end()):
+                    out.append((start, "stderr"))
+            continue
+        if not re.match(r"\s*(?:\?\.\s*)?\[", code[end:end + 40]):
+            words = code[max(0, before - 12):before]
+            if re.search(r"(?<![\w$.])typeof$", words):
+                continue
+            if m.group(1) is not None and re.search(r"(?<![\w$.])process\s*=$", words):
+                continue  # bound to its own name, which the guard reads
+            names = _destructured(code, start)
+            if names is not None:
+                kind = _names_kind(names)
+                if kind is not None:
+                    out.append((start, kind))
+                continue
+        out.append((start, "any"))
+    for m in JS_PROCESS_IMPORT.finditer(code):
+        kind: str | None = "any"
+        start = code.rfind("import", max(0, m.start() - 2000), m.start())
+        if m.group(1) is not None and start >= 0:
+            clause = code[start + len("import"):m.start()].strip()
+            if JS_OWN_IMPORT.fullmatch(clause):
+                kind = None
+            elif clause.startswith("{") and clause.endswith("}"):
+                kind = _names_kind(clause[1:-1])
+        if kind is not None:
+            out.append((m.start(), kind))
+    return out
+
+
+def _py_aliases(text: str) -> list[tuple[int, str]]:
+    code = py_code(text)
+    out: list[tuple[int, str]] = []
+    imports = [m.span() for m in PY_IMPORTED.finditer(code)]
+    starts = [start for start, _ in imports]
+    for m in PY_SYS.finditer(code):
+        start, end = m.span()
+        i = bisect_right(starts, start) - 1
+        if i >= 0 and start < imports[i][1]:
+            if PY_RENAMED.match(code, end):
+                out.append((start, "any"))
+            continue
+        before = _code_before(code, start)
+        if code.endswith(".", 0, before) and not re.search(r"\bos\s*\.$", code[max(0, before - 12):before]):
+            continue  # another object's attribute
+        if PY_SYS_BOUND.match(code, end):
+            continue  # a binding or keyword of that name, or `from sys import`
+        member = PY_MEMBER.match(code, end)
+        name = member.group(1) if member else None
+        if member is None:
+            wanted = PY_GETATTR.match(code, end)
+            if wanted is not None and re.search(r"\bgetattr\s*\($", code[max(0, before - 12):before]):
+                kind = _names_kind(wanted.group(2))
+                if kind is not None:
+                    out.append((start, kind))
+                continue
+            out.append((start, "any"))
+        elif name in ("stdout", "__stdout__"):
+            exact = text[start:member.end()]
+            if PY_STDOUT_REF.fullmatch(exact) is None or "\n" in exact:
+                out.append((start, "stdout"))  # else PY_STDOUT_REF reads it
+        elif name in ("stderr", "__stderr__"):
+            if not STDERR_HARMLESS.match(code, member.end()):
+                out.append((start, "stderr"))
+        elif name in ("__dict__", "__getattribute__"):
+            out.append((start, "any"))
+    for m in PY_SYS_IMPORT.finditer(code):
+        kind = _names_kind(m.group(1).strip("()"))
+        if kind is not None:
+            out.append((m.start(), kind))
+    return out + [(m.start(), "any") for m in PY_SYS_BY_NAME.finditer(code)]
+
+
+@lru_cache(maxsize=256)
+def stream_aliases(text: str, lang: str) -> tuple[tuple[int, str], ...]:
+    """Where a Python or Node heredoc's text takes a standard stream, or the object it hangs off, under another name (#588).
+
+    (offset, kind): `stdout` for that stream alone, `stderr` for a mention of
+    `process.stderr` or `sys.stderr` (a print call may account for it), `any`
+    for `process` or `sys` itself, from which either can be reached. The
+    statement that makes the name is refused, not what is written through it:
+    following a name through a program needs a parser.
+    """
+    return tuple(_py_aliases(text) if lang == "py" else _js_aliases(text))
 
 
 # `name=(...)`, `name+=(...)`: an array literal, whose words are data.
@@ -9477,6 +9801,7 @@ class Checker:
         self.envfile_groups = self.groups[1]
         self.closed = ClosedGroups(self.units)  # reads the units it is asked for (`sunk_whole`)
         self._consumed: dict[int, list[tuple[int, int]]] | None = None
+        self._aliased: dict[int, list[tuple[int, str]]] | None = None
         self._heredoc_ids = list(range(len(self.units)))
         for j in range(1, len(self.units)):
             if self.units[j - 1].lang == self.units[j].lang:
@@ -9659,6 +9984,26 @@ class Checker:
                                 (max(call.start, first) - first, min(call.end, last) - first))
         return self._consumed
 
+    def aliased(self) -> dict[int, list[tuple[int, str]]]:
+        """For each Python or Node unit, the (column, kind) of every stream it takes under another name (`stream_aliases`)."""
+        if self._aliased is None:
+            self._aliased = {}
+            heredocs: dict[int, list[int]] = {}
+            for k, unit in enumerate(self.units):
+                if unit.lang in ("py", "js"):
+                    heredocs.setdefault(self.heredoc_id(k), []).append(k)
+            for members in heredocs.values():
+                starts, text = [], []
+                at = 0
+                for k in members:
+                    starts.append(at)
+                    text.append(self.units[k].text)
+                    at += len(text[-1]) + 1
+                for offset, kind in stream_aliases("\n".join(text), self.units[members[0]].lang):
+                    i = bisect_right(starts, offset) - 1
+                    self._aliased.setdefault(members[i], []).append((offset - starts[i], kind))
+        return self._aliased
+
     def unknown_writer(self, k: int) -> bool:
         """A Python or Node line names a stream writer that no print call it is part of accounts for (#513).
 
@@ -9666,14 +10011,21 @@ class Checker:
         counts where the heredoc's stdout reaches a sink -- an env file, the
         summary or the log --, a print or `console` everywhere: passed on or
         reached by a subscript, it writes to a stream the guard can't tell.
+        So does a line that takes one of these streams, or `process` or `sys`
+        itself, under another name (`stream_aliases`, #588).
         """
         unit = self.units[k]
         if unit.lang not in ("py", "js") or is_comment(unit.text, unit.lang == "js") or self.helper_line(k):
             return False
         refs = [PY_PRINT_REF if unit.lang == "py" else JS_PRINT_REF]
-        if unit.dest in ("envfile", "summary") or unit.stdout_logged():
+        stdout = unit.dest in ("envfile", "summary") or unit.stdout_logged()
+        if stdout:
             refs.append(PY_STDOUT_REF if unit.lang == "py" else JS_STDOUT_REF)
         covered = self.consumed().get(k, [])
+        for at, kind in self.aliased().get(k, []):
+            if kind == "any" or kind == "stdout" and stdout \
+                    or kind == "stderr" and not any(a <= at < b for a, b in covered):
+                return True
         return any(not any(a <= m.start() < b for a, b in covered)
                    for ref in refs for m in ref.finditer(unit.text))
 
@@ -12354,8 +12706,9 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
         if checker.unknown_writer(k) and not checker.covers(UNKNOWN_WRITER, k, shell=False):
             findings.append(finding(
                 body.path, line, body.step,
-                f"`{UNKNOWN_WRITER}`: this line of a Python or Node heredoc names a print, console or stdout "
-                "outside a print call the guard reads (print, sys.stdout.write, sys.stderr.write, "
+                f"`{UNKNOWN_WRITER}`: this line of a Python or Node heredoc names a print, console, stdout or stderr, "
+                "or takes process or sys under another name, outside a print call the guard reads "
+                "(print, sys.stdout.write, sys.stderr.write, "
                 "console.<method>, process.stdout.write, process.stderr.write), so it can't read what reaches "
                 "the log, an env file or the summary. Print through one of those calls."))
         if ENV_FILE_NAMED.search(unit.text) and not checker.covers(ENV_FILE_OPENED, k, shell=False):

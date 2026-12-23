@@ -2323,6 +2323,8 @@ UNKNOWN_FILES = [
     "file=open(os.environ['GITHUB_OUTPUT'], 'a')",
 ]
 STREAM_PRELUDE = "from sys import stderr\nerr = sys.stderr\n"
+# Each of its two lines takes stderr under another name, refused itself (#588).
+PRELUDE_REFUSED = [guard.UNKNOWN_WRITER] * 2
 
 
 def opened(file_: str) -> list[str]:
@@ -2338,7 +2340,7 @@ def test_a_print_to_a_stream_the_guard_cant_rule_out_is_read(tmp_path, opener, f
     # `file=` but sys.stderr as stdout; the first cut of #511 dropped every
     # one but sys.stdout/sys.stderr.
     line = f'{STREAM_PRELUDE}print(f"x {{p}}", {file_})'
-    assert check(tmp_path, SHOWN_PY.format(opener, line), env=P_ENV) == ["p", *opened(file_)]
+    assert check(tmp_path, SHOWN_PY.format(opener, line), env=P_ENV) == ["p", *PRELUDE_REFUSED, *opened(file_)]
 
 
 @pytest.mark.parametrize("file_", UNKNOWN_FILES)
@@ -2353,14 +2355,16 @@ def test_an_unknown_stream_of_an_env_file_heredoc_is_read_both_ways(tmp_path, fi
     assert checker.log_template(k) == ["p"]
     assert checker.leading_print(k)
     # As stdout, the value begins the entry as well (#515).
-    assert [n for _, n in names(tmp_path)] == ["p", guard.LEADING, guard.ENV_LEADING, *opened(file_)]
+    assert [n for _, n in names(tmp_path)] == [
+        "p", guard.LEADING, guard.ENV_LEADING, *PRELUDE_REFUSED, *opened(file_)]
 
 
 def test_an_unknown_stream_of_a_summary_heredoc_is_read_both_ways(tmp_path):
     run = SHOWN_PY.format(' >> "$GITHUB_STEP_SUMMARY"', f'{STREAM_PRELUDE}print(f"x {{p}}", file=err)')
     write(tmp_path, REL, workflow(run, env=P_ENV))
     messages = [f["message"] for f in guard.audit(tmp_path, ())[0]]
-    assert len(messages) == 2
+    refused = [m for m in messages if m.startswith(f"`{guard.UNKNOWN_WRITER}`")]
+    assert len(refused) == len(PRELUDE_REFUSED) and len(messages) == len(refused) + 2
     assert any("log line" in m for m in messages) and any("step-summary" in m for m in messages)
 
 
@@ -2432,7 +2436,9 @@ def test_a_write_to_a_file_the_heredoc_opens_is_not_read(tmp_path, opener):
 ])
 def test_a_file_that_may_be_a_stream_is_read(tmp_path, line):
     # The bypasses of an "own file" exception (#511): every one reaches the log.
-    assert check(tmp_path, SHOWN_PY.format("", line), env=P_ENV) == ["p"]
+    # A line that hands sys.stderr on is refused on its own as well (#588).
+    found = check(tmp_path, SHOWN_PY.format("", line), env=P_ENV)
+    assert [name for name in found if name != guard.UNKNOWN_WRITER] == ["p"]
 
 
 @pytest.mark.parametrize("line, name", [
@@ -2566,7 +2572,8 @@ def test_a_print_not_closed_in_the_joined_text_reaches_the_log(tmp_path, opener)
     # Fails closed (#511): its `file=` may sit past the lines joined, so it is
     # read as both streams, never as a stdout print into the heredoc's file.
     assert check(tmp_path, LOG_PY.replace("<<'PY'", "<<'PY'" + opener).format(UNCLOSED), env=P_ENV) == [
-        "p", guard.LEADING]
+        # The `file=sys.stderr` past the lines joined is no print's to the guard (#588).
+        "p", guard.LEADING, guard.UNKNOWN_WRITER]
 
 
 def test_a_print_not_closed_in_the_joined_text_is_read_both_ways_in_an_env_file_heredoc(tmp_path):
@@ -8195,13 +8202,19 @@ def test_issue_571_refused_although_harmless(lines):
     # A comment in a print's arguments, which Node ends at the character.
     ("console.log('x', // c~process.env.VALUE)", SPACE_571),
     ("process.stdout.write('x' // '~+ process.env.VALUE)", SPACE_571),
-    ("const w = process // c~.stdout", SPACE_571),
     # "Refused although harmless".
     ("const u = 'https://a~';", SPACE_571),
     ("f() // c~g()", SPACE_571),
 ])
 def test_issue_571_a_node_comment_ends_at_a_line_separator(line, name, end):
     assert lines_554(["node - <<'JS'", line.replace("~", end), "JS"]) == [(2, name)]
+
+
+@pytest.mark.parametrize("end", "\u2028\u2029")
+def test_issue_571_a_stream_named_past_a_line_separator(end):
+    # Read as `process.stdout` since #588, so refused as that as well.
+    found = lines_554(["node - <<'JS'", f"const w = process // c{end}.stdout", "JS"])
+    assert sorted(found) == sorted([(2, SPACE_571), (2, guard.UNKNOWN_WRITER)])
 
 
 @pytest.mark.parametrize("end", "\u2028\u2029")
@@ -10617,3 +10630,184 @@ def test_issue_594_a_refused_answer_read_once_uses_no_entry():
 ])
 def test_issue_594_an_assignment_holds_for_the_prints_it_held_for(lines, refused):
     assert _lines_576(_run_576(lines)[0]) == refused
+
+
+# --- #588: a standard stream of Node or Python under another name -----------
+
+
+def interpreter_lines(lang: str, code: str, redirect: str = "") -> list[str]:
+    opener, end = ("python3 - <<'PY'", "PY") if lang == "py" else ("node - <<'JS'", "JS")
+    return [opener + redirect, *code.split("\n"), end]
+
+
+JS_VALUE = "'x' + process.env.VALUE"
+PY_VALUE = "'x' + os.environ['VALUE']"
+JS_ALIASES = [
+    "const {stdout} = process; stdout.write(V)",
+    "const {stdout} = process\nstdout.write(V)",
+    "const {\n  env,\n  stdout: o,\n} = process\no.write(V)",
+    "let s; ({stdout: s} = process); s.write(V)",
+    "const {...q} = process; q.stdout.write(V)",
+    "const q = {env} = process; q.stdout.write(V)",
+    "const q = process; q.stdout.write(V)",
+    "((p) => p.stdout.write(V))(process)",
+    "process['stdout'].write(V)",
+    'process?.["stdout"].write(V)',
+    "process[`stdout`].write(V)",
+    "process['std' + 'out'].write(V)",
+    "process/**/.stdout.write(V)",
+    "process // c\n  .stdout.write(V)",
+    "process?.stdout.write(V)",
+    "`${process['stdout'].write(V)}`",
+    "globalThis.process['stdout'].write(V)",
+    "const {stdout} = require('process'); stdout.write(V)",
+    "require('node:process').stdout.write(V)",
+    "import {stdout} from 'node:process'\nstdout.write(V)",
+    "import * as p from 'process'\np.stdout.write(V)",
+    "import('process').then((p) => p.stdout.write(V))",
+    "const {stderr} = process; stderr.write(V)",
+    "const e = process.stderr; e.write(V)",
+    "process.stderr['write'](V)",
+    "process/**/.stderr.write(V)",
+    # A quote in a regex opens no string that would hide the alias.
+    "/'/.test(''); const q = process; q.stdout.write(V); /'/.test('')",
+    "if (1) /'/.test(''); const q = process; q.stdout.write(V); /'/.test('')",
+    "const r = /[/*]/; const q = process; q.stdout.write(V) /* */",
+]
+PY_ALIASES = [
+    "import os\nfrom sys import stdout\nstdout.write(V)",
+    "import os\nfrom sys import argv, stdout as o\no.write(V)",
+    "import os\nfrom sys import (\n  argv,\n  stdout,\n)\nstdout.write(V)",
+    "import os\nfrom sys import \\\n  stdout\nstdout.write(V)",
+    "import os\nfrom sys import *\nstdout.write(V)",
+    "import os\nfrom sys import stderr\nstderr.write(V)",
+    "import os\nimport sys as s\ns.stdout.write(V)",
+    "import os, sys as s\ns.stdout.write(V)",
+    "import os\nfrom os import sys as s\ns.stdout.write(V)",
+    "import os, sys\ns = sys\ns.stdout.write(V)",
+    "import os, sys\ngetattr(sys, 'stdout').write(V)",
+    "import os, sys\nvars(sys)['stdout'].write(V)",
+    "import os, sys\nsys.modules['sys'].stdout.write(V)",
+    "import os\n__import__('sys').stdout.write(V)",
+    "import os, sys\nsys.__stdout__.write(V)",
+    "import os, sys\n(sys\n .stdout.write(V))",
+    "import os, sys\nw = sys.stderr.write\nw(V)",
+    "import os, sys\nsys.stderr.writelines([V])",
+]
+
+
+@pytest.mark.parametrize("lang, code", [("js", c) for c in JS_ALIASES] + [("py", c) for c in PY_ALIASES])
+def test_issue_588_a_stream_under_another_name_is_refused(lang, code):
+    lines = interpreter_lines(lang, code.replace("V)", (JS_VALUE if lang == "js" else PY_VALUE) + ")").replace(
+        "[V]", f"[{PY_VALUE}]"))
+    assert guard.UNKNOWN_WRITER in audit_lines(lines)
+
+
+@pytest.mark.parametrize("code", [
+    "const {log} = console; log(process.env.VALUE)",
+    "const c = console; c.log(process.env.VALUE)",
+    "console/**/.log(process.env.VALUE)",
+    "globalThis['console'].log(process.env.VALUE)",
+])
+def test_issue_588_console_under_another_name_stays_refused(code):
+    # Refused before #588 too: any mention of it outside a print call is.
+    assert guard.UNKNOWN_WRITER in audit_lines(interpreter_lines("js", code))
+
+
+@pytest.mark.parametrize("lang, code", [
+    ("js", "const stdout = []; stdout.push(process.env.VALUE)"),
+    ("js", "const {stdout} = child; f(stdout, process.env.VALUE)"),
+    ("js", "const {env, argv: a} = process; f(env.VALUE)"),
+    ("js", "const {\n  env,\n} = require('node:process')"),
+    ("js", "import {env} from 'process'"),
+    ("js", "import process from 'node:process'"),
+    ("js", "const process = require('process')"),
+    ("js", "f(process.env['VALUE'], process['env'], process\n  .argv)"),
+    ("js", "if (typeof process !== 'undefined') f()"),
+    ("js", "f(\"const q = process; process['stdout']\") // the process\n/* q = process */"),
+    ("js", "f(`the process ${process.env.VALUE} of\na process`)"),
+    ("js", "f('a/b'.replace(/['\"]/g, ''), 'the process') // a process"),
+    ("js", "function process(x) { return x }\nprocess(1); a.process = {process: 1}"),
+    ("js", "f(process.stderr.isTTY)"),
+    ("py", "stdout = subprocess.run(a, capture_output=True).stdout"),
+    ("py", "import os, sys\nf(sys.argv, sys.path)"),
+    ("py", "from sys import argv, exit"),
+    ("py", "import sys\nf(getattr(sys, 'frozen', False))"),
+    ("py", "import sys\nf('s = sys', \"from sys import stdout\")  # the sys\n'''\nsys\n'''"),
+    ("py", "import sys\nf(f'sys {sys.argv[0]} sys')"),
+    ("py", "import sys\nprint('a', file=sys.stderr)\nsys.stderr.flush()"),
+])
+def test_issue_588_a_look_alike_stays_accepted(lang, code):
+    assert audit_lines(interpreter_lines(lang, code)) == []
+
+
+@pytest.mark.parametrize("lang, code", [
+    ("js", "f(process)"),
+    ("js", "items.map(process)"),
+    ("js", "if (process === undefined) f()"),
+    ("js", "f((a) / 2, 'the process ran', 1 / 2)"),
+    ("py", "import sys as s\nf(s.argv)"),
+    ("py", "def f(sys): pass"),
+    ("py", "from sys import stdout\nf(stdout.isatty())"),
+    ("py", "import sys, traceback\ntraceback.print_exc(file=sys.stderr)"),
+    ("py", "import sys\nsys.stderr.writelines(['x'])"),
+])
+def test_issue_588_documented_harmless_refusals(lang, code):
+    assert audit_lines(interpreter_lines(lang, code)) == [guard.UNKNOWN_WRITER]
+
+
+@pytest.mark.parametrize("lang, code, refused", [
+    ("js", "const {stdout} = process", False),
+    ("js", "process['stdout'].write(process.env.VALUE)", False),
+    ("py", "from sys import stdout", False),
+    # The object, or stderr, reaches the log whatever stdout does.
+    ("js", "const q = process", True),
+    ("js", "const {stderr} = process", True),
+    ("py", "import sys as s", True),
+    ("py", "from sys import stderr", True),
+])
+def test_issue_588_a_stdout_alias_counts_where_stdout_does(lang, code, refused):
+    assert audit_lines(interpreter_lines(lang, code, " > out.txt")) == ([guard.UNKNOWN_WRITER] if refused else [])
+
+
+@pytest.mark.parametrize("lang, code", [
+    ("js", "globalThis['process'].stdout.write(process.env.VALUE)"),
+    ("js", "const {process: q} = globalThis; q.stdout.write(process.env.VALUE)"),
+    ("js", "proc\\u0065ss.stdout.write(process.env.VALUE)"),
+    ("js", "require('fs').writeSync(1, process.env.VALUE)"),
+    ("py", "import os\nos.write(1, os.environb[b'VALUE'])"),
+])
+def test_issue_588_not_covered(lang, code):
+    # Named under "Not covered" in the module docstring, with the reason.
+    assert audit_lines(interpreter_lines(lang, code)) == []
+
+
+@pytest.mark.parametrize("lang, unit", [
+    ("js", "const {stdout} = process; const q = process\n"), ("js", "} = process\n"), ("js", "`${`"), ("js", "a / 'b' / "),
+    ("js", "from 'process' "), ("js", "{" * 40 + " = process\n"), ("py", "import sys as s; from sys import stdout\n"),
+    ("py", "from sys import (\n"), ("py", "f'{x{b}' "), ("py", "import (sys "),
+])
+def test_issue_588_many_aliases_are_read_in_time(lang, unit):
+    text = unit * (80_000 // len(unit))
+    start = time.monotonic()
+    guard.stream_aliases(text, lang)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("text", [
+    "a 'b c' \"d\" /* e\nf */ `g ${ {h: 'i j'} } k\n` // l\nm = /n'[/]o/g; p / q",
+    "'open\nprocess", "`open ${a", "/* open", "a) /'/ b",
+])
+def test_issue_588_js_code_keeps_every_place(text):
+    code = guard.js_code(text)
+    assert len(code) == len(text)
+    assert all(c == t or c in " \x01" for c, t in zip(code, text))
+
+
+@pytest.mark.parametrize("text", [
+    "a 'b c' # d\ne = f'g {h!r} {{ i' + '''j\nk''' \\\n l", "'open\nsys", "'''open\nsys", "f'{a[\"b\"]} c'",
+])
+def test_issue_588_py_code_keeps_every_place(text):
+    code = guard.py_code(text)
+    assert len(code) == len(text)
+    assert all(c == t or c in " \x01" for c, t in zip(code, text))
