@@ -10229,6 +10229,15 @@ def test_issue_586_holding_is_read_in_linear_time(lines):
     assert time.monotonic() - start < 20
 
 
+def test_issue_586_many_assignments_on_one_line_are_read_in_linear_time():
+    # `held` listed the line's assignments to the name once per assignment:
+    # quadratic, 30 s for this line of 80 KB on an idle machine; 2.7 s since
+    # it lists them once per unit.
+    start = time.monotonic()
+    assert "VALUE" in audit_lines(["f=a; " * 16000 + 'echo "$VALUE" | tee "$f"'])
+    assert time.monotonic() - start < 15
+
+
 # --- bundle review: a `tee` or `dd` writes where its words say ---------------
 # B1: #582 read the closer of a one-line group or compound opened after a pipe
 # like a plain group's, so a print in it piped into `tee "$f"` or `dd

@@ -9321,9 +9321,10 @@ class Holding:
                 uses = [i for i, seg in enumerate(segments) if any(ref == name for ref, _, _ in shell_refs(seg[0]))]
             uses = uses or list(range(len(segments)))
         if name not in self._events:
-            self._events[name] = sorted({(self.inner.get(j, (j,))[0], s) for j, _ in self.assigned.get(name, [])
-                                         for s, _, always, _ in self.assigning(name, self.inner.get(j, (j,))[0])
-                                         if always})
+            # Each unit once: `assigning` lists all its assignments to the name.
+            assigned = {self.inner.get(j, (j,))[0] for j, _ in self.assigned.get(name, [])}
+            self._events[name] = sorted((j, s) for j in assigned for s, _, always, _ in self.assigning(name, j)
+                                        if always)
         events = self._events[name]
         for i in uses:
             # A trap's text runs later, an `eval`'s may define a function:
