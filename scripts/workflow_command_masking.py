@@ -5973,8 +5973,10 @@ STDERR_HARMLESS = re.compile(
     r"|flush|isatty|fileno|encoding|errors|closed|name|mode|reconfigure|line_buffering)\b)")
 # The tokens `js_code` and `py_code` tell apart from code.
 JS_LITERAL = re.compile(
-    r"""//[^\n\u2028\u2029]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|[`{}/'"]""", re.S)
-JS_REGEX = re.compile(r"/(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/")
+    r"""//[^\n\u2028\u2029]*|/\*|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|[`{}/'"]""", re.S)
+# In a `/ ... /` that may be a regex or two divisions: what the text after it
+# is read differently for.
+JS_UNSURE = re.compile(r"['\"`{}*]|//")
 JS_TEMPLATE_TEXT = re.compile(r"(?:[^\\`$]|\\.|\$(?!\{))*(`|\$\{)", re.S)
 # A `/` after one of these words, or after `)`, `}`, `++` or `--`, may start a
 # regex or divide.
@@ -6001,6 +6003,23 @@ def _blank_literal(token: str) -> str:
     return token[0] + BLANKED.sub("\x01", token[1:-1]) + token[-1]
 
 
+def _regex_ends(line: str) -> list[int]:
+    """For each place in a line, just past the `/` that ends a regex literal whose text goes on there, or 0 for none.
+
+    Read once from the line's end, so that a line of many `/` that end no
+    regex takes linear time: a match tried at each of them would read on to
+    the line's end every time.
+    """
+    ends = [0] * (len(line) + 2)
+    bracket = after_next = 0  # the same within `[...]`, for the next place and the one past it
+    for i in range(len(line) - 1, -1, -1):
+        char = line[i]
+        inside = after_next if char == "\\" else ends[i + 1] if char == "]" else bracket
+        ends[i] = i + 1 if char == "/" else ends[i + 2] if char == "\\" else bracket if char == "[" else ends[i + 1]
+        bracket, after_next = inside, bracket
+    return ends
+
+
 def js_code(text: str) -> str:
     """A Node heredoc's text, as long, with its comments, regexes and the text of its literals blanked (#588).
 
@@ -6013,6 +6032,29 @@ def js_code(text: str) -> str:
     out: list[str] = []
     at, before = 0, ""  # read to here; the last code character before it
     templates: list[int] = []  # for each `${` open, how many `{` in it are
+    last_close = text.rfind("*/")
+    line_start = line_end = 0  # the line `ends` is read from
+    ends: list[int] = []
+    unsure_at = -1  # the first JS_UNSURE past the last `/` asked for
+
+    def regex_end(start: int) -> int:
+        """Just past the regex literal the `/` at `start` opens if it opens one, or 0."""
+        nonlocal line_start, line_end, ends
+        if start >= line_end:
+            line_start = text.rfind("\n", 0, start) + 1
+            line_end = text.find("\n", start)
+            line_end = len(text) if line_end < 0 else line_end
+            ends = _regex_ends(text[line_start:line_end])
+        end = ends[start + 1 - line_start]
+        return end and line_start + end
+
+    def reads_apart(start: int, end: int) -> bool:
+        """The text between holds what a regex and a division read differently."""
+        nonlocal unsure_at
+        if unsure_at < start:
+            m = JS_UNSURE.search(text, start)
+            unsure_at = m.start() if m else len(text)
+        return unsure_at < end and not (text[unsure_at] == "/" and unsure_at + 2 > end)
 
     def template(start: int) -> int | None:
         """Blanks a template literal's text from `start`; where code goes on after it."""
@@ -6033,6 +6075,12 @@ def js_code(text: str) -> str:
         out.append(text[at:m.start()])
         before = (out[-1].rstrip() or before)[-1:]
         after: int | None = m.end()
+        if token == "/*":
+            if last_close >= m.end():
+                after = text.index("*/", m.end()) + 2
+                token = text[m.start():after]
+            else:
+                token, after = "/", m.start() + 1  # closed nowhere: no comment
         if token.startswith(("//", "/*")):
             out.append(BLANKED.sub(" ", token))
         elif len(token) > 1:
@@ -6046,16 +6094,16 @@ def js_code(text: str) -> str:
             if after is None:
                 out.pop()
         elif token == "/":
-            regex = JS_REGEX.match(text, m.start())
+            end = regex_end(m.start())
             unsure = before in tuple(")}") or text[max(0, m.start() - 40):m.start()].rstrip().endswith(("++", "--")) \
                 or JS_BEFORE_REGEX.search(text[max(0, m.start() - 40):m.start()].rstrip()) is not None
-            if regex is None or not unsure and (before.isalnum() or before in tuple("_$]'\"`/")):
+            if not end or not unsure and (before.isalnum() or before in tuple("_$]'\"`/")):
                 out.append(token)
-                before = "/" if regex is None else "*"
+                before = "*" if end else "/"
             elif not unsure:
-                out.append("/" + "\x01" * (len(regex.group()) - 2) + "/")
-                after, before = regex.end(), "/"
-            elif re.search(r"['\"`{}*]|//", regex.group()[1:-1]):
+                out.append("/" + "\x01" * (end - m.start() - 2) + "/")
+                after, before = end, "/"
+            elif reads_apart(m.start() + 1, end - 1):
                 after = None
             else:
                 out.append(token)

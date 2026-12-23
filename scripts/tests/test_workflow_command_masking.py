@@ -10811,3 +10811,26 @@ def test_issue_588_py_code_keeps_every_place(text):
     code = guard.py_code(text)
     assert len(code) == len(text)
     assert all(c == t or c in " \x01" for c, t in zip(code, text))
+
+
+@pytest.mark.parametrize("unit", [
+    "/[", "=/[x", ") /[", "/\\", "`${/[", ")/[", "a/*", "/*", "//", "'", '"', "`", ")/", "=/a",
+])
+def test_issue_588_a_node_line_of_many_slashes_is_read_in_linear_time(unit):
+    # A regex tried at each `/` read on to the line's end: 80 KB of `/[` took
+    # over 60 s, and 0.3 s since the line is read once (`_regex_ends`).
+    line = unit * (80_000 // len(unit))
+    start = time.process_time()
+    audit_lines(interpreter_lines("js", line))
+    assert time.process_time() - start < 5
+
+
+def test_issue_588_a_regex_ends_where_the_pattern_ends_it():
+    regex = re.compile(r"/(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/")
+    for length in range(1, 7):
+        for chars in itertools.product("/[]\\a", repeat=length):
+            line = "/" + "".join(chars)
+            if line[1] == "/":
+                continue  # a comment, no regex
+            m = regex.match(line)
+            assert guard._regex_ends(line)[1] == (m.end() if m else 0), line
