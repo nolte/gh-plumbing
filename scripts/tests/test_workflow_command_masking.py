@@ -10228,8 +10228,7 @@ def test_issue_586_a_file_target_is_assigned_before_every_use(lines, named):
     (['if [ -n "$c" ]; then x=a; else'] * 40 + ["x=b"] + ["fi"] * 40 + [P586]) * 50,
 ])
 def test_issue_586_holding_is_read_in_linear_time(lines):
-    # `Holding` alone: the constant rule around it reads every assignment
-    # per use already (quadratic on base, unchanged).
+    # `Holding` alone; the constant rule around it is #594's.
     start = time.monotonic()
     units = guard.logical_lines(lines)
     places: dict[str, list[tuple[int, str | None]]] = {}
@@ -10551,3 +10550,70 @@ def test_bundle_a_line_of_many_words_is_read_in_time(line):
     start = time.monotonic()
     audit_lines([line])
     assert time.monotonic() - start < 10
+
+
+# --- #594: the assignments to a name are read once, not once per print ---------
+
+FORMS_594 = {
+    "the issue's": lambda n: ["x=1", 'echo "$x"'] * n,
+    "a constant, accepted": lambda n: ["x=1", P586] * n,
+    "built from another name": lambda n: ["y=1"] + ['x="a$y"', P586] * n,
+    "in blocks": lambda n: ["x=1"] + ["if true; then", "x=1", "fi", P586, "for i in a b; do", "x=2", P586, "done"]
+    * (n // 2),
+}
+
+
+@pytest.mark.parametrize("form", sorted(FORMS_594))
+def test_issue_594_many_assignments_and_prints_of_a_name_are_read_in_linear_time(form):
+    # Every print read all the assignments to the name again: 25 to 51 s on
+    # an idle machine before; 1 to 2 s since, up to 7 s on a loaded one.
+    lines = FORMS_594[form](2000)
+    start = time.process_time()
+    found = audit_lines(lines)
+    assert time.process_time() - start < 20
+    assert found == (["<leading value>"] * 2000 if form == "the issue's" else [])
+
+
+@pytest.mark.parametrize("use", [[P586], ["if true; then", P586, "fi"]])
+def test_issue_594_where_assignments_in_other_blocks_hold_is_read_in_linear_time(use):
+    # Each use walked back over all the assignments that don't hold for it.
+    checker = _checker_574(["if true; then", "x=1", "fi", *use] * 6000)
+    uses = [k for k, unit in enumerate(checker.units) if unit.text == P586]
+    start = time.process_time()
+    assert len(uses) == 6000 and not any(checker.holding.held("x", k) for k in uses)
+    assert time.process_time() - start < 3
+
+
+def test_issue_594_an_answer_read_once_names_its_entries_for_every_print():
+    # The entries `clean_shell` meets on the way to a name count for each
+    # print the one reading answers (#576), at any depth.
+    other = guard.Allowed(W_558, "OTHER", "r", step="Step")
+    lines = [CHECK_558, 'y="$OTHER"', 'x="$VALUE$y"', 'echo "v=$x"', 'echo "w=$x"', 'echo "w=$y"']
+    checker = _checker_574(lines, AFTER_576, other)
+    for name, k, used in (("x", 3, {AFTER_576, other}), ("x", 4, {AFTER_576, other}), ("y", 5, {other})):
+        checker.used.clear()
+        assert checker.clean_shell(name, k)
+        assert checker.used == used
+    # An answer adds to the entries that applied before it, and drops none.
+    checker.used.clear()
+    checker.used.add(ENV_576)
+    assert checker.clean_shell("x", 4) and checker.used == {ENV_576, AFTER_576, other}
+    assert _run_576(lines, AFTER_576, other) == ([], {AFTER_576, other})
+
+
+def test_issue_594_a_refused_answer_read_once_uses_no_entry():
+    lines = [CHECK_558, 'x="$VALUE$OTHER"', 'echo "v=$x"', 'echo "w=$x"']
+    findings, used = _run_576(lines, AFTER_576)
+    assert (_lines_576(findings), used) == ([3, 4], set())
+
+
+@pytest.mark.parametrize("lines, refused", [
+    # A print above the assignment, or in a branch beside it, isn't answered by one below it.
+    ([P586, "x=1", P586], [1]),
+    (["if true; then", "x=1", P586, "else", P586, "fi", P586], [5, 7]),
+    (["if true; then", "x=1", "else", "x=2", "fi", P586], []),
+    # A function's local holds in its body, not in one defined in it.
+    (["f() {", "local x=1", P586, "g() {", P586, "}", "}"], [5]),
+])
+def test_issue_594_an_assignment_holds_for_the_prints_it_held_for(lines, refused):
+    assert _lines_576(_run_576(lines)[0]) == refused
