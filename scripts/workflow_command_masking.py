@@ -2062,6 +2062,17 @@ finding, #571):
     then `g()`). Write `\\u2028` in a string, and the code after the comment
     on a line of its own.
 
+Refused although harmless (the reading of nested text ends at a depth, #597):
+
+  * a shell line, or a line of an unquoted heredoc, that nests more than
+    SUBSTITUTION_DEPTH substitutions (`$(...)`, `$((...))`, backticks,
+    `<(...)`, `>(...)`, counted together) or more than EXPANSION_DEPTH
+    `${...}` in each other, on one line or over lines the guard joins (the
+    finding is on the first), whatever stands in them: what is nested deeper
+    isn't read, so the line is a `<deep substitution>`. What stands less
+    deep on it, and every other line, is read as ever. Split the line into
+    statements of their own.
+
 Refused although harmless (the reading of a line that starts with a comment
 marker errs towards a finding, #556):
 
@@ -5106,6 +5117,8 @@ def logical_lines(lines: list[str]) -> list[Logical]:
                 text = lines[i]
                 if ANSI_MARKS.get() and lang == "sh-heredoc":
                     text = ansi_quotes_marked(text, (HEREDOC_CONTEXT,))  # in its `$(...)` and backticks (#569)
+                if lang == "sh-heredoc":
+                    text = cut_deep(text, heredoc=True)
                 out.append(Logical(i, text, lang, dest, origin, expands, piped, fd_logged, summary))
             i += 1
             continue
@@ -5129,9 +5142,9 @@ def logical_lines(lines: list[str]) -> list[Logical]:
             if ANSI_MARKS.get():
                 # As long as before, so `match` stands where it stood.
                 text = ansi_quotes_marked(text)
-            out.append(Logical(start, text, "sh", long=read.long))
+            out.append(Logical(start, cut_deep(text), "sh", long=read.long))
         else:
-            out.append(Logical(start, text, "sh"))
+            out.append(Logical(start, cut_deep(text), "sh"))
         if match and not text.lstrip().startswith("#") and (taken := STRAY_TAKEN.get()) is not None \
                 and not STRAY_SKIPPED.get() and stray_heredoc_opener(text, match):
             taken.append(start)  # a `<<` bash reads as text, taken for an opener (#520)
@@ -5472,10 +5485,17 @@ LEX_STATES = 32
 # f-strings -- may be the program's, but the lexer doesn't follow it: the
 # later comment lines are refused, whatever the other readings say (#556).
 LEX_DEPTH = 64
-# Command substitutions nested deeper than this are not followed by the
-# print readings; a line beyond it is refused instead of recursing to a
-# RecursionError (#597).
-SUBSTITUTION_DEPTH = 64
+# Substitutions -- `$(...)`, backticks, `<(...)`, `>(...)` -- nested deeper
+# than this are not read (`cut_deep`): the line is refused. As many `$(` as
+# the guard read before the bound, up to a RecursionError (#597).
+SUBSTITUTION_DEPTH = 327
+# `${...}` nested in each other deeper than this are not read (`shell_refs`):
+# the line is refused. More than the guard read before the bound (#597).
+EXPANSION_DEPTH = 1000
+# The recursion limit `audit_body` reads a body under: the readers of nested
+# text recurse, a few frames a level, and the two bounds above must be reached
+# before it is, however deep the caller's own stack (#597).
+RECURSION_LIMIT = 10000
 # What bash rewrites in a heredoc whose delimiter is unquoted before the
 # interpreter reads it: an escaped backslash, `$` or backtick, and a
 # backslash at the line end, which joins the next line (#556).
@@ -6629,7 +6649,6 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
 # `audit_body` sets for the body (`FILE_TARGETS`, `TRUSTED_DIRS`), which the
 # reading depends on: nothing read for one body is reused for another.
 PRINTS_MEMO: ContextVar[dict | None] = ContextVar("PRINTS_MEMO", default=None)
-PRINTS_DEPTH: ContextVar[int] = ContextVar("PRINTS_DEPTH", default=0)
 
 
 def _memoised(kind: str, text: str, heredoc: bool, read: Callable[[str, bool], list]) -> list:
@@ -6643,8 +6662,25 @@ def _memoised(kind: str, text: str, heredoc: bool, read: Callable[[str, bool], l
             PRINTS_MEMO.reset(token)
     key = (kind, text, heredoc, FILE_TARGETS.get(), TRUSTED_DIRS.get())
     if key not in memo:
-        memo[key] = read(text, heredoc)
+        memo[key] = read(_depth_read_once(text, heredoc, memo.setdefault("within", set())), heredoc)
     return list(memo[key])
+
+
+def _depth_read_once(text: str, heredoc: bool, within: set[str]) -> str:
+    """The text with what nests too deep blanked, not measured again for a body of a text read so (#597).
+
+    `within` holds those bodies: none nests too deep. Without it, a line of
+    many substitutions would be measured once more at each of its levels.
+    What is read is so a function of the text alone -- cut off in the text,
+    not by the level a reading has reached --, and the memo's answer for a
+    text the same wherever it stands.
+    """
+    if not may_nest_deep(text) or (not heredoc and text in within):
+        return text
+    spans, deeper = nested_spans(text, heredoc)
+    read = without(text, deeper, " ")  # every offset stays
+    within.update(read[a:b] for a, b in spans)
+    return read
 
 
 def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
@@ -6681,8 +6717,6 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     stdout to stderr or a standard stream counts as well
     (`substituted_log_prints`, #515).
     """
-    if PRINTS_DEPTH.get() >= SUBSTITUTION_DEPTH:
-        return []
     return _memoised("log", text, False, _read_logged_prints)
 
 
@@ -6748,42 +6782,106 @@ def backtick_unescaped(text: str) -> str:
 def backtick_bodies(text: str, offset: int = 0) -> list[tuple[int, int]]:
     """(start, end) of the body of every backtick substitution of a shell line, nested ones included (#582)."""
     out = []
-    if "`" not in text:
-        return out
-    for kind, start, stop in substitutions(text):
+    stack = [("", text, offset, 0)]
+    while stack:
+        kind, part, at, depth = stack.pop()
         if kind == "`":
-            out.append((offset + start, offset + stop))
-        out += backtick_bodies(text[start:stop], offset + start)
+            out.append((at, at + len(part)))
+        if "`" in part and depth < SUBSTITUTION_DEPTH:  # deeper, the line is refused (#597)
+            stack += [(inner, part[start:stop], at + start, depth + 1)
+                      for inner, start, stop in reversed(substitutions(part))]
     return out
 
 
-def substitution_depth(text: str, heredoc: bool = False) -> int:
-    """How deep command substitutions nest in `text`, counted to SUBSTITUTION_DEPTH + 1 (#597)."""
-    depth = 0
-    parts = [text]
-    while parts and depth <= SUBSTITUTION_DEPTH:
-        inner = []
-        for part in parts:
-            for kind, start, stop in substitutions(part, heredoc):
-                if kind in "$`":
-                    inner.append(part[start:stop])
-        if not inner:
+def may_nest_deep(text: str) -> bool:
+    """The text holds enough openers to nest more than SUBSTITUTION_DEPTH deep: told by counting them (#597)."""
+    return text.count("(") + text.count("`") > SUBSTITUTION_DEPTH
+
+
+Spans = tuple[tuple[int, int], ...]
+
+
+@lru_cache(maxsize=16)
+def nested_spans(text: str, heredoc: bool = False) -> tuple[Spans, Spans]:
+    """(start, end) of the body of every substitution at most SUBSTITUTION_DEPTH deep, and of each one level deeper (#597).
+
+    The second are the ones the guard doesn't read: where there is one, the
+    text nests too deep.
+    """
+    spans: list[tuple[int, int]] = []
+    level = [(0, len(text))]
+    for depth in range(SUBSTITUTION_DEPTH + 1):
+        level = [(a + start, a + stop) for a, b in level
+                 for _, start, stop in substitutions(text[a:b], heredoc and not depth)]
+        if not level:
             break
-        depth += 1
-        parts = inner
-    return depth
+        if depth < SUBSTITUTION_DEPTH:
+            spans += level
+    return tuple(spans), tuple(level)
+
+
+def without(text: str, spans: Spans, fill: str = "") -> str:
+    """The text with each of `spans` taken out, or blanked with `fill`."""
+    out, at = [], 0
+    for a, b in spans:
+        out += [text[at:a], fill * (b - a)]
+        at = b
+    return "".join(out) + text[at:]
+
+
+def deep_modifiers(text: str) -> Spans:
+    """(start, end) of what follows the name in each `${...}` nested one deeper than EXPANSION_DEPTH (#597)."""
+    ends: dict[int, int | None] = {}
+    for m in re.finditer(r"\$\{", text):
+        if m.start() not in ends:
+            ends[m.start()] = _brace_end(text, m.start(), ends)
+    out, closers = [], []
+    for start, end in sorted(ends.items()):
+        while closers and closers[-1] <= start:
+            closers.pop()
+        if end is None:
+            continue
+        closers.append(end)
+        if len(closers) == EXPANSION_DEPTH + 1 and (m := SHELL_REF.match(text, start)) and m.group(2):
+            out.append((m.start(3), end - 1))
+    return tuple(out)
+
+
+def cut_deep(text: str, heredoc: bool = False) -> str:
+    """A shell line's text as its unit holds it: without the bodies of substitutions and `${...}` nested too deep (#597).
+
+    The emptied ones stay, so the unit still nests too deep and is refused
+    (`nests_too_deep`), and what reads it reads a short text.
+    """
+    if not heredoc and is_comment(text):
+        return text
+    if may_nest_deep(text):
+        text = without(text, nested_spans(text, heredoc)[1])
+    if text.count("${") > EXPANSION_DEPTH:
+        text = without(text, deep_modifiers(text))
+    return text
+
+
+def nests_too_deep(text: str, heredoc: bool = False) -> bool:
+    """The text nests substitutions more than SUBSTITUTION_DEPTH or `${...}` more than EXPANSION_DEPTH deep (#597)."""
+    if may_nest_deep(text) and nested_spans(text, heredoc)[1]:
+        return True
+    return text.count("${") > EXPANSION_DEPTH and any(
+        ref == DEEP_SUBSTITUTION_NAME for quoted in (False, True)
+        for ref, _, _ in _shell_refs(text, SHELL_MASKED, quoted, 0))
 
 
 def substitution_bodies(text: str, heredoc: bool = False, kinds: str = "$`<>") -> list[str]:
     """The body of every substitution of a shell line of `kinds`, nested ones included, outermost first (#515)."""
     out = []
-    stack: list[tuple[str | None, str, bool]] = [(None, text, heredoc)]
+    stack: list[tuple[str | None, str, int]] = [(None, text, 0)]
     while stack:
-        kind, part, heredoc = stack.pop()
+        kind, part, depth = stack.pop()
         if kind is not None and kind in kinds:
             out.append(part)
-        for inner, start, stop in reversed(substitutions(part, heredoc)):
-            stack.append((inner, part[start:stop], False))
+        if depth < SUBSTITUTION_DEPTH:  # deeper, the line is refused (#597)
+            stack += [(inner, part[start:stop], depth + 1)
+                      for inner, start, stop in reversed(substitutions(part, heredoc and not depth))]
     return out
 
 
@@ -6797,15 +6895,16 @@ def summary_substitutions(text: str, heredoc: bool = False) -> list[str]:
     with it; only what follows the `tee` in it is the body's.
     """
     out = []
-    stack: list[tuple[str | None, str, bool]] = [(None, text, heredoc)]
+    stack: list[tuple[str | None, str, int]] = [(None, text, 0)]
     while stack:
-        kind, part, heredoc = stack.pop()
+        kind, part, depth = stack.pop()
         if kind is not None:
             own = re.sub(r"^\s*tee\b[^;&|]*", " ", part) if kind == ">" else part
             if writes_summary(own):
                 out.append(own)
-        for inner, start, stop in reversed(substitutions(part, heredoc)):
-            stack.append((inner, part[start:stop], False))
+        if depth < SUBSTITUTION_DEPTH:  # deeper, the line is refused (#597)
+            stack += [(inner, part[start:stop], depth + 1)
+                      for inner, start, stop in reversed(substitutions(part, heredoc and not depth))]
     return out
 
 
@@ -6820,8 +6919,6 @@ def substituted_log_prints(text: str, heredoc: bool = False) -> list[tuple[Print
     anywhere in it: `x=$(echo "$V"; true >&2)`), and so does one found that
     way in a substitution nested in it. Offsets are the line's.
     """
-    if PRINTS_DEPTH.get() >= SUBSTITUTION_DEPTH:
-        return []
     return _memoised("substituted", text, heredoc, _read_substituted_log_prints)
 
 
@@ -6876,25 +6973,21 @@ def _read_processed_log_prints(text: str, heredoc: bool) -> list[int]:
 
 def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWord, int]]:
     """`substituted_log_prints` itself, read through `_memoised`."""
-    token = PRINTS_DEPTH.set(PRINTS_DEPTH.get() + 1)
-    try:
-        out: dict[int, tuple[PrintWord, int]] = {}
-        for kind, start, stop in substitutions(text, heredoc):
-            if kind not in "$`":
-                continue
-            body = text[start:stop]
-            stderr = captured_to_std_stream(body)
-            # A print a substitution in the body sends to stderr: one directly in
-            # it, or one in a process substitution of it, at any depth (`y=$(cat
-            # <(x=$(echo "$V" >&2)))`, review of #585).
-            deeper = {m.start(1) for m, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
-            for m, end in logged_prints(body):
-                if stderr or m.start(1) in deeper:
-                    out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
-                                                        start + end))
-        return [out[i] for i in sorted(out)]
-    finally:
-        PRINTS_DEPTH.reset(token)
+    out: dict[int, tuple[PrintWord, int]] = {}
+    for kind, start, stop in substitutions(text, heredoc):
+        if kind not in "$`":
+            continue
+        body = text[start:stop]
+        stderr = captured_to_std_stream(body)
+        # A print a substitution in the body sends to stderr: one directly in
+        # it, or one in a process substitution of it, at any depth (`y=$(cat
+        # <(x=$(echo "$V" >&2)))`, review of #585).
+        deeper = {m.start(1) for m, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
+        for m, end in logged_prints(body):
+            if stderr or m.start(1) in deeper:
+                out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
+                                                    start + end))
+    return [out[i] for i in sorted(out)]
 
 
 def statement_ends(text: str, bare: str, a: int, b: int) -> list[int]:
@@ -8379,8 +8472,8 @@ def sink_units(units: list[Logical]) -> set[int]:
         # A substitution over lines of a heredoc the shell expands (#582):
         # where it prints to stderr or writes an env file -- or the guard
         # can't tell where it ends -- each of its lines is a sink, read
-        # whole, as one line of it is below.
-        if unread or substituted_log_prints(text, heredoc=True) or any(
+        # whole, as one line of it is below. So where it nests too deep (#597).
+        if unread or nests_too_deep(text, heredoc=True) or substituted_log_prints(text, heredoc=True) or any(
                 ENV_FILE.search(body) for body in substitution_bodies(text, heredoc=True)):
             sinks.update(run)
     groups = ClosedGroups(units)
@@ -8461,7 +8554,17 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
     `=` with its single quotes as characters, as bash expands it
     (`"${x:-'$V'}"`, #582). Inside a backtick substitution bash takes `\\$`
     for a `$` (`` `echo "\\$V"` ``): read as an expansion there (#582).
+    A `${...}` nested more than EXPANSION_DEPTH deep isn't read: the line is
+    refused (`nests_too_deep`, #597).
     """
+    refs = _shell_refs(text, mask, heredoc, 0)
+    return [ref for ref in refs if ref[0] != DEEP_SUBSTITUTION_NAME] if len(refs) > EXPANSION_DEPTH else refs
+
+
+def _shell_refs(text: str, mask: re.Pattern, heredoc: bool, depth: int) -> list[tuple[str, bool, bool]]:
+    """`shell_refs` itself, `depth` `${...}` deep; DEEP_SUBSTITUTION_NAME stands for what is nested too deep (#597)."""
+    if depth > EXPANSION_DEPTH:
+        return [(DEEP_SUBSTITUTION_NAME, False, False)]
     text = SUMMARY_FILE.sub("", ENV_FILE.sub("", text))
     refs = []
     quote = None
@@ -8505,7 +8608,7 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
                     # Inside double quotes a `'` in the word of a `-`, `+`
                     # or `=` is a character: `"${x:-'$V'}"` expands `$V`.
                     literal = heredoc or (quote == '"' and DEFAULT_WORD.match(m.group(3)) is not None)
-                    refs += shell_refs(text[m.start(3):end - 1], mask, literal)
+                    refs += _shell_refs(text[m.start(3):end - 1], mask, literal, depth + 1)
                 else:
                     refs.append((m.group(4), False, False))
                 i = end
@@ -12312,9 +12415,12 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     """
     uses = Uses()
     memo = PRINTS_MEMO.set({}) if PRINTS_MEMO.get() is None else None
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, RECURSION_LIMIT))
     try:
         findings = _audit_body_readings(body, siblings, entries, uses)
     finally:
+        sys.setrecursionlimit(limit)
         if memo is not None:
             PRINTS_MEMO.reset(memo)
     if used is not None:
@@ -12625,17 +12731,17 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
                 uses: Uses) -> list[dict]:
     checker = Checker(body, siblings if siblings is not None else [body], entries, set())
     findings = []
-    deep = sorted({
-        unit.index
-        for unit in checker.units
-        if unit.lang in ("sh", "sh-heredoc") and substitution_depth(unit.text, unit.lang == "sh-heredoc") > SUBSTITUTION_DEPTH
-    })
-    for index in deep:
+    deep = {unit.index for unit in checker.units if unit.lang in ("sh", "sh-heredoc")
+            and not is_comment_unit(unit) and nests_too_deep(unit.text, unit.lang == "sh-heredoc")}
+    # One over lines of a heredoc, on the line it opens on (#582).
+    deep |= {checker.units[run[0]].index for run, text, _ in heredoc_substitution_runs(checker.units)
+             if nests_too_deep(text, heredoc=True)}
+    for index in sorted(deep):
         findings.append(finding(
             body.path, body.first_line + index, body.step,
-            f"`{DEEP_SUBSTITUTION_NAME}`: this line nests command substitutions more than {SUBSTITUTION_DEPTH} deep, "
-            "deeper than the guard reads. Flatten the line or split it so substitutions nest fewer than "
-            f"{SUBSTITUTION_DEPTH} deep."))
+            f"`{DEEP_SUBSTITUTION_NAME}`: this line nests substitutions (`$(...)`, backticks, `<(...)`) more than "
+            f"{SUBSTITUTION_DEPTH} deep, or `${{...}}` more than {EXPANSION_DEPTH} deep, deeper than the guard reads. "
+            "Split it into statements of their own."))
     redirected, envfile, _, _ = checker.groups
     for k in sorted(sink_units(checker.units)):
         line = body.first_line + checker.units[k].index

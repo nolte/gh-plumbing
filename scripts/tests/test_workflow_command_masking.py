@@ -10871,3 +10871,103 @@ def test_issue_597_shallow_command_substitution_is_not_refused():
     body = guard.Body(".github/workflows/reusable-w.yaml", "Step", {"VALUE": "${{ inputs.value }}"}, [line], 1)
     found = guard.audit_body(body, entries=())
     assert not any(f["message"].startswith("`<deep substitution>`") for f in found)
+
+
+def nested(depth: int, inner: str = "true", opener: str = "$(", closer: str = ")", word: str = "x=") -> str:
+    """`inner` in `depth` substitutions, `word` before each."""
+    return (word + opener) * depth + inner + closer * depth
+
+
+def named_lines(lines: list[str], env: dict[str, str] | None = None) -> list[tuple[int, str]]:
+    """(line, name) of every finding of a body, sorted."""
+    body = guard.Body(".github/workflows/reusable-w.yaml", "Step",
+                      env if env is not None else {"VALUE": "${{ inputs.value }}"}, lines, 1)
+    return sorted((f["line"], f["message"].split("`")[1]) for f in guard.audit_body(body, entries=()))
+
+
+# Prints the value under bash: the innermost `echo` writes to stderr.
+STDERR_597 = 'x=$(echo "v=$VALUE" >&2)'
+DEEP_597 = "<deep substitution>"
+
+
+def test_issue_597_the_bound_is_as_deep_as_the_guard_read_before():
+    # A line at the bound is read whole; one level more is refused.
+    at = guard.SUBSTITUTION_DEPTH
+    assert at >= 327
+    assert named_lines([nested(at - 1, STDERR_597)]) == [(1, "VALUE")]
+    assert named_lines([nested(at)]) == []
+    assert named_lines([nested(at + 1)]) == [(1, DEEP_597)]
+
+
+def test_issue_597_the_rest_of_a_body_with_a_deep_line_is_audited():
+    deep = nested(guard.SUBSTITUTION_DEPTH + 1)
+    assert named_lines(["echo a", deep, 'echo "v=$VALUE"', deep]) == [(2, DEEP_597), (3, "VALUE"), (4, DEEP_597)]
+
+
+def test_issue_597_a_print_above_the_bound_of_a_deep_line_is_still_named():
+    deep = nested(guard.SUBSTITUTION_DEPTH + 1)
+    assert named_lines([deep + '; echo "v=$VALUE"']) == [(1, DEEP_597), (1, "VALUE")]
+    assert named_lines([nested(3, f'echo "v=$VALUE" >&2; {deep}')]) == [(1, DEEP_597), (1, "VALUE")]
+
+
+@pytest.mark.parametrize("depth", [3, 5])
+def test_issue_597_a_text_cut_off_on_one_line_is_read_whole_on_another(monkeypatch, depth):
+    # The print readings are memoised by text (PRINTS_MEMO). Cut off by the
+    # level a reading had reached, the text on the deep line had no print, and
+    # the memo gave that answer for the same text on its own line too.
+    monkeypatch.setattr(guard, "SUBSTITUTION_DEPTH", depth)
+    guard.nested_spans.cache_clear()
+    try:
+        # The print stands one level below the bound on the deep line.
+        deep = nested(depth, STDERR_597)
+        assert named_lines([deep]) == [(1, DEEP_597)]
+        assert named_lines([deep, STDERR_597]) == [(1, DEEP_597), (2, "VALUE")]
+        assert named_lines([STDERR_597, deep]) == [(1, "VALUE"), (2, DEEP_597)]
+        assert named_lines([f"{deep}; {STDERR_597}"]) == [(1, DEEP_597), (1, "VALUE")]
+        assert named_lines([deep, nested(depth - 1, STDERR_597)]) == [(1, DEEP_597), (2, "VALUE")]
+        assert named_lines(["cat > f <<E", deep, STDERR_597, "E"]) == [(2, DEEP_597), (3, "VALUE")]
+    finally:
+        guard.nested_spans.cache_clear()
+
+
+@pytest.mark.parametrize("heredoc", [False, True])
+def test_issue_597_substitutions_nested_too_deep_over_lines_are_refused_on_the_first(heredoc):
+    opened = 40
+    count = guard.SUBSTITUTION_DEPTH // opened + 1
+    lines = ["x=$(" * opened] * count + ['echo "v=$VALUE" >&2'] + [")" * opened] * count
+    found = named_lines(["cat > f <<E", *lines, "E"] if heredoc else ["true", *lines])
+    assert (2, DEEP_597) in found
+    assert (count + 2, "VALUE") in found
+
+
+@pytest.mark.parametrize("lines", [
+    # A comment, a single-quoted text and the lines of a quoted heredoc
+    # nest nothing.
+    ["# " + nested(400)],
+    ["echo 'a " + nested(400) + "'"],
+    ["cat > f <<'E'", nested(400), "E"],
+    # Side by side, or an opener that nests nothing: only the depth counts.
+    ["x=" + "$(true)" * 400],
+    ["x=a; y=" + "${x:-b}" * 1100],
+])
+def test_issue_597_what_nests_nothing_deep_passes(lines):
+    assert named_lines(lines) == []
+
+
+@pytest.mark.parametrize("line", [
+    nested(5000),
+    nested(5000, opener="<(", word="cat "),
+    nested(5000, opener="$(`", closer="`)"),
+    nested(1700, opener='"$(cat <(x=${y:-', closer='}))"'),
+    nested(5000, opener="${x:-", closer="}", word=""),
+    "x=$(" * 5000,
+], ids=["command", "process", "backtick", "mixed", "expansion", "unclosed"])
+def test_issue_597_no_depth_raises(line):
+    found = named_lines(["cat > f <<E", line, "E", line, 'echo "v=$VALUE"'], {"VALUE": "${{ inputs.value }}"})
+    assert [at for at, name in found if name == DEEP_597] == [2, 4]
+    assert (5, "VALUE") in found
+
+
+def test_issue_597_bare_backticks_nest_nothing():
+    # bash ends a backtick substitution at the next unescaped backtick.
+    assert named_lines(["x=`" * 5000, 'echo "v=$VALUE"']) == [(2, "VALUE")]
