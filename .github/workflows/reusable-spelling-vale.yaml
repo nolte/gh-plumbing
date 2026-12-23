@@ -32,7 +32,7 @@ jobs:
           # both name the dependency `vale-cli/vale`; `.tool-versions` and the
           # checksum line of `.vale-version` still move by hand.
           # renovate: datasource=github-releases depName=vale-cli/vale versioning=semver extractVersion=^v(?<version>.+)$
-          version: "3.32.0"
+          version: "3.33.1"
           # The action defaults to `fail_on_error: false`, so this check was
           # green by construction: #403 introduced three errors on added lines
           # and it still passed. A signal that reads as a gate and is not one is
