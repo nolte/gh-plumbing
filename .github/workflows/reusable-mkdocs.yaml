@@ -30,7 +30,8 @@ on:
         # Concrete rather than "3.x": a floating interpreter means the same
         # commit can resolve differently over time, and .tool-versions already
         # pins 3.14 for local work. Consumers override via this input.
-        default: "3.14"
+        # renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
+        default: "3.15"
       app-id:
         description: |
           Numeric GitHub App ID of the portfolio App. When set, the
@@ -75,7 +76,7 @@ jobs:
     permissions:
       contents: write # the mkdocs deploy pushes the built site to gh-pages
     name: "Publish the HTML Documentation"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       # Mint an App installation token only when the caller has set
       # inputs.app-id. The checkout below persists
@@ -89,13 +90,13 @@ jobs:
         # gh-pages push keeps working, only the audit-trail consistency
         # with the rest of the release toolchain is lost.
         continue-on-error: true
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ inputs.app-id }}
           private-key: ${{ secrets.app-private-key }}
 
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Persisted for the `git push` that `mkdocs gh-deploy` runs.
           token: ${{ steps.app-token.outputs.token || secrets.token }}
@@ -113,7 +114,7 @@ jobs:
       # its action.sh did: install the requirements, then
       # `mkdocs gh-deploy --force`.
       - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python-version }}
 

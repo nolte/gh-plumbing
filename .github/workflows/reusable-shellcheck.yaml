@@ -69,7 +69,7 @@ permissions:
 jobs:
   shellcheck:
     name: Shell Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # No `checks: write` and no `pull-requests: write`: findings are reported
     # as workflow-command annotations, which need no API scope.
     permissions:
@@ -77,12 +77,14 @@ jobs:
     env:
       # The release asset this workflow installs, and the SHA-256 GitHub lists
       # for it (`gh api repos/koalaman/shellcheck/releases/tags/v<version>`,
-      # field `digest` of the asset). Bump both together.
-      SHELLCHECK_VERSION: "0.11.0"
-      SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+      # field `digest` of the asset). Bump both together: Renovate raises the
+      # version, but the checksum moves by hand.
+      # renovate: datasource=github-releases depName=koalaman/shellcheck extractVersion=^v(?<version>.+)$
+      SHELLCHECK_VERSION: "0.12.0"
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
     steps:
       - name: Checkout sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

@@ -24,6 +24,55 @@
       "extractVersionTemplate": "^v(?<version>.*)$",
       "versioningTemplate": "semver",
       "depTypeTemplate": "terraform-version-default"
+    },
+    {
+      "customType": "regex",
+      "description": "Age every version that a renovate: comment marks in a workflow or a workflow docs page. A workflow_call input default, an env value, or the with: input of an action Renovate doesn't know reaches no built-in manager: the action gets the expression ${{ inputs.x }}, which Renovate can't resolve, so the literal ages silently (tflint_version stood at v0.44.1). In a workflow the comment sits on the line directly above the pinned key: # renovate: datasource=<datasource> depName=<name> [packageName=<name>] [versioning=<id>] [extractVersion=<regex>]. In a docs table row it sits as an HTML comment at the end of the row whose second cell holds the version. The options must keep that order. versioning defaults to semver-coerced and extractVersion to the release name as it is, so a v-prefixed pin such as tflint's stays v-prefixed. One depName over several files puts every place on one branch, so a workflow default and its docs row move in one pull request. Repository-local on purpose: the reusable workflows live here, so the shared preset stays untouched. The depType renovate-annotation is the handle for a packageRules entry.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/",
+        "/^docs/(en|de)/workflows/[^/]+\\.md$/"
+      ],
+      "matchStrings": [
+        "#[ \\t]*renovate:[ \\t]*datasource=(?<datasource>[a-z-]+)[ \\t]+depName=(?<depName>\\S+)(?:[ \\t]+packageName=(?<packageName>\\S+))?(?:[ \\t]+versioning=(?<versioning>\\S+))?(?:[ \\t]+extractVersion=(?<extractVersion>\\S+))?[ \\t]*\\n[ \\t]*[A-Za-z_][A-Za-z0-9_-]*:[ \\t]*[\\\"']?(?<currentValue>[^\\\"'\\s]+)",
+        "\\|[ \\t]*`[^`\\n]+`[ \\t]*\\|[ \\t]*`(?<currentValue>[^`\\n]+)`[ \\t]*\\|[^\\n]*?<!--[ \\t]*renovate:[ \\t]*datasource=(?<datasource>[a-z-]+)[ \\t]+depName=(?<depName>\\S+)(?:[ \\t]+packageName=(?<packageName>\\S+))?(?:[ \\t]+versioning=(?<versioning>\\S+))?(?:[ \\t]+extractVersion=(?<extractVersion>\\S+))?[ \\t]+-->"
+      ],
+      "packageNameTemplate": "{{#if packageName}}{{{packageName}}}{{else}}{{{depName}}}{{/if}}",
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}",
+      "extractVersionTemplate": "{{#if extractVersion}}{{{extractVersion}}}{{else}}^(?<version>.+)${{/if}}",
+      "depTypeTemplate": "renovate-annotation"
+    },
+    {
+      "customType": "regex",
+      "description": "Age the runner labels of an os: matrix list and of the default of an os workflow_call input. The github-actions manager reads a runner label only from a literal runs-on: value, so runs-on: ${{ matrix.os }} in reusable-tf-lint.yaml leaves its labels unread; since #599 that matrix is fromJSON(inputs.os), so its labels stand in the input default as a one-line JSON array in single quotes. The first expression takes either a literal os: [ ... ] list or the os input key, six spaces deep, walking only lines indented eight spaces or more up to that input's own default: '[ ... ]', so it can't reach the default of another input. The second narrows that to the list itself, so a label named in the input's description is never read. The third takes each ubuntu-, macos- or windows- label in the list, bare or inside JSON quotes, against the same github-runners datasource the built-in manager uses, so a matrix label and a runs-on: label of one OS move on one branch. A -latest label carries no version and doesn't match: pin the label to keep it aging.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.ya?ml$/"
+      ],
+      "matchStringsStrategy": "recursive",
+      "matchStrings": [
+        "\\n(?: {6}os:\\n(?: {8}[^\\n]*\\n)*? {8}default:[ \\t]*'\\[[^\\]\\n]*\\]'|[ \\t]*os:[ \\t]*\\[[^\\]\\n]*\\])",
+        "(?:default:[ \\t]*'|os:[ \\t]*)\\[[^\\]\\n]*\\]",
+        "\\b(?<depName>ubuntu|macos|windows)-(?<currentValue>[0-9][0-9.]*(?:-[a-z]+)?)\\b"
+      ],
+      "datasourceTemplate": "github-runners",
+      "depTypeTemplate": "github-runner-matrix"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Keep a ShellCheck bump off automerge. The renovate: comment in reusable-shellcheck.yaml lets Renovate rewrite SHELLCHECK_VERSION, but it can't recompute SHELLCHECK_SHA256, so the bump pull request needs a human to copy the digest of the new linux.x86_64 asset (gh api repos/koalaman/shellcheck/releases/tags/v<version>, field digest). Until then the install step refuses the stale checksum.",
+      "matchPackageNames": [
+        "koalaman/shellcheck"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Bump the Vale binary and the nolte/vale-style rules together. Both change which alerts the spelling check and the release-notes gate raise, and the Vale bump needs a human anyway (checksum line, .tool-versions), so one review covers both. The preset keeps vale-cli/vale off automerge.",
+      "matchPackageNames": [
+        "vale-cli/vale",
+        "nolte/vale-style"
+      ],
+      "groupName": "vale",
+      "groupSlug": "vale"
     }
   ]
 }

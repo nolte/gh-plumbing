@@ -77,7 +77,7 @@ jobs:
 | `task-target` | Pflicht | Task-Target, das das Archiv baut; läuft am Ziel-Commit des Entwurfs, `RELEASE_TAG` enthält den Tag des Entwurfs |
 | `assets` | Pflicht | Pfade oder Globs der anzuhängenden Dateien, je Zeile einer; `**` passt über Verzeichnisse hinweg |
 | `tag` | leer | Entwurf, an den angehängt wird; leer wählt den einzigen offenen Entwurf |
-| `task-version` | `3.52.0` | Exaktes Task-Release, das das Target ausführt |
+| `task-version` | `3.55.0` | Exaktes Task-Release, das das Target ausführt <!-- renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$ --> |
 | `dry-run` | `false` | Bauen und attestieren, nichts hochladen |
 
 Der Workflow gibt den aufgelösten `tag`, den gebauten Commit als `target-sha`

@@ -10,7 +10,8 @@ on:
         # Concrete rather than "3.x": a floating interpreter means the same
         # commit can resolve differently over time, and .tool-versions already
         # pins 3.14 for local work. Consumers override via this input.
-        default: "3.14"
+        # renovate: datasource=github-releases depName=python packageName=actions/python-versions versioning=npm extractVersion=^(?<version>\d+\.\d+\.\d+)(-\d+)?$
+        default: "3.15"
       requirements:
         description: |
           Path to the pip requirements file that installs the MkDocs
@@ -34,16 +35,16 @@ on:
 jobs:
   build:
     name: MkDocs Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
       - name: Checkout sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python-version }}
 

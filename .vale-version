@@ -12,5 +12,5 @@
 # .tool-versions. A bump pull request stays red until both are updated by
 # hand: scripts/vale_version.py (pre-commit, in the static gate) refuses a
 # checksum line for another version and a .tool-versions that disagrees.
-VALE_VERSION=3.15.2
-VALE_SHA256=fc72e64454d6bd7af91905d4faebbf411bae3eec17bb572f4101311212bc0d9e  vale_3.15.2_Linux_64-bit.tar.gz
+VALE_VERSION=3.33.1
+VALE_SHA256=72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1  vale_3.33.1_Linux_64-bit.tar.gz

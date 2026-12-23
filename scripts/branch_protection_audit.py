@@ -331,8 +331,13 @@ LISTING_FORBIDDEN = (
 
 
 def is_listing_entry(item) -> bool:
-    """A listing element main() can read: a mapping with a string `full_name`, `archived` and `fork`."""
-    return (isinstance(item, dict) and isinstance(item.get("full_name"), str)
+    """A listing element main() can read: a mapping with a string `full_name`, `archived` and `fork`.
+
+    The `full_name` not empty: no repository is named "", and auditing one
+    under that name reads nothing the listing meant (#578).
+    """
+    full_name = item.get("full_name") if isinstance(item, dict) else None
+    return (isinstance(full_name, str) and full_name != ""
             and "archived" in item and "fork" in item)
 
 
@@ -592,17 +597,32 @@ def is_settings_mapping(doc, branch: str) -> bool:
     empty name, so it declares nothing that can be enforced (#563). Each may
     be absent, and null or empty where the reads allow it. Anything else made
     declared_contexts(), entry_findings() or audit_repo() raise, or read a
-    string as a list of one-letter contexts (#538).
+    string as a list of one-letter contexts (#538). Absent and null
+    `branches` declare nothing; any other value that isn't a list, `0`, `{}`,
+    `""` and `false` included, is a fault: read with `or []`, they declared
+    nothing too (#578). The same holds for `protection`: absent and null
+    declare no protection, any other value that isn't a mapping, `0`, `""`,
+    `false` and `[]` included, is a fault (#578). And for every entry's
+    `name`: absent and null name no branch; anything but a string, `1.0`,
+    `5` and `true` included, names one no read finds, since `1.0` is not
+    "1.0", and an empty one names no branch at all (#578).
     """
     if not isinstance(doc, dict):
         return False
-    entries = doc.get("branches") or []
+    entries = doc.get("branches")
+    if entries is None:
+        entries = []
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return False
+    names = [e.get("name") for e in entries]
+    if not all(n is None or (isinstance(n, str) and n != "") for n in names):
         return False
     for entry in entries:
         if entry.get("name") != branch:
             continue
-        protection = entry.get("protection") or {}
+        protection = entry.get("protection")
+        if protection is None:
+            continue
         if not isinstance(protection, dict):
             return False
         checks = protection.get("required_status_checks")

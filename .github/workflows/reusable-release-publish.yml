@@ -137,7 +137,7 @@ concurrency:
 jobs:
   publish:
     name: Publish Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write # flips the release draft to published
     steps:
@@ -152,13 +152,13 @@ jobs:
         # is empty and the fallback to secrets.token kicks in — release-
         # publish keeps working, the cascade gap returns silently.
         continue-on-error: true
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ inputs.app-id }}
           private-key: ${{ secrets.app-private-key }}
 
       - name: Checkout develop
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
           fetch-depth: 0
@@ -959,7 +959,7 @@ jobs:
       # verifies nothing while looking like it does. The job fails here,
       # visibly, before anything is published.
       - name: Check out gh-plumbing at the pinned commit
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -1044,7 +1044,22 @@ jobs:
           # `[*.md]` section the same way it does for any documentation page.
           notes=release-notes.vale.md
           trap 'rm -f "$notes"' EXIT
-          printf '%s\n' "$body" > "$notes"
+          # A bot's handle is an identifier, not prose: release-drafter writes
+          # `@[renovate[bot]](https://github.com/apps/renovate)`, and a style
+          # that knows the product name then reports the handle's spelling on
+          # every entry the bot authored. In the copy Vale reads, the plain word
+          # `bot` stands in for such a handle; the draft itself is not touched.
+          # A word, not nothing and not inline code: an empty replacement or an
+          # added backtick can turn the prose around it into code, which Vale
+          # skips. Only the handle is replaced: the link form must point at a
+          # GitHub App page, so no other text can ride in its destination. A
+          # human handle stays.
+          bot_handles() {
+            sed -E \
+              -e 's/@\[[A-Za-z0-9-]+\[bot\]\]\(https:\/\/github\.com\/apps\/[A-Za-z0-9-]+\)/bot/g' \
+              -e 's/(^|[ (,])@[A-Za-z0-9-]+\[bot\]/\1bot/g'
+          }
+          printf '%s\n' "$body" | bot_handles > "$notes"
 
           if ! vale --minAlertLevel=error "$notes" 2>&1 | neutralise; then
             echo "::error::The release notes for '$TAG' carry Vale errors. Edit the draft body (gh release edit '$TAG' --notes-file ...) and re-run -- publishing freezes this text."
