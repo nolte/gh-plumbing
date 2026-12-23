@@ -23,3 +23,12 @@ Sigstore
 # `project/features/*.md` frontmatter and sprint feature lists. Upstream
 # candidate for nolte/vale-style, since every planning-suite repo needs it.
 in_progress
+#
+# heredoc, subshell: bash's own terms for a here-document and for a `( … )`
+# child shell; the masking guard's plans and docs name both, and neither has a
+# plain-word equivalent. Upstream candidates for nolte/vale-style.
+# memoisation, memoised: caching a function's result by its arguments, the
+# property the masking guard's readings are held to (#642, #645).
+[Hh]eredocs?
+[Ss]ubshells?
+[Mm]emois(?:ation|ed)
