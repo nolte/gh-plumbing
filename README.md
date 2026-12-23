@@ -86,14 +86,14 @@ The file holds two keys and comment lines. The format matches the one in [`nolte
 
 ```text
 # Comment lines start with a hash.
-VALE_VERSION=3.32.0
-VALE_SHA256=2ef171fe912ba94b3d0c41460920140484704c78d5fcb21207b7279938124252  vale_3.32.0_Linux_64-bit.tar.gz
+VALE_VERSION=3.33.1
+VALE_SHA256=72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1  vale_3.33.1_Linux_64-bit.tar.gz
 ```
 
 The `VALE_SHA256` value is the `Linux_64-bit` line of `vale_<version>_checksums.txt` from the [Vale release](https://github.com/vale-cli/vale/releases), copied verbatim with its two spaces. The action refuses a line that names another version than `VALE_VERSION`. Read the checksum from the release itself, then compare it with the hash of the downloaded asset:
 
 ```sh
-v=3.32.0
+v=3.33.1
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_checksums.txt"
 grep Linux_64-bit "vale_${v}_checksums.txt"
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_Linux_64-bit.tar.gz"
