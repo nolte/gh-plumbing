@@ -35,7 +35,7 @@ Ein Repository ohne veröffentlichtes Release braucht eine Vergleichsbasis. rele
       from: <SHA des Root-Commits>
 ```
 
-Der Reusable reicht `from` nur an release-drafter weiter, solange das Repository kein Release hat, das weder Entwurf noch Prerelease ist. Nach dem ersten ignoriert er den Input, und das letzte Release ist wieder die Vergleichsbasis. Die Zeile kann also stehen bleiben.
+Der Reusable reicht `from` nur an release-drafter weiter, solange das Repository kein Release hat, das weder Entwurf noch Prerelease ist. Nach dem ersten ignoriert er den Input, und das letzte Release ist wieder die Vergleichsbasis. Die Zeile kann also stehen bleiben. Die Prüfung sieht nur die Releases, nicht deine release-drafter-Konfiguration: Setzt ein Repository `include-pre-releases`, `prerelease`, `filter-by-commitish` oder `tag-prefix`, wählt release-drafter sein letztes Release unter Umständen anders, und `from` wird dann zum falschen Zeitpunkt übergeben oder verworfen.
 
 ### Probot
 
