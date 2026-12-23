@@ -35,7 +35,7 @@ A repository without a published release needs a comparison baseline. release-dr
       from: <root commit SHA>
 ```
 
-The reusable passes `from` to release-drafter only while the repository has no release that is neither a draft nor a prerelease. After the first one it ignores the input, and the last release is the baseline again, so you can leave the line in place. The check looks at the releases only, not at your release-drafter configuration: a repository that sets `include-pre-releases`, `prerelease`, `filter-by-commitish`, or `tag-prefix` may have release-drafter select its last release differently, and then `from` is passed or dropped at the wrong time.
+The reusable passes `from` to release-drafter only while every release of the repository is a draft or a prerelease, or there is none. After the first full release it ignores the input, and the last release is the baseline again, so you can leave the line in place. The check looks at the releases only, not at your release-drafter configuration: a repository that sets `include-pre-releases`, `prerelease`, `filter-by-commitish`, or `tag-prefix` may have release-drafter select its last release differently, and then `from` is passed or dropped at the wrong time.
 
 ### Probot
 
