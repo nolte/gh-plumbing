@@ -5491,7 +5491,8 @@ LEX_DEPTH = 64
 # the guard read before the bound, up to a RecursionError (#597).
 SUBSTITUTION_DEPTH = 327
 # `${...}` nested in each other deeper than this are not read (`DeepCuts`):
-# the line is refused. More than the guard read before the bound (#597).
+# the line is refused, also where the guard read a deeper one that holds no
+# substitution before the bound: refused although harmless (#597).
 EXPANSION_DEPTH = 1000
 # The frames `audit_body` reads a body in, on top of its caller's: the readers
 # of nested text recurse, a few frames a level, and the two bounds above must
