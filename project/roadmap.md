@@ -102,3 +102,41 @@ Features:
 - [ ] Post-publish metadata rule in `spec/project/github-actions-best-practices/` (`nolte/claude-shared`)
 - [ ] `nolte/vale-style` consumes `reusable-release-archive.yml` and deletes `release-cd-archive.yml` (after a gh-plumbing release ships the first feature)
 - [ ] Spec corpus requires digest pins with a tag comment for `nolte/gh-plumbing` and own-org references, no later than the release that ships the pinning check (`nolte/claude-shared`)
+
+## Phase 3: Shared-configuration upkeep
+
+### R-5: One release-drafter commons file on release-drafter v8
+
+```yaml
+id: R-5
+title: One release-drafter commons file on release-drafter v8
+detail: coarse
+outcomes: [O-2]
+target_sprint: null
+mvp: false
+status: proposed
+```
+
+Every consumer moves its `gh-plumbing` pin to `v3.0.0` or later and points
+`.github/release-drafter.yml` at the v8 commons file. After that, one shared file
+carries the release-drafter configuration without deprecated keys, and the guard
+and the docs describe that single-file state. Scope and acceptance criteria: #629.
+
+### R-6: One shared shell lexer for the workflow-command masking guard
+
+```yaml
+id: R-6
+title: One shared shell lexer for the workflow-command masking guard
+detail: coarse
+outcomes: [O-4]
+target_sprint: null
+mvp: false
+status: proposed
+```
+
+Every shell reader in `scripts/workflow_command_masking.py` takes quote, comment,
+substitution and heredoc boundaries, the command word and the redirect list from
+one lexer, so a masking fix no longer corrects one reader while another keeps the
+same misreading. The move runs in twelve steps, one pull request each, and no
+verdict gets weaker on the way. Steps and proof per step:
+`project/plans/masking-guard-shared-lexer.md`. Scope and acceptance criteria: #641.
