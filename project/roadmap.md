@@ -127,7 +127,7 @@ and the docs describe that single-file state. Scope and acceptance criteria: #62
 ```yaml
 id: R-6
 title: One shared shell lexer for the workflow-command masking guard
-detail: coarse
+detail: fine
 outcomes: [O-4]
 target_sprint: null
 mvp: false
@@ -137,6 +137,25 @@ status: proposed
 Every shell reader in `scripts/workflow_command_masking.py` takes quote, comment,
 substitution and here-document boundaries, the command word and the redirect
 list from one lexer, so a masking fix no longer corrects one reader while another
-keeps the same misreading. The move runs in twelve steps, each merged and proven
-on its own, and no verdict gets weaker on the way. Steps and proof per step:
-`project/plans/masking-guard-shared-lexer.md`. Scope and acceptance criteria: #641.
+keeps the same misreading. For the maintainer, a masking defect is then fixed in
+one place, and a differential against the guard at the start of the work shows
+per step that no verdict got weaker. The lexer is the promoted `nested_walk`, not
+a new scanner. The move runs in twelve steps, each merged and proven on its own.
+Steps and proof per step: `project/plans/masking-guard-shared-lexer.md`. Scope
+and acceptance criteria: #641.
+
+Features:
+
+- [ ] Step 0: differential harness for two guards, no guard change
+- [ ] Step 0: plan gaps closed (reader assignment, pinned baseline, check of `nested_walk` against bash)
+- [ ] Step 1: lexer core `lex` and `Lexed`, the `nested_walk` family as views
+- [ ] Step 2: `open_at_end`, `ansi_escapes_blanked` and `_ansi_close` on the lexer
+- [ ] Step 3: the `context_walk` family on the lexer
+- [ ] Step 4: comment start (`code_of`) from the lexer
+- [ ] Step 5: substitution ends from the lexer
+- [ ] Step 6: expansions from the lexer
+- [ ] Step 7: `$(` runs in here-documents on the lexer
+- [ ] Step 8: `_unquoted` replaced, in three parts (redirect readers, statement splitting, words)
+- [ ] Step 9: command word and redirect list from the lexer
+- [ ] Step 10: here-document opener from the lexer
+- [ ] Step 11: closure, old views deleted and the cumulative differential run
