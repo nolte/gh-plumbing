@@ -1,4 +1,4 @@
-"""Two or more versions of the masking guard, compared (#641).
+"""Versions of the masking guard, compared with each other or one with bash (#641).
 
 For the migration of scripts/workflow_command_masking.py to one shared lexer
 (project/plans/masking-guard-shared-lexer.md): every step compares its guard
@@ -10,6 +10,7 @@ the tables printed here in its pull request. Run by hand:
     python3 scripts/tests/masking_differential.py p3 --old <git ref or path>
     python3 scripts/tests/masking_differential.py p4 --old <git ref or path>
     python3 scripts/tests/masking_differential.py order
+    python3 scripts/tests/masking_differential.py ends
 
 p1     what each boundary reader (READERS) returns, on every unique text of
        the corpus and of this repository's bodies: lines, units of every
@@ -23,6 +24,8 @@ p4     what `logical_lines` reports for a grid of heredoc openers (`grid`)
 order  each corpus body audited after others in one process, against the same
        body audited in a process of its own: a guard whose verdict depends on
        what it read before (#645) differs. One guard, no `--old`.
+ends   where `nested_walk` and where bash end each substitution `nested_walk`
+       opens, on every unique text of the corpus. One guard, no `--old`.
 
 The exit status is 0 without a difference, 1 with one, 2 for a wrong call. A
 guard under test that raises is a difference, whatever the old one does.
@@ -37,7 +40,13 @@ and both guards would import the same one, so a guard whose `import` names a
 module next to it, or in scripts/, is refused. An import by a name built at run
 time (importlib) isn't seen.
 
-fork is required (no Windows), and bash for p2.
+bash reports no offsets, so `ends` asks it with `set -n`, which reads and runs
+nothing (`reads`): the end is the first closer up to which bash reads the
+substitution, taken out of its text, as complete. So it sees neither a
+substitution `nested_walk` doesn't open, nor one it opens where bash reads
+text, nor an end in a text bash refuses for its syntax; those last are counted.
+
+fork is required (no Windows), and bash for p2 and ends.
 """
 
 from __future__ import annotations
@@ -632,6 +641,161 @@ def order_differs(new: Version, bodies: Sequence[str]) -> Table:
     return table
 
 
+# --- the ends of substitutions, against bash --------------------------------------------------
+
+BASH_LATER = "both end it, bash later"
+BASH_EARLIER = "both end it, bash earlier"
+BASH_ONLY = "only bash ends it"
+WALK_ONLY = "only `nested_walk` ends it"
+STUCK = f"bash reads no end within {corpus.TIMEOUT} s"
+REFUSES = "bash refuses the text"  # not compared, so no class of the table
+# What bash says of a text that ends inside something it opened.
+STILL_OPEN = re.compile(r"unexpected EOF|unexpected end of file")
+# Of a heredoc its text doesn't end, which leaves the text complete.
+WARNING = re.compile(r"^.*: warning: .*here-document.*$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class Substitution:
+    """A `$(`, `$((`, `<(`, `>(` or backtick `nested_walk` opens at `start`.
+
+    `stop` is just past its closer, None where the walk finds none; `limit`
+    where the backtick around it ends, or the text; `escapes` the characters a
+    backslash is taken from before that backtick's text is read.
+    """
+
+    start: int
+    stop: int | None
+    limit: int
+    escapes: str
+
+
+class Trace:
+    """Handed to `nested_walk` as its checkpoint: keeps the offset and the stack of every step, not of one."""
+
+    state = None
+
+    def __init__(self, text: str) -> None:
+        self.window = (0, len(text))
+        self.steps: list[tuple[int, tuple[str, ...]]] = []
+
+    @property
+    def saved(self) -> None:
+        return None
+
+    @saved.setter
+    def saved(self, state: tuple) -> None:
+        self.steps.append(state[:2])
+
+
+def walked(guard: ModuleType, text: str, entry: tuple[str, ...] = ()) -> list[Substitution]:
+    """The substitutions `nested_walk` opens in a text, and where it ends them, told by its stack between two steps."""
+    trace = Trace(text)
+    left = guard.nested_walk(text, entry, checkpoint=trace)[0]
+    if text and not trace.steps:
+        raise ValueError("nested_walk took no checkpoint")
+    starts_: list[tuple[int, int | None, str]] = []  # start, the backtick around it, escapes
+    stops: dict[int, int] = {}
+    # Per context open: the number of its substitution, None for another's.
+    open_: list[int | None] = [None] * len(entry)
+    for (at, before), (then, after) in itertools.pairwise([*trace.steps, (len(text), left)]):
+        if len(after) > len(before):
+            opens = text[at] == "`" or text[at:at + 2] in ("$(", "<(", ">(")
+            around = next((n for n in reversed(open_) if n is not None and text[starts_[n][0]] == "`"), None)
+            open_.append(len(starts_) if opens else None)
+            if opens:
+                starts_.append((at, around, '$`\\"' if before and before[-1] == '"' else "$`\\"))
+        elif len(after) < len(before):
+            # A backtick closes what is open inside it too: that has no end.
+            if (closed := open_[len(after)]) is not None:
+                stops[closed] = then
+            del open_[len(after):]
+    out = []
+    for n, (start, around, _) in enumerate(starts_):
+        limit = len(text) if around is None else stops.get(around, len(text) + 1) - 1
+        out.append(Substitution(start, stops.get(n), limit, "" if around is None else starts_[around][2]))
+    return out
+
+
+def reads(text: str, root: pathlib.Path) -> bool | None:
+    """Whether bash reads a word as complete; None where it refuses it. Under `set -n` it runs nothing of it."""
+    with tempfile.TemporaryDirectory(dir=root) as own:  # one per question would add up
+        said = WARNING.sub("", corpus.output(f"set -n\n: {text}", pathlib.Path(own))).strip()
+    return True if not said else False if STILL_OPEN.search(said) else None
+
+
+def bash_end(text: str, escapes: str, complete: Callable[[str], bool | None]) -> int | None | str:
+    """Just past the closer bash ends the substitution at the start of `text` with; REFUSES where bash refuses it."""
+    refused = False
+    for stop in ends("`" if text[0] == "`" else r"\)", text):
+        if stop == 1:
+            continue  # the backtick that opens it
+        part = re.sub(rf"\\([{re.escape(escapes)}])", r"\1", text[:stop]) if escapes else text[:stop]
+        if whole := complete(part):
+            return stop
+        refused = refused or whole is None
+    return REFUSES if refused else None
+
+
+def ends_differ(new: Version, bodies: Sequence[str], root: pathlib.Path) -> Table:
+    """Each text is read as a line and as one of an unquoted heredoc. `root` is where bash reads."""
+    guard = new.guard
+    entries = (), (guard.HEREDOC_CONTEXT,)
+
+    def texts(body: str) -> set[str] | Raised:
+        try:
+            return texts_of(guard, body)
+        except Exception as error:
+            return Raised(f"{type(error).__name__}: {error}")
+
+    def spans(text: str) -> list[Substitution] | Raised:
+        try:
+            return sorted({span for entry in entries for span in walked(guard, text, entry)}, key=repr)
+        except Exception as error:
+            return Raised(f"{type(error).__name__}: {error}")
+
+    known: dict[str, bool | None] = {}  # each forked worker's own
+
+    def complete(part: str) -> bool | None:
+        if part not in known:
+            known[part] = reads(part, root)
+        return known[part]
+
+    def asked(question: tuple[str, str]) -> int | None | str:
+        try:
+            return bash_end(*question, complete)
+        except subprocess.TimeoutExpired:
+            return STUCK
+
+    read = spread(texts, bodies)
+    unique = sorted(set().union(*(found for found in read if not isinstance(found, Raised))))
+    walks = list(zip(unique, spread(spans, unique)))
+    rows = [(text, span, (text[span.start:span.limit], span.escapes))
+            for text, found in walks if not isinstance(found, Raised) for span in found]
+    questions = sorted({question for _, _, question in rows})
+    says = dict(zip(questions, spread(asked, questions)))
+    refused = sum(says[question] == REFUSES for _, _, question in rows)
+    table = Table(f"Ends: {len(rows)} substitutions in {len(unique)} texts of {len(bodies)} bodies, {len(questions)} "
+                  f"asked of bash, {refused} not compared as bash refuses their text; {new.label} against", ["bash"],
+                  (BASH_LATER, BASH_EARLIER, BASH_ONLY, WALK_ONLY, STUCK, RAISES))
+    for text, found in [*zip(bodies, read), *walks]:
+        if isinstance(found, Raised):
+            table.add(0, RAISES, f"- {text!r}: {found.error}")
+    for text, span, question in rows:
+        end = says[question]
+        if end == REFUSES:
+            continue
+        if end == STUCK:
+            table.add(0, STUCK, f"- {text!r}: from {span.start}")
+            continue
+        stop = None if end is None else span.start + end
+        if stop != span.stop:
+            name = (BASH_ONLY if span.stop is None else WALK_ONLY if stop is None
+                    else BASH_LATER if stop > span.stop else BASH_EARLIER)
+            table.add(0, name, f"- {text!r}: from {span.start}, `nested_walk` to {span.stop}, bash to {stop}")
+    return table
+
+
 # --- the command line ------------------------------------------------------------------------
 
 
@@ -699,20 +863,21 @@ def positive(text: str) -> int:
 
 
 def arguments(argv: Sequence[str] | None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
-    parser = argparse.ArgumentParser(description="Compare versions of the masking guard.")
+    parser = argparse.ArgumentParser(description="Compare versions of the masking guard, or one with bash.")
     proofs = parser.add_subparsers(dest="proof", required=True)
     for name, text in (("p1", "reader against reader"), ("p2", "verdict against verdict, bash as the judge"),
                        ("p3", "this repository's bodies"), ("p4", "what is read of a grid of heredoc openers"),
-                       ("order", "one guard's verdicts, read in shuffled order")):
+                       ("order", "one guard's verdicts, read in shuffled order"),
+                       ("ends", "one guard's ends of substitutions against bash's")):
         proof = proofs.add_parser(name, help=text, description=text)
         proof.add_argument("--guard", type=pathlib.Path, default=corpus.GUARD, help="the guard under test")
-        if name != "order":
+        if name not in ("order", "ends"):
             proof.add_argument("--old", action="append", required=True, metavar="REF_OR_PATH",
                                help="a guard to compare with, a file before a ref of the same name; may be given more "
                                     "than once")
             proof.add_argument("--root", type=pathlib.Path, default=ROOT,
                                help="the repository refs and repository bodies are read from")
-        if name in ("p1", "p2", "order"):
+        if name in ("p1", "p2", "order", "ends"):
             proof.add_argument("--seed", type=int, action="append", help=f"may be repeated (default: {SEEDS})")
             proof.add_argument("--count", type=positive, default=ORDER_COUNT if name == "order" else COUNT,
                                help="bodies per seed (default: %(default)s)")
@@ -750,6 +915,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.proof == "p4":
             openers = grid()
             table = openers_differ(olds, new, openers[::max(1, len(openers) // (args.count or len(openers)))])
+        elif args.proof == "ends":
+            table = ends_differ(new, bodies, temp)
         else:
             table = order_differs(new, bodies)
     print(table)
