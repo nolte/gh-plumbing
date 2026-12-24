@@ -35,7 +35,7 @@ value.
 ## Features
 
 - [F-7](../features/masking-differential-harness.md): Differential harness for the masking-guard lexer migration, status: done
-- [F-8](../features/masking-lexer-plan-gaps.md): Plan gaps closed before the lexer core of the masking guard, status: ready
+- [F-8](../features/masking-lexer-plan-gaps.md): Plan gaps closed before the lexer core of the masking guard, status: in_progress
 
 ## Out of scope
 
