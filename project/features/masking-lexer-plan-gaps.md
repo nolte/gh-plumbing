@@ -1,9 +1,9 @@
 ---
 id: F-8
 title: Plan gaps closed before the lexer core of the masking guard
-status: draft
+status: ready
 roadmap_item: R-6
-sprint: null
+sprint: 3
 created: 2026-12-24
 ended: null
 verifies_sprint_value: null

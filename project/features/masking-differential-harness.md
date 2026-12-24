@@ -1,12 +1,12 @@
 ---
 id: F-7
 title: Differential harness for the masking-guard lexer migration
-status: draft
+status: ready
 roadmap_item: R-6
-sprint: null
+sprint: 3
 created: 2026-12-24
 ended: null
-verifies_sprint_value: null
+verifies_sprint_value: acceptance-4
 consistency_check:
   performed_at: 2026-12-24
   agent_version: feature-consistency-reviewer@8074950
