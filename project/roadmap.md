@@ -129,7 +129,7 @@ id: R-6
 title: One shared shell lexer for the workflow-command masking guard
 detail: fine
 outcomes: [O-4]
-target_sprint: null
+target_sprint: 3
 mvp: false
 status: proposed
 ```
