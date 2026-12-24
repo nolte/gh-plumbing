@@ -42,7 +42,7 @@ for the `nolte-styles.zip` of the next vale-style release.
 - [F-2](../features/reusable-release-archive.md): Reusable release archive with build provenance, status: done
 - [F-3](../features/unpinned-action-check.md): Refuse non-digest-pinned actions in the shared `actionlint` check, status: ready
 - [F-4](../features/post-publish-metadata-rule.md): Best-practices rule against post-publish release rewrites, status: ready
-- [F-5](../features/vale-style-archive-migration.md): vale-style publishes its archive through the reusable step, status: ready
+- [F-5](../features/vale-style-archive-migration.md): vale-style publishes its archive through the reusable step, status: in_progress
 - [F-6](../features/spec-digest-pin-alignment.md): Align the specification corpus on digest pins for portfolio workflow references, status: ready
 
 ## Out of scope
