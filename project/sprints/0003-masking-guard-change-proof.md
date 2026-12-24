@@ -5,7 +5,7 @@ started: 2026-12-24
 ended: null
 value_statement: The maintainer can show for any change to the masking guard that no verdict got weaker against a pinned baseline, and starts the lexer migration from a plan without open gaps.
 artifact_ref: null
-last_commit: null
+last_commit: bf16b8292e1c00cd10613cbe60f84704d35ce9d4
 roadmap_items: [R-6]
 features: [F-7, F-8]
 ---
@@ -34,7 +34,7 @@ value.
 
 ## Features
 
-- [F-7](../features/masking-differential-harness.md): Differential harness for the masking-guard lexer migration, status: in_progress
+- [F-7](../features/masking-differential-harness.md): Differential harness for the masking-guard lexer migration, status: done
 - [F-8](../features/masking-lexer-plan-gaps.md): Plan gaps closed before the lexer core of the masking guard, status: ready
 
 ## Out of scope
