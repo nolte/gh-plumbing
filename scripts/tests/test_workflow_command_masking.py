@@ -11083,3 +11083,100 @@ def test_issue_597_many_escaped_expansions_are_read_in_linear_time():
     start = time.process_time()
     assert named_lines([ESCAPED_597 * 20_000]) == []
     assert time.process_time() - start < 15
+
+
+# --- #642: the assignments to a name are read once per summary write and eval too ---
+
+S642 = 'echo "v=$x" >> "$GITHUB_STEP_SUMMARY"'
+E642 = 'eval "echo a$x"'
+FORMS_642 = {
+    "a summary write, the issue's": lambda n: ["x=1", 'echo "$x" >> "$GITHUB_STEP_SUMMARY"'] * n,
+    "a summary write of a name built from another": lambda n: ["y=1"] + ['x="a$y"', S642] * n,
+    "a summary write in blocks": lambda n: ["x=1"] + [
+        "if true; then", "x=1", "fi", S642, "for i in a b; do", "x=2", S642, "done"] * (n // 2),
+    "an eval, the issue's": lambda n: ["x=1", E642] * n,
+    "an eval of a name built from another": lambda n: ["y=1"] + ['x="a$y"', E642] * n,
+    "an eval in blocks": lambda n: ["x=1"] + [
+        "if true; then", "x=1", "fi", E642, "for i in a b; do", "x=2", E642, "done"] * (n // 2),
+}
+
+
+@pytest.mark.parametrize("form", sorted(FORMS_642))
+def test_issue_642_many_assignments_and_uses_of_a_name_are_read_in_linear_time(form):
+    # Every use read all the assignments to the name again: 60 s and more on
+    # an idle machine before; 2 to 5 s since, up to 14 s on a loaded one.
+    start = time.process_time()
+    assert audit_lines(FORMS_642[form](2000)) == []
+    assert time.process_time() - start < 30
+
+
+@pytest.mark.parametrize("use, rule", [(S642, "summary"), (E642, "eval")])
+def test_issue_642_a_refused_name_is_refused_on_every_use(use, rule):
+    # One reading answers every use, a refusal too.
+    findings = guard.audit_body(guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"},
+                                           ["x=1", use, 'x="$VALUE"', use, "x=2", use], 1), entries=())
+    assert _lines_576(findings) == [2, 4, 6]
+
+
+SUMMARY_642 = guard.Allowed(W_558, "VALUE", "r", sink="summary", after="ANCHOR")
+OTHER_642 = guard.Allowed(W_558, "OTHER", "r", sink="summary")
+
+
+@pytest.mark.parametrize("read, use, entries", [
+    ("clean_summary", S642, (SUMMARY_642, OTHER_642)),
+    ("constant_shell", E642, (AFTER_576, guard.Allowed(W_558, "OTHER", "r"))),
+])
+def test_issue_642_an_answer_read_once_names_its_entries_for_every_use(read, use, entries):
+    # The entries met on the way to a name count for each use the one
+    # reading answers (#576), at any depth, as for a print since #594.
+    value, other = entries
+    lines = [CHECK_558, 'y="$OTHER"', 'x="$VALUE$y"', use, use, use.replace("$x", "$y")]
+    checker = _checker_574(lines, *entries)
+    for name, k, used in (("x", 3, {value, other}), ("x", 4, {value, other}), ("y", 5, {other})):
+        checker.used.clear()
+        assert getattr(checker, read)(name, k)
+        assert checker.used == used
+    # An answer adds to the entries that applied before it, and drops none.
+    checker.used.clear()
+    checker.used.add(ENV_576)
+    assert getattr(checker, read)("x", 4) and checker.used == {ENV_576, value, other}
+    assert _run_576(lines, *entries) == ([], {value, other})
+    # A refused answer read once uses no entry.
+    findings, used = _run_576([CHECK_558, 'x="$VALUE$OTHER"', use, use], value)
+    assert (_lines_576(findings), used) == ([3, 4], set())
+
+
+def test_issue_642_an_answer_for_one_sink_is_none_for_another():
+    # `md_code` makes a value safe in the summary, not in the log or as code;
+    # the three readings of a name are kept apart. (`md_enc` has a local `x`.)
+    lines = [*guard.SHELL_MD, 'cell=$(md_code "$VALUE")',
+             *(use.replace("$x", "$cell") for use in (S642, P586, E642, S642))]
+    findings = guard.audit_body(guard.Body(W_558, "Step", {"VALUE": "${{ inputs.value }}"}, lines, 1), entries=())
+    at = len(guard.SHELL_MD)
+    assert _lines_576(findings) == [at + 3, at + 4]
+
+
+USES_642 = {"summary": S642, "eval": E642, "log": P586}
+ENTRIES_642 = {"summary": (SUMMARY_642, OTHER_642), "eval": (AFTER_576, guard.Allowed(W_558, "OTHER", "r")),
+               "log": (AFTER_576, guard.Allowed(W_558, "OTHER", "r"))}
+CHAIN_642 = ["h=1", 'g="$h"', 'f="$g"', 'e="$f"', 'd="$e"', 'c="$d"', 'b="$c"', 'a="$b"']
+
+
+@pytest.mark.parametrize("sink", sorted(USES_642))
+@pytest.mark.parametrize("names, refused", [("ca", [10]), ("ac", [9])])
+def test_issue_642_an_answer_read_once_is_one_for_its_depth_only(sink, names, refused):
+    # `a` is built too deep to be read, `c` isn't: neither answer is the
+    # other's, whichever is asked first, though the one for `a` reads `c`.
+    lines = CHAIN_642 + [USES_642[sink].replace("$x", f"${name}") for name in names]
+    assert _lines_576(_run_576(lines)[0]) == refused
+
+
+@pytest.mark.parametrize("sink", sorted(USES_642))
+def test_issue_642_an_answer_read_once_names_no_entry_of_another_name(sink):
+    # The entry for `VALUE` applied on the way to `x`, which is refused: it
+    # is no entry on the way to `z`, read while those of `x` are still noted.
+    value, other = ENTRIES_642[sink]
+    use = USES_642[sink]
+    lines = [CHECK_558, 'y="$OTHER"', 'x="$VALUE$y$NOPE"', 'z="b$y"', use, use.replace("$x", "$z")]
+    findings, used = _run_576(lines, value, other)
+    assert (_lines_576(findings), used) == ([5], {other})
