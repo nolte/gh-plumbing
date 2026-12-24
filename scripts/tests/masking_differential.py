@@ -45,6 +45,8 @@ nothing (`reads`): the end is the first closer up to which bash reads the
 substitution, taken out of its text, as complete. So it sees neither a
 substitution `nested_walk` doesn't open, nor one it opens where bash reads
 text, nor an end in a text bash refuses for its syntax; those last are counted.
+A `;` right after a `$(`, `<(` or `>(` is no refusal: it's the guard's, for the
+line end of the body, and bash is given that line end.
 
 fork is required (no Windows), and bash for p2 and ends.
 """
@@ -649,10 +651,14 @@ BASH_ONLY = "only bash ends it"
 WALK_ONLY = "only `nested_walk` ends it"
 STUCK = f"bash reads no end within {corpus.TIMEOUT} s"
 REFUSES = "bash refuses the text"  # not compared, so no class of the table
-# What bash says of a text that ends inside something it opened.
-STILL_OPEN = re.compile(r"unexpected EOF|unexpected end of file")
-# Of a heredoc its text doesn't end, which leaves the text complete.
-WARNING = re.compile(r"^.*: warning: .*here-document.*$", re.MULTILINE)
+# How bash's messages start, after the script's path and the line. Their rest
+# may quote the text read, and with it any of these words.
+# Of a text that ends inside something it opened:
+STILL_OPEN = re.compile(r"unexpected EOF while looking for matching|syntax error: unexpected end of file")
+# Of a heredoc its text doesn't end, which leaves the text complete:
+WARNING = re.compile(r"warning: (?:command substitution: \d+ unterminated )?here-document")
+# The opener and the `;` the guard joins the next line on with, where bash reads a line end.
+JOINED = re.compile(r"([$<>]\();")
 
 
 @dataclass(frozen=True)
@@ -720,13 +726,20 @@ def walked(guard: ModuleType, text: str, entry: tuple[str, ...] = ()) -> list[Su
 def reads(text: str, root: pathlib.Path) -> bool | None:
     """Whether bash reads a word as complete; None where it refuses it. Under `set -n` it runs nothing of it."""
     with tempfile.TemporaryDirectory(dir=root) as own:  # one per question would add up
-        said = WARNING.sub("", corpus.output(f"set -n\n: {text}", pathlib.Path(own))).strip()
-    return True if not said else False if STILL_OPEN.search(said) else None
+        said = corpus.output(f"set -n\n: {text}", pathlib.Path(own))
+    if not said.strip():
+        return True
+    messages = re.findall(rf"^{re.escape(own)}/[^/\n]+/step\.sh: line \d+: (.*)$", said, re.MULTILINE)
+    errors = [message for message in messages if not WARNING.match(message)]
+    if messages and not errors:
+        return True
+    return False if any(STILL_OPEN.match(error) for error in errors) else None
 
 
 def bash_end(text: str, escapes: str, complete: Callable[[str], bool | None]) -> int | None | str:
     """Just past the closer bash ends the substitution at the start of `text` with; REFUSES where bash refuses it."""
     refused = False
+    text = JOINED.sub(r"\1\n", text, count=1) if JOINED.match(text) else text  # as long as before
     for stop in ends("`" if text[0] == "`" else r"\)", text):
         if stop == 1:
             continue  # the backtick that opens it
@@ -775,8 +788,10 @@ def ends_differ(new: Version, bodies: Sequence[str], root: pathlib.Path) -> Tabl
     questions = sorted({question for _, _, question in rows})
     says = dict(zip(questions, spread(asked, questions)))
     refused = sum(says[question] == REFUSES for _, _, question in rows)
+    joined = sum(JOINED.match(question[0]) is not None for _, _, question in rows)
     table = Table(f"Ends: {len(rows)} substitutions in {len(unique)} texts of {len(bodies)} bodies, {len(questions)} "
-                  f"asked of bash, {refused} not compared as bash refuses their text; {new.label} against", ["bash"],
+                  f"asked of bash, {joined} with a line end for the guard's `;`, {refused} not compared as bash "
+                  f"refuses their text; {new.label} against", ["bash"],
                   (BASH_LATER, BASH_EARLIER, BASH_ONLY, WALK_ONLY, STUCK, RAISES))
     for text, found in [*zip(bodies, read), *walks]:
         if isinstance(found, Raised):

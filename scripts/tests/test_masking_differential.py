@@ -5,7 +5,7 @@ tables stand in for a reading of the difference. So each of its commands is
 held here to a guard changed on purpose, on a few bodies: a stub is the guard
 with a few lines appended that replace one of its functions.
 
-Runtime, measured 2026-12-25: 8 to 15 s for the module, by the load of the
+Runtime, measured 2026-12-25: 8 to 17 s for the module, by the load of the
 machine.
 bash and git are required: without them the tests fail, they don't skip.
 """
@@ -301,12 +301,23 @@ CASE_ARGUMENT = ("if [[ a == a ]]; then : |& f1() { cat <(builtin echo >  f \\> 
                  "&& echo fi \\\\$VALUE > /dev/stderr $?; }; f1; fi &&")
 
 
-@pytest.mark.parametrize("text, stop", [(CASE_ARGUMENT, 88), ("$(echo until case a)", 20)])
-def test_ends_reports_the_known_misread_of_an_argument_case(head, tmp_path, text, stop):
-    """Pins a misread, not a wanted reading: fails by design once step 3 of the lexer plan fixes it. Remove it then."""
+@pytest.mark.parametrize("name, text, start, walk, bash", [
+    (differential.BASH_ONLY, CASE_ARGUMENT, 38, None, 88),
+    (differential.BASH_ONLY, "$(echo until case a)", 0, None, 20),
+    # The others were found by hand: the corpus doesn't generate them. After
+    # an assignment or a redirect, `case` is a command's name to bash.
+    (differential.BASH_EARLIER, "$(x=1 case y in a) :;; esac)", 0, 28, 18),
+    (differential.BASH_EARLIER, "$(>f case x in a) :;; esac)", 0, 27, 17),
+    (differential.BASH_ONLY, 'x=$(y=1 case z in a); echo "$VALUE"', 2, None, 20),
+    # An `esac` right after `in` closes a `case` without patterns.
+    (differential.BASH_EARLIER, "$(case x in esac) echo;; esac)", 0, 30, 17),
+    # In a backtick in double quotes, bash takes the backslash off `\\"` first.
+    (differential.BASH_LATER, r'"`echo \"$(echo \")\")\"`"', 9, 19, 22),
+])
+def test_ends_reports_the_known_misreads(head, tmp_path, name, text, start, walk, bash):
+    """Pins misreads, not wanted readings: each fails by design once step 3 of the plan fixes it. Remove it then."""
     differing = found(differential.ends_differ(head, [text], tmp_path))
-    start = max(text.find("<("), 0)
-    assert differing == {differential.BASH_ONLY: [f"- {text!r}: from {start}, `nested_walk` to None, bash to {stop}"]}
+    assert differing == {name: [f"- {text!r}: from {start}, `nested_walk` to {walk}, bash to {bash}"]}
 
 
 @pytest.mark.parametrize("text", [
@@ -344,6 +355,40 @@ def test_ends_reports_a_guard_that_raises(stub, tmp_path, function, lines, error
     differing = found(differential.ends_differ(stub(function, lines), ["$(true)"], tmp_path))
     assert list(differing) == [differential.RAISES]
     assert f"- '$(true)': {error}" in differing[differential.RAISES]
+
+
+def test_ends_reads_a_text_as_a_line_of_a_heredoc_too(stub, tmp_path):
+    # As a line, the quotes hide the substitution.
+    changed = stub("nested_walk", "def nested_walk(text, *args, **kwargs):\n"
+                                  "    return real(text.replace('zebra)', 'zebra_'), *args, **kwargs)")
+    differing = found(differential.ends_differ(changed, ["'$(zebra)'"], tmp_path))
+    assert differing == {differential.BASH_ONLY: ["- \"'$(zebra)'\": from 1, `nested_walk` to None, bash to 9"]}
+
+
+def test_ends_asks_bash_only_up_to_the_close_of_the_backtick_around(head, tmp_path):
+    # Read past that close, the second backtick would end the first one's text and the `)` the `$(`.
+    assert found(differential.ends_differ(head, ["echo `echo $(a` `b)"], tmp_path)) == {}
+
+
+def test_ends_reads_the_guard_s_semicolon_after_an_opener_as_a_line_end(head, stub, tmp_path):
+    table = differential.ends_differ(head, ["$(;zebra)", "cat <(;a)"], tmp_path)
+    assert found(table) == {}
+    assert " 2 with a line end for the guard's `;`, 0 not compared " in table.title
+    changed = stub("nested_walk", "def nested_walk(text, *args, **kwargs):\n"
+                                  "    return real(text.replace('zebra)', 'zebra_'), *args, **kwargs)")
+    differing = found(differential.ends_differ(changed, ["$(;zebra)"], tmp_path))
+    assert differing == {differential.BASH_ONLY: ["- '$(;zebra)': from 0, `nested_walk` to None, bash to 9"]}
+
+
+@pytest.mark.parametrize("quoted", [
+    "unexpected EOF while looking for matching",
+    "x: line 2: unexpected EOF while looking for matching",
+    ": warning: here-document",
+])
+def test_ends_takes_no_quoted_text_for_a_message_of_bash_s(tmp_path, quoted):
+    text = f"$(if a; then b; fi '{quoted}')"
+    assert quoted in corpus.output(f"set -n\n: {text}", tmp_path), "bash quotes the text no more"
+    assert differential.reads(text, tmp_path) is None
 
 
 def test_ends_counts_what_bash_refuses_and_keeps_what_never_ends_apart(head, monkeypatch, tmp_path):
