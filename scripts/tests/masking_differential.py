@@ -32,12 +32,18 @@ Repository bodies never go to bash: they would run what they say. p1 calls the
 readers on texts, not with every argument their callers pass; a step that
 moves a reader called otherwise adds that call to READERS.
 
+A guard is one file here: `--old` takes no module beside it from the commit,
+and both guards would import the same one, so a guard whose `import` names a
+module next to it, or in scripts/, is refused. An import by a name built at run
+time (importlib) isn't seen.
+
 fork is required (no Windows), and bash for p2.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import concurrent.futures
 import dataclasses
@@ -60,6 +66,7 @@ import masking_corpus as corpus
 
 ROOT = corpus.GUARD.parents[1]
 SOURCE = corpus.GUARD.relative_to(ROOT).as_posix()
+GUARDS = corpus.GUARD.parent
 # The seeds of #640's review.
 SEEDS = (548, 5501, 5502, 5731, 5901)
 COUNT = 20000
@@ -597,7 +604,8 @@ def order_differs(new: Version, bodies: Sequence[str]) -> Table:
 
     The second order is the first reversed, so of any two bodies each is read
     once after the other. The guard must not have read anything in this
-    process yet: every audit runs in a child of it.
+    process yet: every audit runs in a child of it. A body it raises on is a
+    difference too: alone and after others it gives no verdict to compare.
     """
     def cold(case: corpus.Case) -> object:
         return apart(lambda one: judged(new.guard, one), case)
@@ -611,31 +619,76 @@ def order_differs(new: Version, bodies: Sequence[str]) -> Table:
     orders = order, order[::-1]
     columns = ["shuffled", "shuffled, reversed"]
     name = "verdict differs from the one in a process of its own"
-    table = Table(f"Order: {len(bodies)} bodies, each with and without the `after` entry; {new.label}", columns, [name])
+    table = Table(f"Order: {len(bodies)} bodies, each with and without the `after` entry; {new.label}", columns,
+                  [name, RAISES])
     alone = spread(cold, cases)
     for column, (indexes, verdicts) in enumerate(zip(orders, spread(warm, orders))):
         for i, after_others in zip(indexes, verdicts):
-            if after_others != alone[i]:
-                table.add(column, name, f"{case_shown(cases[i])}\n  (old: read alone, new: read after others)\n"
-                                        f"{difference(alone[i], after_others)}")
+            raised = isinstance(alone[i], Raised) or isinstance(after_others, Raised)
+            if raised or after_others != alone[i]:
+                table.add(column, RAISES if raised else name,
+                          f"{case_shown(cases[i])}\n  (old: read alone, new: read after others)\n"
+                          f"{difference(alone[i], after_others)}")
     return table
 
 
 # --- the command line ------------------------------------------------------------------------
 
 
+class Unusable(Exception):
+    """A guard the tool can't compare, and why."""
+
+
+def git_environment() -> dict[str, str]:
+    """The environment without git's own variables: in a git hook, GIT_DIR names a repository `-C` doesn't outrank."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
 def git(root: pathlib.Path, *args: str) -> bytes:
-    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                          env=git_environment()).stdout
 
 
-def old_version(given: str, number: int, root: pathlib.Path, temp: pathlib.Path) -> Version:
+def modules(files: Iterable[pathlib.PurePath]) -> set[str]:
+    """The names a directory with these entries lets a guard import: its `.py` files and packages."""
+    return {file.stem if file.suffix == ".py" else file.name for file in files}
+
+
+def load(given: str, source: pathlib.Path, name: str, beside: set[str]) -> ModuleType:
+    """The guard at `source` as the module `name`; Unusable, before any of it runs, where it imports one of `beside`."""
+    if source.suffix != ".py":
+        raise Unusable(f"{given}: a guard's file name ends in .py")
+    try:
+        tree = ast.parse(source.read_bytes())
+    except (OSError, SyntaxError, ValueError) as error:
+        raise Unusable(f"{given}: {error}") from error
+    beside = beside | modules(source.parent.iterdir())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            named = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            named = ["." * node.level + (node.module or "")]
+        else:
+            continue
+        for module in named:
+            # `` before the dot of a relative import; `scripts` for `scripts.lexer`.
+            if module.split(".")[0] in beside | {"", GUARDS.name}:
+                raise Unusable(f"{given}: line {node.lineno} imports `{module}`, a module beside the guard. "
+                               "Every guard of a run would share one version of it, which would hide its differences")
+    return corpus.load_guard(source, name)
+
+
+def old_version(given: str, number: int, root: pathlib.Path, temp: pathlib.Path, beside: set[str]) -> Version:
     """The guard at a path, or else at a git ref of the repository `root`, named by its commit."""
     source, label = pathlib.Path(given), f"`{given}`"
     if not source.is_file():
         commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{given}^{{commit}}").decode().strip()
         source, label = temp / f"old{number}.py", f"`{given}` ({commit[:12]})"
         source.write_bytes(git(root, "show", f"{commit}:{SOURCE}"))
-    return Version(label, corpus.load_guard(source, f"masking_guard_old{number}"))
+        # What stood beside it in that commit, which may be gone by now.
+        names = git(root, "ls-tree", "-z", "--name-only", "--full-tree", commit, f"{GUARDS.name}/").decode()
+        beside = beside | modules(pathlib.PurePosixPath(name) for name in names.split("\0") if name)
+    return Version(label, load(f"--old {given}", source, f"masking_guard_old{number}", beside))
 
 
 def positive(text: str) -> int:
@@ -655,7 +708,8 @@ def arguments(argv: Sequence[str] | None) -> tuple[argparse.ArgumentParser, argp
         proof.add_argument("--guard", type=pathlib.Path, default=corpus.GUARD, help="the guard under test")
         if name != "order":
             proof.add_argument("--old", action="append", required=True, metavar="REF_OR_PATH",
-                               help="a guard to compare with; may be given more than once")
+                               help="a guard to compare with, a file before a ref of the same name; may be given more "
+                                    "than once")
             proof.add_argument("--root", type=pathlib.Path, default=ROOT,
                                help="the repository refs and repository bodies are read from")
         if name in ("p1", "p2", "order"):
@@ -672,13 +726,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         temp = pathlib.Path(directory)
         named = args.guard.relative_to(ROOT) if args.guard.is_relative_to(ROOT) else args.guard
-        # First and under its own name: coverage measures a file by the name
-        # its first module has, and `--old` may name the same file.
-        new = Version(f"`{named}`", corpus.load_guard(args.guard))
+        beside = {name for root in {ROOT, getattr(args, "root", ROOT)} if (root / GUARDS.name).is_dir()
+                  for name in modules((root / GUARDS.name).iterdir())}
         try:
-            olds = [old_version(given, n, args.root, temp) for n, given in enumerate(getattr(args, "old", ()), 1)]
+            # First and under its own name: coverage measures a file by the name
+            # its first module has, and `--old` may name the same file.
+            new = Version(f"`{named}`", load(f"--guard {args.guard}", args.guard, "workflow_command_masking", beside))
+            olds = [old_version(given, n, args.root, temp, beside)
+                    for n, given in enumerate(getattr(args, "old", ()), 1)]
         except subprocess.CalledProcessError as error:
             parser.error(f"--old names no file and no commit with {SOURCE}: {error.stderr.decode().strip()}")
+        except Unusable as error:
+            parser.error(str(error))
         bodies = list(dict.fromkeys(case.text for seed in args.seed or SEEDS
                                     for case in corpus.corpus(seed, args.count))) if "seed" in args else []
         if args.proof == "p1":

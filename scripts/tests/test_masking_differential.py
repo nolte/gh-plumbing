@@ -5,8 +5,8 @@ tables stand in for a reading of the difference. So each of its commands is
 held here to a guard changed on purpose, on a few bodies: a stub is the guard
 with a few lines appended that replace one of its functions.
 
-Runtime, measured 2026-12-24: 8 to 9 s for the module on 4 cores, with or without
-coverage.
+Runtime, measured 2026-12-24: 8 to 14 s for the module, by the load of the
+machine.
 bash and git are required: without them the tests fail, they don't skip.
 """
 
@@ -284,7 +284,34 @@ def test_order_reports_nothing_for_the_guard(capsys):
     assert "| 0 | 0 |" in capsys.readouterr().out
 
 
+def test_order_reports_a_guard_that_raises_on_every_body(source, capsys):
+    raises = source("raises", "audit_body", "def audit_body(*args):\n    raise RuntimeError('boom')")
+    assert differential.main(["order", "--seed", "548", "--count", "3", "--guard", str(raises)]) == 1
+    said = capsys.readouterr().out
+    assert f"| {differential.RAISES} | 6 | 6 |" in said and "new raises RuntimeError: boom" in said
+
+
 # --- --old (acceptance-7) -------------------------------------------------------------------
+
+
+def git(root, *args):
+    options = ("user.name=t", "user.email=t@example.invalid", "commit.gpgsign=false", "tag.gpgsign=false",
+               "core.hooksPath=/dev/null")
+    return subprocess.run(["git", *(word for option in options for word in ("-c", option)), *args], cwd=root,
+                          check=True, capture_output=True, text=True, env=differential.git_environment()).stdout
+
+
+@pytest.fixture
+def foreign(tmp_path, monkeypatch):
+    """Another git repository, which the environment names as in one of its hooks."""
+    root = tmp_path / "foreign"
+    root.mkdir()
+    git(root, "init")
+    git(root, "commit", "--allow-empty", "-m", "foreign")
+    monkeypatch.setenv("GIT_DIR", str(root / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(root))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(root / ".git" / "index"))
+    return root
 
 
 @pytest.fixture
@@ -293,19 +320,13 @@ def repository(tmp_path, source):
     root = tmp_path / "repository"
     guard = root / differential.SOURCE
     guard.parent.mkdir(parents=True)
-
-    def git(*args):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
-                        "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-                       cwd=root, check=True, capture_output=True)
-
-    git("init")
+    git(root, "init")
     shutil.copy(source("baseline", "logical_lines", "def logical_lines(lines):\n    return real(lines)[1:]"), guard)
-    git("add", ".")
-    git("commit", "-m", "baseline")
-    git("tag", "baseline")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "baseline")
+    git(root, "tag", "baseline")
     shutil.copy(corpus.GUARD, guard)
-    git("commit", "-am", "step")
+    git(root, "commit", "-am", "step")
     return root
 
 
@@ -326,3 +347,60 @@ def test_old_refuses_what_is_neither(repository, capsys, given):
         differential.main(["p4", "--root", str(repository), f"--old={given}"])
     assert stopped.value.code == 2
     assert "names no file and no commit" in capsys.readouterr().err
+
+
+def test_a_git_hook_s_environment_names_no_other_repository(foreign, repository, capsys):
+    assert differential.main(["p4", "--count", "1", "--root", str(repository), "--old", "baseline"]) == 1
+    commit = git(repository, "rev-parse", "--short=12", "baseline").strip()
+    assert f"`baseline` ({commit})" in capsys.readouterr().out
+    assert git(foreign, "log", "--all", "--format=%s").split() == ["foreign"]
+    assert git(foreign, "tag") == ""
+
+
+def refusal(capsys, *options) -> str:
+    """What a call that compares nothing says."""
+    with pytest.raises(SystemExit) as stopped:
+        differential.main(list(options))
+    assert stopped.value.code == 2
+    return capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line, sibling", [
+    ("import masking_lexer", "masking_lexer.py"),
+    ("import re, masking_lexer.spans as spans", "masking_lexer/__init__.py"),
+    ("def lex():\n    from masking_lexer import lex", "masking_lexer.py"),
+    ("from . import masking_lexer", "masking_lexer.py"),
+    ("from scripts.masking_lexer import lex", "masking_lexer.py"),
+])
+@pytest.mark.parametrize("place", ["beside the guard", "in the root's scripts"])
+@pytest.mark.parametrize("option", ["--old", "--guard"])
+def test_a_guard_that_imports_a_module_beside_it_is_refused(tmp_path, capsys, line, sibling, place, option):
+    guard, root = tmp_path / "guards" / "guard.py", tmp_path / "root"
+    module = (guard.parent if place == "beside the guard" else root / "scripts") / sibling
+    for file in (guard, module):
+        file.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text("", encoding="utf-8")
+    # Refused before it runs: running it would raise.
+    guard.write_text(f"1 / 0\n{line}\n", encoding="utf-8")
+    others = ["--old", str(corpus.GUARD)] if option == "--guard" else []
+    said = refusal(capsys, "p4", "--root", str(root), *others, option, str(guard))
+    assert f"{option} {guard}: line" in said and "a module beside the guard" in said
+
+
+def test_a_ref_whose_guard_imports_a_module_of_its_commit_is_refused(repository, capsys):
+    guard, lexer = repository / differential.SOURCE, repository / "scripts" / "masking_lexer.py"
+    lexer.write_text("", encoding="utf-8")
+    guard.write_text("import masking_lexer\n", encoding="utf-8")
+    git(repository, "add", ".")
+    git(repository, "commit", "-m", "lexer")
+    git(repository, "tag", "lexer")
+    lexer.unlink()
+    assert "a module beside the guard" in refusal(capsys, "p4", "--root", str(repository), "--old", "lexer")
+
+
+@pytest.mark.parametrize("option", ["--old", "--guard"])
+def test_a_file_that_is_no_python_file_is_refused(tmp_path, capsys, option):
+    guard = tmp_path / "guard.txt"
+    shutil.copy(corpus.GUARD, guard)
+    others = ["--old", str(corpus.GUARD)] if option == "--guard" else []
+    assert "ends in .py" in refusal(capsys, "p4", *others, option, str(guard))
