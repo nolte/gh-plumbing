@@ -1322,11 +1322,12 @@ Not covered (each would need a parser this script doesn't have):
     many lines and printed on many is read in linear time since #594 (`x=1`,
     then `echo "$x"`, 4000 times: some 2 s, 47 s at 2000 before; the
     assignments in `if` or loop blocks, or masked, `x="$(shown "$VALUE")"`:
-    under 10 s): the assignments to a name are read once (`built_clean`), and
-    so is where they hold (`Holding.holds_from`), not once per print. Still
-    read once per use, in quadratic time as before, are those of a name used
-    on many lines that write the step summary (`clean_summary`) or run
-    `eval` (`constant_shell`): some 10 s at 1000 each;
+    under 10 s): the assignments to a name are read once (`built`), and so
+    is where they hold (`Holding.holds_from`), not once per print. So is a
+    body where the name is used on many lines that write the step summary
+    (`x=1`, then `echo "$x" >> "$GITHUB_STEP_SUMMARY"`, `clean_summary`) or
+    run `eval` (`eval "echo a$x"`, `constant_shell`), since #642: some 5 s
+    at 4000 each, 17 s at 1000 and over a minute at 2000 before;
   * a comment inside a backtick that ends in a backslash (``x=`x=a #
     c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
     bash ends the comment at the line end and reads the next line as a
@@ -10122,9 +10123,10 @@ class Checker:
         self._mask_paths: dict[tuple[str, int], tuple[int, ...] | None] = {}
         self.holding = Holding(self.units, self.blocks, self.assigned, joins=True)
         self._events: dict[str, tuple[list[tuple[int, bool]], set[int], set[int]]] = {}
-        # Whether a name is built only from clean values, by name and depth,
-        # with the entries that applied on the way to it (`built_clean`, #594).
-        self._built: dict[tuple[str, int], tuple[bool, frozenset[Allowed]]] = {}
+        # Whether a name is built only from values clean for a sink -- the
+        # log, shell code (`eval`) or the summary --, by sink, name and depth,
+        # with the entries that applied on the way to it (`built`, #594, #642).
+        self._built: dict[tuple[str, str, int], tuple[bool, frozenset[Allowed]]] = {}
         # The function bodies each unit stands in, by their spans.
         self.function_lines: dict[int, set[int]] = {}
         for b in self.blocks.functions:
@@ -10589,26 +10591,30 @@ class Checker:
             return not everywhere and "$" not in self.body.env[name]
         if not everywhere or depth > 5 or not self.holding.held(name, k):
             return False  # where it isn't set yet, it holds what an earlier step set (#586)
-        return self.built_clean(name, depth)
+        return self.built("log", name, depth)
 
-    def built_clean(self, name: str, depth: int) -> bool:
-        """`name` is constant, or built only from clean names.
+    def built(self, sink: str, name: str, depth: int) -> bool:
+        """`name` is constant, or built only from names clean for `sink`.
 
         Every assignment is a literal or a string whose expansions are all
         clean where it stands, and none is made in a subshell (it doesn't
-        reach the print). None of that depends on the print, so it is read
-        once per name and depth, not once per print (#594); the entries that
-        applied on the way count for every print it answers (`answered`,
-        #576). `depth` rises with each name read, so no answer waits for
-        itself.
+        reach the use): `_built_clean` for the log, `_built_constant` for
+        shell code and `_built_summary` for the summary. None of that depends
+        on the use, so it is read once per sink, name and depth, not once per
+        use (#594 for a print, #642 for an `eval` and a summary write); the
+        entries that applied on the way count for every use it answers
+        (`answered`, #576). `depth` rises with each name read, so no answer
+        waits for itself.
         """
-        if (name, depth) not in self._built:
+        key = sink, name, depth
+        if key not in self._built:
+            read = {"log": self._built_clean, "eval": self._built_constant, "summary": self._built_summary}[sink]
             before = frozenset(self.used)
             self.used.clear()
-            clean = self._built_clean(name, depth)
-            self._built[name, depth] = clean, frozenset(self.used)
+            clean = read(name, depth)
+            self._built[key] = clean, frozenset(self.used)
             self.used.update(before)
-        clean, entries = self._built[name, depth]
+        clean, entries = self._built[key]
         self.used.update(entries)
         return clean
 
@@ -10638,7 +10644,10 @@ class Checker:
             return not everywhere and "$" not in self.body.env[name]
         if not everywhere or depth > 5 or not self.holding.held(name, k):
             return False  # where it isn't set yet, it holds what an earlier step set (#586)
-        for j, rhs in everywhere:
+        return self.built("eval", name, depth)
+
+    def _built_constant(self, name: str, depth: int) -> bool:
+        for j, rhs in self.assigned[name]:
             if rhs is None or "$(" in rhs or re.search(r"(?<!\\)`", rhs) or self.in_subshell(name, j):
                 return False
             for ref, masked, numeric in shell_refs(rhs, heredoc=True):
@@ -10689,7 +10698,10 @@ class Checker:
             return not everywhere and "$" not in self.body.env[name]
         if not everywhere or depth > 5 or not self.holding.held(name, k):
             return False  # where it isn't set yet, it holds what an earlier step set (#586)
-        for j, rhs in everywhere:
+        return self.built("summary", name, depth)
+
+    def _built_summary(self, name: str, depth: int) -> bool:
+        for j, rhs in self.assigned[name]:
             if rhs is None or self.in_subshell(name, j):
                 return False
             rest = SHELL_MD_CODE.sub("", rhs) if self.shell_md else rhs
