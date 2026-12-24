@@ -154,6 +154,8 @@ To opt out, disable the dependency type the manager sets:
 
 The preset bumps `VALE_VERSION` in a `.vale-version` file, the pin that `actions/setup-vale` reads ([#488](https://github.com/nolte/gh-plumbing/issues/488)). Renovate reads the versions from the `vale-cli/vale` releases on GitHub.
 
+A repository needs this file only to pin another Vale than `gh-plumbing` does. Without the file and without the `version` and `sha256` inputs, the action reads the `.vale-version` that ships with it, at the commit the repository pins the action to ([#631](https://github.com/nolte/gh-plumbing/issues/631)). The new Vale then arrives with the `gh-plumbing` bump, and the following steps don't apply. The action's `pin-source` output names the source it read. "Without the file" means the workspace when the action runs: a repository that keeps its own file checks it out to the workspace root before the action, or sets `version-file`.
+
 - Renovate can't recompute the checksum in the same file, so the preset keeps these bumps off automerge.
 - Before merging, replace the `VALE_SHA256` line with the `Linux_64-bit` line of the new release's checksum file. Until then the action refuses the file.
 - Renovate doesn't bump a `vale` line in `.tool-versions`. Set it to the same version by hand.

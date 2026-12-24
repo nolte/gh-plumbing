@@ -15,6 +15,17 @@
 #                       empty), relative to the working directory or absolute
 # Runner environment: RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_PATH.
 #
+# Where the pin comes from, first match wins (#631):
+#   inputs       INPUT_VERSION and INPUT_SHA256
+#   caller-file  the file at INPUT_VERSION_FILE
+#   action-file  the .vale-version that ships with this action, at the root of
+#                the checkout this script runs from. Read only when both inputs
+#                are empty, INPUT_VERSION_FILE is the default `.vale-version`,
+#                and nothing exists at that path.
+# A source that is present but wrong is a refusal, never a reason to try the
+# next one: half a pair of inputs, a malformed caller file, or a version file
+# the caller named that is missing all fail with `invalid-pin`.
+#
 # Outputs (GITHUB_OUTPUT), written for every outcome this script decides
 # itself, so a caller that sets `continue-on-error` can tell the failures
 # apart. An unexpected error under `set -e` (a tool that fails, the final move
@@ -23,6 +34,9 @@
 #   result        installed | invalid-pin | unsupported-platform |
 #                 download-failed | checksum-mismatch | run-failed
 #   vale-version  the installed version, on success only
+#   pin-source    inputs | caller-file | action-file, written as soon as the
+#                 source is chosen, so on a later failure too; empty when no
+#                 source could be read
 #
 # Only `download-failed` says nothing about the asset. Every other failure is a
 # refusal: the pin is wrong, the asset does not match it, or the verified
@@ -37,6 +51,9 @@ readonly VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 readonly SHA_RE='^[0-9a-f]{64}$'
 # The asset name is the only one this action knows how to verify and unpack.
 readonly PLATFORM='Linux_64-bit'
+# The `version-file` default of action.yml. Only this path falls back to the
+# action's own file when it is absent.
+readonly DEFAULT_VERSION_FILE='.vale-version'
 
 work=""
 trap '[[ -z "$work" ]] || rm -rf "$work"' EXIT
@@ -61,11 +78,36 @@ finish() {
   exit "$code"
 }
 
+# Sets `shipped_file` to the .vale-version that ships with this action, or
+# fails.
+#
+# The script lives at <checkout>/actions/setup-vale/, so the file is the one at
+# <checkout>/.vale-version. The script's directory is resolved physically and
+# must end in `actions/setup-vale`; a copy of this script laid out any other
+# way gets no fallback, because `../..` from there names a file that never
+# shipped with it. The file itself must be a regular file: a symlink in that
+# place could lead out of the checkout. Whoever controls the directories
+# above the script controls the script too, so they are not checked further.
+# Whatever file is found goes through the same parsing and the same checksum
+# verification as a caller's.
+shipped_file=""
+find_shipped_version_file() {
+  local here candidate
+  here="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || return 1
+  [[ "$here" == */actions/setup-vale ]] || return 1
+  candidate="${here%/actions/setup-vale}/.vale-version"
+  [[ -f "$candidate" && ! -L "$candidate" ]] || return 1
+  shipped_file="$candidate"
+}
+
 version=""
 sha256=""
 checksum_asset=""
+pin_source=""
 
 if [[ -n "${INPUT_VERSION:-}" || -n "${INPUT_SHA256:-}" ]]; then
+  pin_source="inputs"
+  echo "pin-source=${pin_source}" >> "$GITHUB_OUTPUT"
   if [[ -z "${INPUT_VERSION:-}" || -z "${INPUT_SHA256:-}" ]]; then
     finish invalid-pin 2 "Inputs 'version' and 'sha256' go together; set both, or neither to read 'version-file'."
   fi
@@ -80,10 +122,27 @@ if [[ -n "${INPUT_VERSION:-}" || -n "${INPUT_SHA256:-}" ]]; then
   sha256="$sha_in"
   checksum_asset="vale_${version}_${PLATFORM}.tar.gz"
 else
-  file="${INPUT_VERSION_FILE:-.vale-version}"
+  file="${INPUT_VERSION_FILE:-$DEFAULT_VERSION_FILE}"
+  pin_source="caller-file"
   if [[ ! -f "$file" ]]; then
-    finish invalid-pin 2 "Version file '${file}' does not exist. Commit a .vale-version, or set the 'version' and 'sha256' inputs."
+    # Only "the caller pins nothing" falls back: the default path, with
+    # nothing at it. A path the caller chose, or something at the default path
+    # that is not a regular file (a directory, a dangling symlink), is a
+    # mistake to report, not a wish for the action's own pin.
+    if [[ "$file" != "$DEFAULT_VERSION_FILE" || -e "$file" || -L "$file" ]]; then
+      finish invalid-pin 2 "Version file '${file}' does not exist or is not a regular file. Commit a .vale-version, set the 'version' and 'sha256' inputs, or leave 'version-file' at its default to use the pin that ships with the action."
+    fi
+    if ! find_shipped_version_file; then
+      finish invalid-pin 2 "No '${DEFAULT_VERSION_FILE}' in the working directory, and this copy of the action ships none. Commit a .vale-version, or set the 'version' and 'sha256' inputs."
+    fi
+    file="$shipped_file"
+    pin_source="action-file"
+    # Said aloud: a caller that does commit a .vale-version but runs this
+    # before its checkout, or checks out into another directory, lands here
+    # too, and would otherwise get another Vale than it pinned without a sign.
+    echo "::notice title=setup-vale::No '${DEFAULT_VERSION_FILE}' in the working directory and no 'version' and 'sha256' inputs; using the Vale pin that ships with the action."
   fi
+  echo "pin-source=${pin_source}" >> "$GITHUB_OUTPUT"
   # Read the two keys with fixed patterns instead of sourcing the file, so it
   # can never inject shell or environment state. Exactly one well-formed line
   # each; a malformed or duplicated key is a refusal, not a guess.
@@ -106,6 +165,12 @@ else
 fi
 
 asset="vale_${version}_${PLATFORM}.tar.gz"
+case "$pin_source" in
+  inputs)      pin_origin="the 'version' and 'sha256' inputs" ;;
+  caller-file) pin_origin="the caller's version file '${file}'" ;;
+  *)           pin_origin="the .vale-version that ships with the action ('${file}')" ;;
+esac
+echo "Vale pin: ${version}, from $(shown "$pin_origin") (pin-source=${pin_source})."
 if [[ "$checksum_asset" != "$asset" ]]; then
   finish invalid-pin 2 "VALE_SHA256 is the checksum of '${checksum_asset}', not of '${asset}'. Copy the ${PLATFORM} line of vale_${version}_checksums.txt from the v${version} release into the version file."
 fi

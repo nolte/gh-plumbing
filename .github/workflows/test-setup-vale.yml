@@ -10,6 +10,13 @@ name: Test Setup Vale
 # refuse. A red-by-design run would block the develop-health pre-flight the
 # way test-release-archive.yml's negative scenarios do.
 #
+# Where the pin comes from (#631) is covered twice. `pin-source` runs the
+# action's offline test of the precedence and of every refusal that must not
+# fall through to the action's own file. `install-from-action-file` and
+# `refuse-malformed-caller-file` then run the real action with the repository
+# checked out beside the workspace instead of into it, the way a consumer
+# sees it: the workspace carries no .vale-version unless the job writes one.
+#
 # The `install` job also guards a Renovate bump of .vale-version: Renovate
 # changes VALE_VERSION but can't recompute VALE_SHA256, so the action refuses
 # the stale checksum line and the job fails until the line is replaced.
@@ -49,16 +56,104 @@ jobs:
         env:
           RESULT: ${{ steps.vale.outputs.result }}
           INSTALLED: ${{ steps.vale.outputs.vale-version }}
+          PIN_SOURCE: ${{ steps.vale.outputs.pin-source }}
         run: |
           set -euo pipefail
           pinned=$(sed -n 's/^VALE_VERSION=//p' .vale-version)
           [[ "$RESULT" == "installed" ]] || { echo "::error::result is '$RESULT', expected 'installed'."; exit 1; }
+          # The checkout is the workspace here, so the file is the caller's.
+          [[ "$PIN_SOURCE" == "caller-file" ]] || { echo "::error::pin-source is '$PIN_SOURCE', expected 'caller-file'."; exit 1; }
           [[ "$INSTALLED" == "$pinned" ]] || { echo "::error::vale-version output is '$INSTALLED', .vale-version pins '$pinned'."; exit 1; }
           where=$(command -v vale)
           [[ "$where" == "$RUNNER_TEMP"/* ]] || { echo "::error::vale resolves to '$where', not to the action's directory under RUNNER_TEMP."; exit 1; }
           printed=$(vale --version)
           [[ "$printed" == "vale version $pinned" ]] || { echo "::error::vale --version printed '$printed'."; exit 1; }
           echo "OK: $printed from $where"
+
+  pin-source:
+    name: Pin source, precedence and refusals (offline)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the pin-source test
+        run: bash actions/setup-vale/test/test-pin-source.sh
+
+  install-from-action-file:
+    name: Install from the action's own .vale-version
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      # Beside the workspace root, not into it: the workspace then holds no
+      # .vale-version, like a consumer that pins nothing.
+      - name: Checkout into a directory of its own
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plumbing
+          persist-credentials: false
+
+      - name: Install Vale without inputs or a version file
+        id: vale
+        uses: ./plumbing/actions/setup-vale
+
+      - name: Assert the action's own pin was installed
+        env:
+          RESULT: ${{ steps.vale.outputs.result }}
+          INSTALLED: ${{ steps.vale.outputs.vale-version }}
+          PIN_SOURCE: ${{ steps.vale.outputs.pin-source }}
+        run: |
+          set -euo pipefail
+          [[ ! -e .vale-version ]] || { echo "::error::The workspace holds a .vale-version; this job would not test the fallback."; exit 1; }
+          pinned=$(sed -n 's/^VALE_VERSION=//p' plumbing/.vale-version)
+          [[ "$RESULT" == "installed" ]] || { echo "::error::result is '$RESULT', expected 'installed'."; exit 1; }
+          [[ "$PIN_SOURCE" == "action-file" ]] || { echo "::error::pin-source is '$PIN_SOURCE', expected 'action-file'."; exit 1; }
+          [[ "$INSTALLED" == "$pinned" ]] || { echo "::error::vale-version output is '$INSTALLED', the action's .vale-version pins '$pinned'."; exit 1; }
+          printed=$(vale --version)
+          [[ "$printed" == "vale version $pinned" ]] || { echo "::error::vale --version printed '$printed'."; exit 1; }
+          echo "OK: $printed, pinned by the action's own .vale-version"
+
+  refuse-malformed-caller-file:
+    name: Refuse a malformed caller file instead of falling back
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout into a directory of its own
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plumbing
+          persist-credentials: false
+
+      # The caller's file at the default path, with the checksum line of
+      # another version. The action's own file beside it is valid; reading it
+      # here would install a Vale the caller did not pin.
+      - name: Write a caller file whose checksum line names another version
+        run: |
+          set -euo pipefail
+          pinned=$(sed -n 's/^VALE_VERSION=//p' plumbing/.vale-version)
+          bumped="${pinned%.*}.$(( ${pinned##*.} + 1 ))"
+          sed "s/^VALE_VERSION=.*/VALE_VERSION=${bumped}/" plumbing/.vale-version > .vale-version
+          cat .vale-version
+
+      - name: Install Vale from it
+        id: vale
+        continue-on-error: true
+        uses: ./plumbing/actions/setup-vale
+
+      - name: Assert the action refused the caller's file
+        env:
+          OUTCOME: ${{ steps.vale.outcome }}
+          RESULT: ${{ steps.vale.outputs.result }}
+          EXPECTED: invalid-pin
+          PIN_SOURCE: ${{ steps.vale.outputs.pin-source }}
+          EXPECTED_PIN_SOURCE: caller-file
+        run: bash plumbing/actions/setup-vale/test/assert-refused.sh
 
   refuse-wrong-checksum:
     name: Refuse a wrong checksum

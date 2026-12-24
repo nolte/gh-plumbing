@@ -55,6 +55,18 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 
 Installs a pinned [Vale](https://vale.sh/) binary on a Linux x86-64 runner. The action downloads the release asset to `RUNNER_TEMP` and compares it with a committed checksum through `sha256sum -c` before it unpacks anything. It extracts only the `vale` binary, runs it once, and then adds its directory to `PATH`. On a checksum mismatch the action fails and leaves nothing unpacked, run, or on `PATH`. Other runner platforms fail with a message that names the limit.
 
+The action takes the pin from the first of three sources that applies:
+
+1. The `version` and `sha256` inputs, when the caller sets them.
+2. The caller's version file, `.vale-version` in the workspace by default.
+3. The `.vale-version` that ships with the action, read from the action's own checkout at the commit the caller pins.
+
+A caller that sets no inputs and commits no `.vale-version` gets the third source, so it carries no checksum of its own and gets a new Vale when it bumps its `gh-plumbing` pin. The `pin-source` output and a log line name the source the action read, and the action prints a notice when it uses its own file.
+
+The second source means the workspace as it stands when the action runs. A repository that commits a `.vale-version` but runs the action before its checkout, or checks out into another directory without setting `version-file`, gets the third source. Such a repository can assert that `pin-source` is `caller-file`.
+
+The action refuses a source that's present but wrong, and doesn't try the next one. It fails with `invalid-pin` when the caller sets only one of the two pin inputs, when the version file is malformed or isn't a regular file, or when `version-file` names a missing file at another path than the default.
+
 Pin the action to a full-length commit hash, like every third-party action:
 
 ```yaml
@@ -69,20 +81,21 @@ steps:
 
 | Input          | Default         | Description                                                                                                   |
 |----------------|-----------------|---------------------------------------------------------------------------------------------------------------|
-| `version-file` | `.vale-version` | Path of the version file, relative to the workspace. The action reads it only when `version` and `sha256` are both empty. |
+| `version-file` | `.vale-version` | Path of the version file, relative to the workspace. The action reads it only when `version` and `sha256` are both empty. When nothing exists at the default path, the action reads the `.vale-version` it ships with. Any other path must exist, and so must a path that spells the default another way, such as `./.vale-version`. |
 | `version`      | empty           | Vale version as `x.y.z`, without the `v`. Set it together with `sha256`.                                      |
 | `sha256`       | empty           | Checksum of `vale_<version>_Linux_64-bit.tar.gz`, 64 hexadecimal digits. Set it together with `version`.      |
 
 | Output         | Description                                                                                               |
 |----------------|-----------------------------------------------------------------------------------------------------------|
 | `vale-version` | The installed version. Empty unless `result` is `installed`.                                              |
+| `pin-source`   | The source of the pin: `inputs`, `caller-file`, or `action-file`. Set on a later failure too. Empty when the action could read no source. |
 | `result`       | `installed`, or the reason for a failure: `invalid-pin`, `unsupported-platform`, `download-failed`, `checksum-mismatch`, or `run-failed`. |
 
 The action sets `result` for every failure it detects itself. An unexpected error leaves it empty, and a caller treats an empty value as a refusal. A step with `continue-on-error: true` can then treat an unreachable download, which says nothing about the asset, differently from a refusal. `reusable-release-publish.yml` does exactly that: a download failure skips its release-notes check with a warning, and a checksum mismatch fails the run before it publishes.
 
 #### The `.vale-version` file
 
-The file holds two keys and comment lines. The format matches the one in [`nolte/claude-shared`](https://github.com/nolte/claude-shared/issues/768), so one file works with both.
+A repository needs its own file only to pin another Vale than the one the action ships with. The file holds two keys and comment lines. The format matches the one in [`nolte/claude-shared`](https://github.com/nolte/claude-shared/issues/768), so one file works with both.
 
 ```text
 # Comment lines start with a hash.
@@ -106,6 +119,8 @@ The shared preset `renovate-configs/common.json` carries a regex manager for `VA
 
 1. Replace the `VALE_SHA256` line with the `Linux_64-bit` line of the new release's checksum file, as the previous section shows.
 2. Where `.tool-versions` pins `vale`, set it to the same version. Renovate doesn't bump that line.
+
+Both steps apply only to a repository that commits its own `.vale-version`. A repository that relies on the action's own file has no such pull request: the new Vale arrives with its `gh-plumbing` bump. Nothing then compares that version with a `vale` line in `.tool-versions`, so compare the `vale-version` output with that line in CI, or move the line by hand.
 
 Until the first step is done, the action refuses the file. Add a check that runs the action or compares the two versions on pull requests that change `.vale-version`. In this repository, `scripts/vale_version.py` runs as a pre-commit hook and fails while either line disagrees, and `test-setup-vale.yml` runs the action.
 

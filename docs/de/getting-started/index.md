@@ -154,6 +154,8 @@ Zum Abschalten den Dependency-Typ deaktivieren, den der Manager setzt:
 
 Das Preset hebt `VALE_VERSION` in einer `.vale-version`-Datei an, dem Pin, den `actions/setup-vale` liest ([#488](https://github.com/nolte/gh-plumbing/issues/488)). Renovate liest die Versionen aus den Releases von `vale-cli/vale` auf GitHub.
 
+Ein Repository braucht diese Datei nur, um ein anderes Vale zu pinnen als `gh-plumbing`. Ohne die Datei und ohne die Inputs `version` und `sha256` liest die Action die `.vale-version`, die sie selbst mitbringt, und zwar an dem Commit, auf den das Repository die Action pinnt ([#631](https://github.com/nolte/gh-plumbing/issues/631)). Das neue Vale kommt dann mit dem `gh-plumbing`-Bump, und die folgenden Schritte entfallen. Der Output `pin-source` der Action nennt die gelesene Quelle. „Ohne die Datei“ meint den Workspace zum Zeitpunkt des Action-Laufs: Ein Repository mit eigener Datei checkt sie vor der Action in die Workspace-Wurzel aus oder setzt `version-file`.
+
 - Renovate kann die Prüfsumme in derselben Datei nicht neu berechnen, deshalb hält das Preset diese Bumps aus dem Automerge heraus.
 - Vor dem Merge die `VALE_SHA256`-Zeile durch die `Linux_64-bit`-Zeile aus der Prüfsummendatei des neuen Releases ersetzen. Bis dahin verweigert die Action die Datei.
 - Eine `vale`-Zeile in `.tool-versions` hebt Renovate nicht an. Sie von Hand auf dieselbe Version setzen.
