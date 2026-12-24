@@ -1,11 +1,11 @@
 ---
 id: F-7
 title: Differential harness for the masking-guard lexer migration
-status: in_progress
+status: done
 roadmap_item: R-6
 sprint: 3
 created: 2026-12-24
-ended: null
+ended: 2026-12-24
 verifies_sprint_value: acceptance-4
 consistency_check:
   performed_at: 2026-12-24
@@ -56,23 +56,23 @@ self-test.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** A guard compared with itself reports zero differences from each of the four commands P1, P2, P3 and P4.
-- [ ] **acceptance-2** P1 reports a guard with one changed reader and names the texts on which that reader differs.
-- [ ] **acceptance-3** P2 reports a guard with one changed verdict, with each differing finding's path, line and message and the `ALLOWED` entries used, compared with and without the `after` entry; a guard that raises on a body counts as a difference.
-- [ ] **acceptance-4** P2 runs bash on every body that only the old guard refuses and lists two classes apart: bodies where bash prints the value, and bodies where bash prints nothing.
-- [ ] **acceptance-5** P3 reports a guard under which one repository body uses a different set of `ALLOWED` entries, and P4 reports a guard that changes one of `lang`, `dest`, `origin`, `expands`, `piped`, `fd_logged` or `summary` for one opener of a grid of at least 9360 forms.
-- [ ] **acceptance-6** A run that audits the bodies in shuffled order in one process reports a guard whose verdict depends on the order of reads, and reports nothing for a guard whose verdicts don't.
-- [ ] **acceptance-7** `--old` takes a git ref or a path and may be given twice, so one run compares the head with the baseline and with the previous step's guard.
+- [x] **acceptance-1** A guard compared with itself reports zero differences from each of the four commands P1, P2, P3 and P4.
+- [x] **acceptance-2** P1 reports a guard with one changed reader and names the texts on which that reader differs.
+- [x] **acceptance-3** P2 reports a guard with one changed verdict, with each differing finding's path, line and message and the `ALLOWED` entries used, compared with and without the `after` entry; a guard that raises on a body counts as a difference.
+- [x] **acceptance-4** P2 runs bash on every body that only the old guard refuses and lists two classes apart: bodies where bash prints the value, and bodies where bash prints nothing.
+- [x] **acceptance-5** P3 reports a guard under which one repository body uses a different set of `ALLOWED` entries, and P4 reports a guard that changes one of `lang`, `dest`, `origin`, `expands`, `piped`, `fd_logged` or `summary` for one opener of a grid of at least 9360 forms.
+- [x] **acceptance-6** A run that audits the bodies in shuffled order in one process reports a guard whose verdict depends on the order of reads, and reports nothing for a guard whose verdicts don't.
+- [x] **acceptance-7** `--old` takes a git ref or a path and may be given twice, so one run compares the head with the baseline and with the previous step's guard.
 
 ## Test hooks
 
-- **acceptance-1**: `scripts/tests/test_masking_differential.py`, self-comparison on a reduced corpus; pending
-- **acceptance-2**: `scripts/tests/test_masking_differential.py`, stub guard with one changed reader; pending
-- **acceptance-3**: `scripts/tests/test_masking_differential.py`, stub guards with one changed verdict and with one raising reader; pending
-- **acceptance-4**: `scripts/tests/test_masking_differential.py`, one body bash prints and one it doesn't, both refused only by the old stub; pending
-- **acceptance-5**: `scripts/tests/test_masking_differential.py`, stub guards for P3 and P4, plus a count of the generated grid; pending
-- **acceptance-6**: `scripts/tests/test_masking_differential.py`, stub guard with a memo that leaks between bodies; pending
-- **acceptance-7**: `scripts/tests/test_masking_differential.py`, `--old` with a path and with a ref in a repository built in `tmp_path`; pending
+- **acceptance-1**: `scripts/tests/test_masking_differential.py`, `test_a_guard_differs_in_nothing_from_itself` for `p1` to `p4`; passing
+- **acceptance-2**: `scripts/tests/test_masking_differential.py`, `test_p1_names_the_texts_a_changed_reader_differs_on`; passing
+- **acceptance-3**: `scripts/tests/test_masking_differential.py`, `test_p2_shows_a_changed_finding_and_nothing_of_other_bodies`, `test_p2_compares_with_and_without_the_after_entry` and `test_p2_reports_a_reader_that_raises`; passing
+- **acceptance-4**: `scripts/tests/test_masking_differential.py`, `test_p2_tells_what_bash_prints_of_what_only_the_old_guard_refuses`; passing
+- **acceptance-5**: `scripts/tests/test_masking_differential.py`, `test_p3_reports_a_body_that_uses_other_entries`, `test_p4_reports_one_changed_field_of_one_opener` and `test_the_grid_holds_enough_openers_and_the_same_ones_each_time` (14976 openers); passing
+- **acceptance-6**: `scripts/tests/test_masking_differential.py`, `test_order_reports_a_memo_that_leaks_between_bodies` and `test_order_reports_nothing_for_the_guard`; passing
+- **acceptance-7**: `scripts/tests/test_masking_differential.py`, `test_old_takes_a_ref_and_a_path_in_one_run` in a repository built in `tmp_path`; passing
 
 ## Consistency notes
 
@@ -113,6 +113,14 @@ repository in `tmp_path`. Resolution: proceed.
 
 Established with git, not by the reviewer: `git diff 455d96c 8074950 -- scripts/`
 is empty, so the guard at the tip of `develop` equals `455d96c`.
+
+**2026-12-24, delivery.** Established: #656 (merge commit `bf16b82`) added the
+tool and its self-test; the guard didn't change, and the self-test runs in the
+`required-check-triggers-tests` job, green on that pull request. The tool gained
+a fifth command, `order`, for acceptance-6. An independent review found three
+ways the tool could miss a difference; the same pull request fixes them. One fix
+is a limit for later steps: the tool refuses a guard that imports a module
+beside it, because `--old <ref>` loads one file per version.
 
 ## Risks
 
