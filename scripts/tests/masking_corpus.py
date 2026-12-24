@@ -442,8 +442,9 @@ def corpus(seed: int, count: int) -> list[Case]:
     return list(cases)
 
 
-def load_guard(source: pathlib.Path = GUARD) -> ModuleType:
-    spec = importlib.util.spec_from_file_location("workflow_command_masking", source)
+def load_guard(source: pathlib.Path = GUARD, name: str = "workflow_command_masking") -> ModuleType:
+    """The guard at `source`, as the module `name`: two versions side by side need a name each."""
+    spec = importlib.util.spec_from_file_location(name, source)
     assert spec is not None and spec.loader is not None
     guard = importlib.util.module_from_spec(spec)
     # Registered first: @dataclass resolves its module through sys.modules.
@@ -496,10 +497,15 @@ class Comparison:
         self.messages = tuple(messages)
         self.entries = (guard.Allowed(STEP_FILE, "VALUE", "r", after=CHECK),)
 
-    def findings(self, text: str, after: bool = False) -> list[str]:
+    def audit(self, text: str, after: bool = False) -> tuple[list[dict], set]:
+        """The guard's findings on a body, and the `ALLOWED` entries that suppress one."""
         body = self.guard.Body(STEP_FILE, "Step", {"VALUE": "${{ inputs.value }}"}, text.split("\n"), 1)
         entries = self.entries if after else ()
-        return [finding["message"] for finding in self.guard.audit_body(body, None, entries, set())]
+        used: set = set()
+        return self.guard.audit_body(body, None, entries, used), used
+
+    def findings(self, text: str, after: bool = False) -> list[str]:
+        return [finding["message"] for finding in self.audit(text, after)[0]]
 
     def printed(self, said: str) -> bool:
         """The output holds the value outside the messages known to name it."""
