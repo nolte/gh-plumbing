@@ -27,6 +27,26 @@ consistency_check:
       target: project/requirements/masking-guard-reads-as-bash.md
       resolution: proceed
       evidence: "masking-guard-reads-as-bash.md:20 (one shell lexer out of scope there), :36 (R5, the hand-run differential)"
+    - kind: prior-art
+      target: scripts/tests/masking_differential.py
+      resolution: proceed
+      evidence: "re-run of 2026-12-24, feature-consistency-reviewer@bf16b82: masking_differential.py:23-25 and :709 (`order` takes one guard and no --old); :336-340 (texts_of); :197-205 (nested_walk returns stacks, not span ends); masking_corpus.py:11-12 (the oracle only tells whether the value is printed)"
+    - kind: drift
+      target: scripts/tests/masking_differential.py
+      resolution: proceed
+      evidence: "re-run of 2026-12-24, feature-consistency-reviewer@bf16b82: masking_differential.py:356-365 (P1 compares one reader across two guards); plan:136 (the `case` text is nested_walk against substitutions inside one guard), so the search of acceptance-5 needs the command of acceptance-4"
+    - kind: drift
+      target: project/plans/masking-guard-shared-lexer.md
+      resolution: proceed
+      evidence: "re-run of 2026-12-24, feature-consistency-reviewer@bf16b82: masking_differential.py:35-38 and :675-677 (a guard that imports a module beside it is refused); plan:150 and :234 (step 1 doesn't say which file holds `lex`)"
+    - kind: prior-art
+      target: .github/workflows/reusable-python-coverage.yaml
+      resolution: proceed
+      evidence: "re-run of 2026-12-24, feature-consistency-reviewer@bf16b82: reusable-python-coverage.yaml:39-45 (fail-under defaults to 0, which disables the gate); build-static-tests.yaml:199-205 (the caller sets none); plan:384 (open question 7 assumes a threshold)"
+    - kind: drift
+      target: spec/project/feature/en.md
+      resolution: proceed
+      evidence: "re-run of 2026-12-24, feature-consistency-reviewer@bf16b82: feature/en.md:64 (atomic criteria) against acceptance-2 (three decisions) and acceptance-5 (an either/or); feature/en.md:57 (hook format) against the colon and semicolon form used here"
 ---
 
 ## Description
@@ -92,6 +112,43 @@ keeps as the practice. Resolution: proceed.
 Established with git, not by the reviewer: between `471c3d3` and `8074950`, only
 `455d96c` touched `scripts/workflow_command_masking.py` or
 `scripts/tests/masking_corpus.py`.
+
+**2026-12-24, re-run of the check (`feature-consistency-reviewer@bf16b82`).**
+The wordings that the notes above mark as not reviewed again are now reviewed,
+against the tool of F-7 as it landed in #656. No overlap and no duplication
+with F-1 to F-7.
+
+**Prior art: the tool fits the new command.** Established: `order` already
+takes one guard and no `--old` (`masking_differential.py:23-25`, 709), and
+`texts_of` (336–340) yields every corpus text. New code all the same: a probe
+that makes bash's end of a substitution observable, and the end offsets of
+`nested_walk`, which returns stacks and counts (197–205). The command has to
+leave out this repository's bodies, which never go to bash. Resolution: proceed.
+
+**Drift: acceptance-5 depends on acceptance-4.** Established: P1 compares one
+reader across two guards (356–365), and the `case` text is a difference between
+`nested_walk` and `substitutions` inside one guard (plan, line 136). No command
+of the tool as built can search for it; the search uses the span-end command of
+acceptance-4. Resolution: proceed, with that order.
+
+**Drift: the lexer has to stay in the guard's file.** Established: the tool
+refuses a guard that imports a module beside it (35–38, 675–677), and the plan
+doesn't say which file holds `lex` (lines 150 and 234). The plan gets that
+sentence under step 1 as part of acceptance-1. Resolution: proceed.
+
+**Prior art: no coverage threshold is in force.** Established:
+`reusable-python-coverage.yaml:39-45` defaults `fail-under` to 0, which turns
+the gate off, and `build-static-tests.yaml:199-205` sets none. The plan's open
+question 7 assumes a threshold; acceptance-6 corrects that premise. Resolution:
+proceed.
+
+**Drift: grouped criteria and hook format.** Established: same as the first
+run; acceptance-5 is an either/or and stays one check. Resolution: proceed.
+
+Established with git, not by the reviewer:
+`git diff 455d96c bf16b82 -- scripts/workflow_command_masking.py` is empty, so
+the guard still equals `455d96c`; #656 changed `scripts/tests/masking_corpus.py`
+by 14 lines.
 
 ## Risks
 
