@@ -1,7 +1,7 @@
 ---
 id: F-5
 title: vale-style publishes its archive through the reusable step
-status: ready
+status: in_progress
 roadmap_item: R-4
 sprint: 2
 created: 2026-11-15
