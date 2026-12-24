@@ -135,8 +135,8 @@ status: proposed
 ```
 
 Every shell reader in `scripts/workflow_command_masking.py` takes quote, comment,
-substitution and here-document boundaries, the command word and the redirect list from
-one lexer, so a masking fix no longer corrects one reader while another keeps the
-same misreading. The move runs in twelve steps, one pull request each, and no
-verdict gets weaker on the way. Steps and proof per step:
+substitution and here-document boundaries, the command word and the redirect
+list from one lexer, so a masking fix no longer corrects one reader while another
+keeps the same misreading. The move runs in twelve steps, each merged and proven
+on its own, and no verdict gets weaker on the way. Steps and proof per step:
 `project/plans/masking-guard-shared-lexer.md`. Scope and acceptance criteria: #641.
