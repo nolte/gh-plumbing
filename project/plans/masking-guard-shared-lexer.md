@@ -42,6 +42,13 @@ Measured single-pass cost: 0.95 s per 1 MB line (`_unquoted` 0.37 s, `context_wa
 
 What it lacks is output. It returns the final stack and two counts, plus two side lists (`escaped`, `spaces`). The plan makes it emit spans; it doesn't write a new scanner.
 
+"Only output is missing" is too short, though. A review of this plan against the code found four properties of `nested_walk` that the span model has to settle in step 1, before any consumer moves:
+
+- **Two readings behind `escaped`.** With `escaped` passed, `$$'a\'b'` leaves a quote open; without it, nothing is open (4661–4664). Bash agrees with the `escaped` reading. One memoised `lex(text, entry)` can't serve both, so step 1 either takes bash's reading everywhere, which is a verdict change, or proves that no consumer of the other reading changes its verdict.
+- **Steps of several characters.** `$((`, `$'`, a backslash escape and `))` are read in one step (4655–4658, 4683–4685, 4703, 4769–4772), so the stack isn't defined at every offset.
+- **Changes after the fact.** `((cd a) )` is re-read from arithmetic to a subshell once the `)` is seen (4700–4706), and a backtick closes every context open inside it at once (4665–4666).
+- **A comment ends the read.** The walk breaks at the first comment (4715), also across a line break in the text, so `lex` reads a line unit and not a text of several lines.
+
 `expansions` (8628, from #645) can't be the lexer. It toggles one flat quote flag and knows no substitution context, which is exactly why `"a $(echo "${x:-'$VALUE'}")"` is misread (see Forms).
 
 ## Inventory
@@ -54,7 +61,7 @@ Columns: (a) quote, (b) comment, (c) substitution or expansion end, (d) heredoc,
 |---|---|---|---|---|
 | `_unquoted` (via `unquoted` 2724, `opens_substitution` 2739) | 2745 | a, b only inside `$(`, c | `unquoted` 49; indirectly `code_of` 24, `statements_of` 15 | Reads `$'a\'` as closed by the escaped quote at top level (2817); `${` is no context; a top-level `#` is no comment |
 | `delimiter_faults` | 3268 | a in the delimiter word, d | 4 (`unreadable_delimiter` 3232, `delimiter_runs_on` 3258) | Own quote walk, 3296–3334 |
-| `stray_at`, `_stray_marks` | 3697, 3750 | d; arithmetic by counting `((`/`))` with `str.find` | 5 | Three dialects by `STRAY_EXTENDED`/`STRAY_NESTED`/`STRAY_TIGHT` (3837–3856) |
+| `stray_at`, `_stray_marks` | 3697, 3750 | d; arithmetic by counting `((`/`))` with `str.find` | 5 | Three dialects by `STRAY_EXTENDED`/`STRAY_NESTED`/`STRAY_TIGHT` (3843–3856) |
 | `open_at_end` | 4156 | a, c | 1 (`continues_line` 4922) | Counts parentheses without quotes inside a substitution (4170–4171): `cat <(echo "a ) $VALUE")` reads as open |
 | `context_walk` (via `context_scan` 4200, `open_contexts` 4183) | 4206 | a, b, c | 15 + 13 | Backtick opaque; no arithmetic |
 | `arithmetic_walk` | 4353 | a, b, c, arithmetic | 2, through `walk_prefix` 4300 | — |
@@ -126,7 +133,7 @@ Corpus: `masking_corpus.corpus(seed, 2000)` for seeds 548, 1, 2, 3, so 8000 bodi
 | Substitution open at the line end | `_unquoted`, `context_walk`, `substitutions` | 75 texts | 70: `_unquoted` and/or `substitutions` see `# $(` in a comment as open. 5: `context_walk` open after `$'a\'b'` or a comment inside `$(` |
 | End column of `$(`, `<(`, `>(` | `_unquoted` vs `substitutions` | 0 of 6664 spans | Agree since #582 |
 | Same | `context_walk` vs `substitutions` | 78 spans | All in a top-level comment (walker: no substitution) |
-| Same | `nested_walk` vs `substitutions` | 80 spans | 78 as above. 1: `x=$( case a in a) …;; esac )`—`substitutions` ends at column 17, `nested_walk` at 67. 1: `nested_walk` takes an argument `case` after `\>` for a compound and never closes |
+| Same | `nested_walk` vs `substitutions` | 80 spans | 78 as above. 1: `x=$( case a in a) …;; esac )`—`substitutions` ends at column 17, `nested_walk` at 67. 1: `nested_walk` takes an argument `case` after `\>` for a compound and never closes (the corpus text wasn't kept; three spellings tried in review close correctly, so step 0 has to find it again) |
 | Backtick end | `substitutions` vs `context_walk`/`nested_walk` | 74 of 1563 | All in a comment |
 | `${` end | `_brace_end`, `_expansion_end`, `context_walk`, `nested_walk`, pairwise, 3244 openers | 15, 12, 15, 12, and 3 between the walkers | Comment (12–15); `${` after a stray backtick (3) |
 | Comment start | `code_of` vs `context_scan` | 298 of 16364 | 295: a `#` inside an open `$(` that `code_of` doesn't cut. 3: `code_of` cuts where the walker is inside `$'…'` or a backtick |
@@ -136,7 +143,7 @@ Notes:
 
 - `arithmetic_walk` showed 577 "differences" on `$((…))` ends. They're an artefact of measuring on a truncated prefix (the `))` is read across the cut) and aren't counted.
 - Command-word and redirect readers answer different questions by design (`print_words` reads every word, 6588), so a count would not be meaningful. They're inventoried, not measured.
-- Repository bodies, by `candidate_files`/`bodies_of`: 70 in 31 files, 2566 lines; `audit` gives 0 findings, 0 stale of 68 `ALLOWED` entries, in 4.3 s.
+- Repository bodies, by `candidate_files`/`bodies_of`: 70, in 20 of the 31 candidate files, 2566 lines; `audit` gives 0 findings, 0 stale of 68 `ALLOWED` entries, in 4.3 s.
 
 ## Lexer interface
 
@@ -155,7 +162,8 @@ def lex(text: str, entry: tuple[str, ...] = ()) -> Lexed
   - Kinds are the stack symbols that exist today (4479–4486) plus `#` for a comment. `$(`, `<(` and `>(` are told apart by the opener text.
 - **`exit: tuple[str, ...]`**: what's open at the end. Equals today's `nested_walk(text, entry)[0]`.
 - **`runs`**: the flat partition, sorted `(offset, span index)` pairs, one per change of innermost span. `at(i)` is a bisect over it.
-- **`comment: int | None`**: where the comment that ends the text's code starts.
+- **`comment: int | None`**: where the comment that ends the text's code starts. The lexer reads nothing after that offset, so a text is one line unit.
+- **`escaped: tuple[int, ...]`**: the offsets of escaped quotes inside `$'` spans, today's side list of the same name (4659–4660). Step 8 keys a refusal on it.
 - **`continues: bool`**: the text ends in an odd run of backslashes outside quotes and comment (today `continues_line`).
 - **`commands: tuple[Command, ...]`**, added in step 9.
   - `Command(level, start, end, separator, words, redirects)`
@@ -175,10 +183,10 @@ These replace the readers. All are pure functions of a `Lexed`:
 
 ### Design decisions
 
-- **Nesting.** Represented by `parent`. A backtick is a code span closed by the first unescaped backtick, whatever is open inside (4530–4533). Its body's escape level is the consumer's (`backtick_unescaped` 6778 stays).
+- **Nesting.** Represented by `parent`. A backtick is a code span closed by the first unescaped backtick, whatever is open inside (4530–4533); a span that the backtick closes that way is marked `closed=False` and ends at the backtick. A `((` that turns out to be a subshell gets the kind it ends with, and step 1 pins by test what its content was read as. Its body's escape level is the consumer's (`backtick_unescaped` 6778 stays).
 - **Heredocs.** The lexer reports heredoc operators and delimiters on a line. Which lines belong to a heredoc, the delimiter comparison (5109–5113) and interpreter detection (5172–5179) stay in `logical_lines`.
 - **Line continuation.** The lexer joins nothing. It reports `continues` and `exit`; `logical_lines` and `quote_joined` keep forming units, with a blank or tight (`tight_lines` 3859).
-- **Readings.** The join readings (`BASH_JOINS`, `QUOTE_JOINS`) stay; they form different texts. The stray readings become filters over one lexer pass: each `<<` carries its context from `stack_at`, plus whether a backslash escapes it, and a reading chooses which contexts make it text. The lexer has no dialect flag. Needing one is a stop condition.
+- **Readings.** The join readings (`BASH_JOINS`, `QUOTE_JOINS`) stay; they form different texts. The stray readings become filters over one lexer pass: each `<<` carries its context from `stack_at`, plus whether a backslash escapes it, and a reading chooses which contexts make it text. The lexer has no dialect flag. Needing one is a stop condition. The `escaped` reading that `nested_walk` has today is the first test of that rule, and step 1 settles it.
 - **Depth and `DeepCuts`.** The lexer reads the whole text iteratively and never truncates. `cut_deep` (6897) and `read_to_depth` (6912) keep their place and their rule: the cut is made in the text, once, before any reader, and noted by `noted_cut`. Only where the cut spans come from changes: `deeper_than(SUBSTITUTION_DEPTH)` and `deeper_than(EXPANSION_DEPTH, "${")`, replacing `nested_spans` and `deep_modifiers`. Bounds and `RECURSION_FRAMES` stay until the last recursive consumer is gone (step 11).
 - **Memoisation.** `lru_cache` keyed `(text, entry)`. Safe across readings and bodies because `lex` reads no `ContextVar` and no body state, and returns immutable values. `PRINTS_MEMO` (6653) is unchanged. It still needs its own key, because print readings depend on `FILE_TARGETS`/`TRUSTED_DIRS`.
 
@@ -186,9 +194,9 @@ These replace the readers. All are pure functions of a `Lexed`:
 
 1. **Total.** Returns for every `str`; fuzzed over a shell alphabet and over every prefix of every corpus text.
 2. **Partition.** `runs` cover `[0, len)` once; spans nest properly.
-3. **Prefix.** `lex(text[:i], entry).exit == lex(text, entry).stack_at(i)` for every `i`. This is what `walk_prefix` relies on today. The one unbounded look-ahead (a comment in a backtick, 4716) is tested explicitly.
-4. **Text-only.** The same result under every combination of the reading flags, and `lex(body)` equals the parent's spans inside that body, shifted, for every non-backtick substitution. This is the #645 property.
-5. **Linear.** An optional step counter is asserted `≤ c·len(text)` on the adversarial families of the docstring (1268–1329: nested `$(`, quotes, backticks, `<<`, `${`, `)` that close nothing), at two sizes. Wall-clock tests in the style of the 35 existing `…_linear_time` tests are added as a second line. The `` "`" in open_ `` scans (4655, 4665, 4714) are O(depth) per character and become a counter.
+3. **Prefix.** `lex(text[:i], entry).exit == lex(text, entry).stack_at(i)` for every `i` at a token boundary; `stack_at` is defined only there, and inside a step of several characters (`$((`, `$'`, an escape, `))`) it returns the state before the step. This is what `walk_prefix` relies on today. The bounded look-aheads of those steps and the one unbounded look-ahead (a comment in a backtick, 4716) are tested explicitly.
+4. **Text-only.** The same result under every combination of the reading flags, and `lex(body)` equals the parent's spans inside that body, shifted, for every substitution with no backtick anywhere in its stack: inside a backtick, quotes and escapes are read by the backtick's rule (4655, 4665), so the body alone reads differently. This is the #645 property.
+5. **Linear.** An optional step counter is asserted `≤ c·len(text)` on the adversarial families of the docstring (1268–1329: nested `$(`, quotes, backticks, `<<`, `${`, `)` that close nothing), at two sizes. Wall-clock tests in the style of the 34 existing `…_linear_time` tests are added as a second line. The `` "`" in open_ `` scans (4655, 4665, 4714) are O(depth) per character and become a counter.
 
 ### Deliberately not done
 
@@ -206,7 +214,7 @@ Every step runs all of P1–P6 and puts the table in its pull request:
   - Refused before, accepted now, bash silent: also a failure, unless the operator accepts the class in the pull request and the docstring's "Refused although harmless" entry is removed with it.
   - A crash is a failure.
 - **P3, repository.** `audit` gives 0 findings and 0 stale entries; per body, the set of used entries is identical.
-- **P4, interpreter detection.** A committed grid of heredoc openers (interpreter × delimiter spelling × redirect × position, at least the 9360 forms of #640's review). `logical_lines` must give the same `lang`, `dest`, `origin`, `expands`, `piped`, `fd_logged`, `summary` per unit under every reading.
+- **P4, interpreter detection.** Lines 5172–5179 take a `re.Match` (`match.start()`, `match.group(1)`, `match.group(2)`), so step 10 has to hand them an object with that interface. Step 2 changes which lines join under `BASH_JOINS`; a P4 difference that comes only from such a join is listed with bash's reading and doesn't stop the step, every other difference does. A committed grid of heredoc openers (interpreter × delimiter spelling × redirect × position, at least the 9360 forms of #640's review). `logical_lines` must give the same `lang`, `dest`, `origin`, `expands`, `piped`, `fd_logged`, `summary` per unit under every reading.
 - **P5, suite and time.** Full suite green; the docstring's time-bound examples timed old against new, none more than 1.5 times slower.
 - **P6.** The lexer invariants.
 
@@ -215,7 +223,7 @@ Rollback for every step: revert its one commit. Each step keeps the old public f
 ### Step 0. Harness (no guard change)
 
 - **Scope.** `scripts/tests/masking_differential.py`, with P1–P4 as commands, taking `--old <git ref or path>`; a small `test_masking_differential.py`, wired into `build-static-tests.yaml:201` because `test_ci_wiring.py` requires it; the pinned baseline SHA.
-  - No reusable two-guard runner exists today. `masking_corpus.py --guard` (line 581) takes one guard.
+  - No reusable two-guard runner exists today. `masking_corpus.py --guard` (line 582) takes one guard.
   - `load_guard` (lines 445–452) registers both versions under the same `sys.modules` name; the runner must load them under distinct names.
 - **Verdict change.** None.
 - **Proof.** Self-test: a guard against itself gives 0 differences; a seeded mutant is found.
@@ -223,9 +231,9 @@ Rollback for every step: revert its one commit. Each step keeps the old public f
 
 ### Step 1. Lexer core
 
-- **Scope.** `lex` and `Lexed`; `nested_walk`, `nested_arithmetic_walk`, `nested_quote_walk`, `ansi_quotes_marked` and the `spaces` collection become views. No other consumer.
+- **Scope.** `lex` and `Lexed`; `nested_walk`, `nested_arithmetic_walk`, `nested_quote_walk`, `ansi_quotes_marked` and the `escaped` and `spaces` collections become views. No other consumer.
 - **Verdict change.** None.
-- **Proof.** P1 must be exact identity for `nested_walk` with every argument combination in use (`mark`, `counted`, `upto`, `checkpoint`); P2–P6.
+- **Proof.** P1 must be exact identity for `nested_walk` with every argument combination in use (`mark`, `counted`, `upto`, `checkpoint`, `escaped`, `spaces`); P2–P6. If the two `escaped` readings can't both be views of one `Lexed`, the step stops and the choice goes to the operator with bash's output for each differing text; "Verdict change: None" holds only if they can.
 - **Size.** +450 / −300.
 
 ### Step 2. `open_at_end`, `ansi_escapes_blanked`, `_ansi_close`
@@ -273,8 +281,8 @@ In three pull requests by consumer cluster. Both projections keep offsets, so th
 
 - **8a.** Redirect readers: `destination`, `writes_summary`, `redirects_to_std_stream`, `stderr_to_stdout`, `closer_streams`, `heredoc_reading`, `fd_variables_blanked`.
 - **8b.** Statement splitting: `statements_of`, `closer_fed`, `fed_statement_end`, `_logged_prints`, and through them `blocks_of`, `Checks`, `Holding`.
-- **8c.** Words: `shell_words`, `_print_word_texts`, `cat_stages`, `runs_eval`, `assignments`, `Bindings`. Then delete `_unquoted` and the `ANSI_MARKS` reading (`marks_quotes` 12790, `as_written` 4891, `ANSI_QUOTE`).
-- **Verdict change.** This is the risky step. The 356 measured texts all hinge on `$'…\'…'`, where the old reading inverts quoting for the rest of the line. Today the misreading is one of the unioned readings, so removing it can remove refusals. Bash decides. If any class is refused before and accepted after, the consumer keeps a refusal keyed on a token the lexer itself emits (an escaped quote in a `$'` span on a line that prints a value), not a second reader. `${…}` contents become a context (`python3 - ${X:-a|b}`; the test file pins such forms near line 2990).
+- **8c.** Words: `shell_words`, `_print_word_texts`, `cat_stages`, `runs_eval`, `assignments`, `Bindings`. They move to the quote projection here and to `Lexed.commands` in step 9, so they're touched twice; moving them only once means doing step 9 before 8c, which step 9's own review decides. Then delete `_unquoted` and the `ANSI_MARKS` reading (`marks_quotes` 12790, `as_written` 4891, `ANSI_QUOTE`).
+- **Verdict change.** This is the risky step. The 356 measured texts all hinge on `$'…\'…'`, where the old reading inverts quoting for the rest of the line. Today the misreading is one of the unioned readings, so removing it can remove refusals. Bash decides. If any class is refused before and accepted after, the consumer keeps a refusal keyed on what the lexer itself reports (`Lexed.escaped`: an escaped quote in a `$'` span on a line that prints a value), not a second reader. `${…}` contents become a context (`python3 - ${X:-a|b}`; the test file pins such forms near line 2990).
 - **Size.** 8a ±300, 8b ±400, 8c −350.
 
 ### Step 9. Command word and redirect list
@@ -296,7 +304,7 @@ Last because of the #513 history.
 
 - **Scope.**
   - Delete the views kept for rollback.
-  - Add a test that the removed names are gone and that no regex constant embeds a quote grammar.
+  - Add a test that the removed names are gone and that no regex constant embeds a quote grammar. That test fails until the readers listed under "Not yet assigned to a step" are moved or named as kept.
   - Update the docstring ("Not covered," time bounds).
   - Re-evaluate `SUBSTITUTION_DEPTH`, `EXPANSION_DEPTH` and `RECURSION_FRAMES` only if no consumer recurses any more; otherwise leave them.
 - **Proof.** Cumulative P2 of baseline against head. This is criterion 3.
@@ -331,6 +339,23 @@ Two further forms are deferred to "a shared lexer" in the docstring but aren't i
 - `{` alone closed by a `}` inside a line (842–849): stays; it needs statement pairing.
 - A `case` pattern inside `$(` (820–826): closed in step 5.
 
+## Not yet assigned to a step
+
+The inventory names readers that no step moves and that the plan doesn't name as kept. Criterion 2 of the issue isn't shown for them until each has a step or a reason to stay:
+
+- Boundary: `is_comment` (36 sites), `dequoted` (15), `_reads_on_open`, and the regular expressions `RHS`, `DECLARED`, `REF_PIECE`, `ARRAY_LITERAL`.
+- Command word: `names_tee_or_cat`, `SHELL_PRINT`, `print_words`, `piped_openers`, `pipes_into_compound`, `Checker.statement_head`, `Bindings.read_words`, `Bindings.read_command_words`, `statement_codes`, `HIDDEN_OUTPUT`, `check_text`.
+- Redirect target: `STDOUT_REDIRECT`, `LOG_TARGET`, `NUMBERED_STDOUT`, `OTHER_FD_TO_ENV_FILE`.
+
+Step 0 assigns each of them, and the plan is updated in that pull request.
+
+## What the standard proof can't see
+
+- **Forms outside the corpus grammar.** The measurements found classes with one text in 16429, and `$$'` isn't generated at all. Each step adds the forms it reads differently to the corpus before it compares.
+- **Step 9 has no old reader to compare with.** The command-word readers answer different questions, so P1 doesn't apply there and only P2 holds the step.
+- **Errors that depend on the order of reads.** P2 compares body by body, each from a cold cache, which is how the fail-open of #645 stayed hidden. Step 0 adds a run that audits the bodies in a shuffled order in one process and compares with the cold result.
+- **Consumer repositories.** Only this repository's 70 bodies are audited; the guard runs nowhere else today.
+
 ## Risks and stop conditions
 
 **Risks**
@@ -355,7 +380,8 @@ Two further forms are deferred to "a shared lexer" in the docstring but aren't i
 3. **Does criterion 2 cover the Python and Node readers?** Assumed not.
 4. **How wrong is `nested_walk` against bash?** Only reader against reader was measured. Step 0 should add a bash check of span ends before step 1 is trusted.
 5. **Baseline in CI.** Is the differential kept as a hand-run tool with results in the pull request (the precedent of #640 and #645), or is a committed baseline wanted?
-6. **Coverage.** `reusable-python-coverage` runs on this module; its threshold applies to the new code and wasn't read for this plan.
+6. **Review of this plan.** One independent read checked 130 anchors (all hold), the three contradictions below (all hold) and the central claim. Its corrections are worked in above; the corpus counts under "Measured disagreements" weren't recounted, and the timings were about 1.7 times slower on the reviewer's run, with the measured text not recorded.
+7. **Coverage.** `reusable-python-coverage` runs on this module; its threshold applies to the new code and wasn't read for this plan.
 
 ## Where the code contradicts the issue
 
@@ -363,4 +389,4 @@ Two further forms are deferred to "a shared lexer" in the docstring but aren't i
 - **`shell_refs` and `process_substitutions` aren't independent readers** any more; `_outside_single_quotes` is `Checker._outside_single_quotes`.
 - **The reader count is understated.** The issue says "at least twelve," "five" and "four"; the code has about thirty boundary deciders, at least fifteen command-word readers and at least twelve redirect readers.
 - **The `expansions` scanner of #645 isn't a consolidation base.** It's a flat quote toggle; the base is `nested_walk`.
-- **Repository body count.** The bodies of #640 and #645 state 77 and 79 `run:` bodies; `candidate_files`/`bodies_of` give 70 in 31 files at `471c3d3`.
+- **Repository body count.** The bodies of #640 and #645 state 77 and 79 `run:` bodies; `candidate_files`/`bodies_of` give 70, in 20 of the 31 candidate files, at `471c3d3`.
