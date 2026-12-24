@@ -32,7 +32,7 @@ Constraints taken as requirements:
 
 ### Can an existing reader be promoted?
 
-Yes: `nested_walk` (4521–4797). It's the only reader that already does all of the following:
+Yes, as far as its features go: `nested_walk` (4521–4797). Whether its misreads against bash speak against it is an open point (question 4). It's the only reader that already does all of the following:
 
 - carries a context stack in and out (`stack`), which the line-unit model needs;
 - reads every context kind: `'`, `"`, `$'`, a backtick as code, `${`, `$(`, `<(`/`>(`, `((`/`$((`, `$[`, array subscripts, compound assignments, comments (one in a backtick ends at its close, 4714–4720), unquoted-heredoc text (`HEREDOC_CONTEXT`, 4491), `$$'`;
@@ -67,7 +67,7 @@ Columns: (a) quote, (b) comment, (c) substitution or expansion end, (d) heredoc,
 | `open_at_end` | 4157 | a, c | 1 (`continues_line` 4923) | Counts parentheses without quotes inside a substitution (4171–4172): `cat <(echo "a ) $VALUE")` reads as open |
 | `context_walk` (via `context_scan` 4201, `open_contexts` 4184) | 4207 | a, b, c | 15 + 13 | Backtick opaque; no arithmetic |
 | `arithmetic_walk` | 4354 | a, b, c, arithmetic | 2, through `walk_prefix` 4301 | — |
-| `nested_walk` (+ `nested_arithmetic_walk` 4800, `nested_quote_walk` 4807) | 4521 | a, b, c, e, f | 10 | An argument `case` after a reserved word misread (`$(echo until case a)`) |
+| `nested_walk` (+ `nested_arithmetic_walk` 4800, `nested_quote_walk` 4807) | 4521 | a, b, c, e, f | 10 | An argument `case` after a reserved word misread (`$(echo until case a)`), and more found by hand, see "Substitution ends against bash" |
 | `ansi_escapes_blanked` | 4814 | a, c | 1 (`quote_joined` 5053) | Copy of `context_walk`'s machine |
 | `_backticks`, `backtick_closes` | 4321, 4337 | c | 2 | — |
 | `continues_line` | 4897 | b, line continuation | 1 (`joins_next` 4934) | Consumer of the two walkers above |
@@ -165,15 +165,16 @@ python3 scripts/tests/masking_differential.py ends
 | Unique texts | 220419 | 19360 |
 | Substitutions | 141457 | 11376 |
 | Different questions to bash | 99569 | 8534 |
-| Not compared, bash refuses the text | 943 | 67 |
+| Asked with a line end for the `;` of the guard's join | 935 | 66 |
+| Not compared, bash refuses the text | 9 | 1 |
 | Both end it, at different offsets | 0 | 0 |
 | Only bash ends it | 5 | 1 |
 | Only `nested_walk` ends it | 0 | 0 |
-| Time, 8 processes | 28 s and 30 s | 3 s |
+| Time, 8 processes | 30 s | 3 s |
 
-No sample was needed.
+No sample was needed. Of the 141448 compared substitutions, 9603 have no end in either reading, 131840 end at the same offset and 5 differ.
 
-**The one class of difference.** `nested_walk` never closes the substitution because it takes an argument `case` for the compound. After a reserved word the walk expects a command, also where that word is an argument (4543–4546). So it counts a `case` that follows one, redirects between them skipped, and reads the `)` as a pattern's. Short form: `$(echo until case a)`. bash ends it at 20, the walk never does. `$(echo \> case a)` alone reads correctly. All five substitutions of the P1 seeds:
+**The class the corpus finds.** `nested_walk` never closes the substitution because it takes an argument `case` for the compound. After a reserved word the walk expects a command, also where that word is an argument (4543–4546). So it counts a `case` that follows one, redirects between them skipped, and reads the `)` as a pattern's. Short form: `$(echo until case a)`. bash ends it at 20, the walk never does. `$(echo \> case a)` alone reads correctly. All five substitutions of the P1 seeds:
 
 | Text, from the substitution on | Walk | bash |
 |---|---|---|
@@ -183,17 +184,35 @@ No sample was needed.
 | ``<(builtin echo >  f \> until case "`echo $VALUE`")`` | no end | 38 to 88 |
 | `$(echo %s while > f 2>&1 case '$VALUE')` | no end | 89 to 128 |
 
-**The search for the lost `case` text.** `ends --seed 548 --seed 1 --seed 2 --seed 3 --count 2000` finds one text, from seed 548: the fourth row. `scripts/tests/test_masking_differential.py` pins it with the short form. That test fails by design when step 3 fixes the misread.
+**The search for the lost `case` text.** `ends --seed 548 --seed 1 --seed 2 --seed 3 --count 2000` finds one text, from seed 548: the fourth row. `scripts/tests/test_masking_differential.py` pins it with the short form.
+
+**Classes found by hand.** The corpus generates none of these forms, so the zeros in the table say nothing about them. An independent review of F-8 found the first four in minutes, and the tool reports each one:
+
+| Form | Walk | bash | Cause |
+|---|---|---|---|
+| `$(x=1 case y in a) :;; esac)` | 28 | 18 | After an assignment, `case` is a command's name to bash and a reserved word to the walk |
+| `x=$(y=1 case z in a); echo "$VALUE"` | no end | 20 | The same, with no `esac` behind it |
+| `$(>f case x in a) :;; esac)` | 27 | 17 | The same after a redirect. bash ends it there and then fails on it at run time |
+| `$(case x in esac) echo;; esac)` | 30 | 17 | The walk doesn't see the `esac` right after `in`, so the `case` stays open |
+| ``"`echo \"$(echo \")\")\"`"`` | 19 | 22 | In a double-quoted backtick bash takes the backslash off `\"` before it reads the text |
+
+In the first four, the walk takes text behind the real end for the inside of the substitution. In the last one it takes the inside for text behind the end. More classes may exist: a corpus can't count a form it doesn't generate, and nobody has searched for them systematically.
+
+These forms get generators in `masking_corpus.py` before **step 3** fixes them. `scripts/tests/test_masking_differential.py` pins each of them, and the class the corpus finds, as known misreads. Each test fails by design once its misread is fixed.
 
 **What the probe doesn't see.**
 
 - A substitution that bash opens and `nested_walk` doesn't, and one that the walk opens where bash reads text, such as in a comment. Only ends are compared, not starts.
-- The 943 substitutions that bash refuses for their syntax. 935 of them start with `$(;`: the guard's join puts a `;` where the body has a line end, so bash never reads that text.
-- The effect of the text around a substitution. Only a backtick around it counts: bash takes backslashes out of its text first, and the probe does the same. It takes `\"` out only where the backtick stands directly in double quotes.
-- Forms outside the corpus. One is a known misread: ``"`echo \"$(echo \")\")\"`"``. The walk ends the `$(` at 19, bash at 22, because in a double-quoted backtick bash takes the backslash off `\"` before it reads the text. Found by hand, no corpus text has it; only 66 of the 141457 substitutions stand in a backtick at all.
+- The 9 substitutions that bash refuses for their syntax. For 935 others that start with `$(;`, the tool gives bash a line end in place of the `;`: the guard's join put it there, and bash would refuse it. One of the 935 is among the 9.
+- The effect of the text around a substitution. Only a backtick around it counts: bash takes backslashes out of its text first, and the probe does the same. It takes `\"` out only where the backtick stands directly in double quotes. Only 66 of the 141457 substitutions stand in a backtick at all.
 - Other versions of bash. Only 5.3.9 was asked.
 
-**For the maintainer.** 5 of 140514 compared ends differ, in one class with a known cause. As far as ends go, the measurement doesn't speak against promoting `nested_walk`; starts weren't compared. The two misreads need a fix or a decision before it becomes the only reader: the `case` one has step 3, the double-quoted backtick has no step yet. That one is proposed for step 3 too, with a corpus form added first.
+**Open point for the maintainer: is `nested_walk` still the right base?** This plan doesn't decide it here. The evidence:
+
+- **For it.** On the corpus, 5 of 141448 compared ends differ. All known misreads but one concern when `case` and `esac` are reserved words, and the other one concerns a backslash in a backtick. `substitutions`, the reader it would replace, ends the four `case` forms where bash does, but it ends the plain `$(case a in a) :;; esac)` at the pattern's `)`, at 14 instead of 24.
+- **Against it.** A short search by hand found classes that five seeds of 20000 bodies don't show, so the small corpus number isn't a measure of how often the walk is wrong. As the only reader, the walk would take a command behind the real end for a part of the substitution. `: $(y=1 case z in a); echo "$VALUE"` prints the value in bash. Today's guard refuses that body, so it's no gap now.
+- **Not known.** Starts weren't compared, and no one looked for further classes.
+- **Order of steps.** Step 2 already reads what the lexer reports as open at a line's end, and the misreads change that. If `nested_walk` stays the base, fixing them before step 2 is an option.
 
 ## Lexer interface
 
@@ -297,7 +316,7 @@ One call site each. First because this is the largest measured disagreement (953
 ### Step 3. `context_walk` family
 
 - **Scope.** `context_scan`, `open_contexts`, `arithmetic_walk`, `walk_prefix`, `scan_prefix`, `_walk_checkpoints`, `_scan_checkpoints`, `_backticks`, `backtick_closes`, `_stray_marks`; 28 call sites.
-- **Verdict change.** The three walkers differ by design (backtick opaque or code; arithmetic or not), and the stray readings are defined by which walker is asked. Each reading keeps its filter, so the expectation is none. P1 will show the residue (3 `${` texts, 1 `case` text). The `case` misread of `nested_walk` is fixed here with bash as judge; the pinned test in `test_masking_differential.py` goes with it. Proposed for the same step: the double-quoted backtick (see "Substitution ends against bash").
+- **Verdict change.** The three walkers differ by design (backtick opaque or code; arithmetic or not), and the stray readings are defined by which walker is asked. Each reading keeps its filter, so the expectation is none. P1 will show the residue (3 `${` texts, 1 `case` text). The `case` misreads of `nested_walk` are fixed here with bash as judge, and so is the double-quoted backtick (proposed; see "Substitution ends against bash"). Before that, `masking_corpus.py` gets generators for all these forms. The pinned tests in `test_masking_differential.py` go with the fix.
 - **Size.** −350.
 
 ### Step 4. Comment start
@@ -414,13 +433,13 @@ The first version of this plan listed these readers as "Not yet assigned to a st
 | `SHELL_PRINT` | Step 9 | A regular expression for "a command starts here," which is `Word.first` |
 | `print_words` | Step 9 | Words come from `Command.words`. The rule "any word named `echo`" stays |
 | `piped_openers` | Stays | Counts groups opened after a pipe with `segment_role`, which stays. Its input changes in 8b |
-| `pipes_into_compound` | Stays | Asks only whether a stage starts with a compound's opener, and errs to the log. Its input changes in 8b |
+| `pipes_into_compound` | Step 9, the rule stays | Splits a stage at blanks and skips `!` and `time` to find its first word, which `Command.words` holds. The rule "a compound's opener keeps the print on the log" is policy. Its input changes in 8b |
 | `Checker.statement_head` | Step 9 | Splits at blanks without quotes, so `x="a b" echo` has the head `b"`. It becomes the first word of a `Command` that isn't an assignment |
 | `Bindings.read_words` | Step 9 | Takes the word list of `shell_words` and `without_redirects`, and both go there. Which words bind a name stays policy |
 | `Bindings.read_command_words` | Step 9 | Finds the command word after prefixes and assignments on its own |
 | `statement_codes` | Step 9 | Built from `shell_words`, `without_redirects` and `word_value`, which all go there |
 | `HIDDEN_OUTPUT` | Stays | Holds no quote grammar and errs to the log. It also finds a `coproc` that the line join tore apart, which no lexer word shows. Its input changes in 8b |
-| `check_text` | Stays | Policy: which statements run nothing (`NO_OP`). Its shell part reads through `code_of` (step 4) and `statements_of` (8b); its Python and Node part is out of scope |
+| `check_text` | Step 9, the rule stays | Finds the command word on its own (5465–5475): splits at blanks, skips `KEYWORDS` and `time -p --`, cuts at a redirect. That becomes the first word of a `Command`. Which commands run nothing (`NO_OP`) is policy and stays. Before that, `code_of` (step 4) and `statements_of` (8b) change its input. Its Python and Node part is out of scope |
 
 ### Redirect target
 
@@ -462,7 +481,7 @@ Questions 1, 3 and 5 are decided by the operator (nolte/gh-plumbing#641, comment
 1. **Decided: "refused before, accepted now, bash silent" fails a step**, unless its class is accepted explicitly in that step's pull request.
 2. **Exact spellings** of the last two rows of the forms table. Still open; it doesn't block step 1.
 3. **Decided: criterion 2 of #641 covers shell readers only.** The Python and Node readers are out of scope.
-4. **Closed: how wrong is `nested_walk` against bash?** 5 of 140514 compared substitution ends differ, in one class. See "Substitution ends against bash," with what the probe doesn't see.
+4. **Measured in part, still open: how wrong is `nested_walk` against bash?** On the corpus, 5 of 141448 compared substitution ends differ, in one class. By hand, more misreads turned up in forms the corpus doesn't generate: `case` after an assignment or a redirect, `in esac)`, and `\"` in a double-quoted backtick. So the corpus number holds for its forms only, and starts weren't compared. **For the maintainer to decide before step 1:** whether `nested_walk` stays the base. "Substitution ends against bash" has the evidence both ways.
 5. **Decided: the differential is run by hand** against the baseline pinned by SHA (`455d96c`), with the result table in the pull request. CI holds no committed result baseline.
 6. **Review of this plan.** One independent read checked 130 anchors at `471c3d3` (all hold), the three contradictions below (all hold) and the central claim. Its corrections are worked in above; the corpus counts under "Measured disagreements" weren't recounted, and the timings were about 1.7 times slower on the reviewer's run, with the measured text not recorded. The anchors were moved to `455d96c` for F-8 by a line match of the two versions: every anchored line has the same text in both, except the end of the time-bound examples (1330), which #648 rewrote.
 7. **Closed: no coverage threshold is in force** for new code in `scripts/`. `fail-under` in `.github/workflows/reusable-python-coverage.yaml:39-45` defaults to 0, which turns the gate off, and the caller, `.github/workflows/build-static-tests.yaml:199-205`, sets none. The first version of this plan assumed a threshold. Coverage is reported, and no step fails on it.
