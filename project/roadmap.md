@@ -131,7 +131,7 @@ detail: fine
 outcomes: [O-4]
 target_sprint: 3
 mvp: false
-status: proposed
+status: active
 ```
 
 Every shell reader in `scripts/workflow_command_masking.py` takes quote, comment,
