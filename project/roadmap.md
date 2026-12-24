@@ -135,7 +135,7 @@ status: proposed
 ```
 
 Every shell reader in `scripts/workflow_command_masking.py` takes quote, comment,
-substitution and heredoc boundaries, the command word and the redirect list from
+substitution and here-document boundaries, the command word and the redirect list from
 one lexer, so a masking fix no longer corrects one reader while another keeps the
 same misreading. The move runs in twelve steps, one pull request each, and no
 verdict gets weaker on the way. Steps and proof per step:
