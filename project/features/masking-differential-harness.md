@@ -89,14 +89,17 @@ the first three and adds the run of two guards. Resolution: proceed.
 **Prior art: the self-test pattern.** Established:
 `test_workflow_command_masking_bash.py:165-173` proves a comparison with a stub
 guard, and lines 19–20 give the module 17 to 21 seconds with a ceiling of 30.
-The new test file joins the same job and shares that budget. Resolution:
-proceed.
+The new test file joins the same job, which sets no time limit of its own.
+Resolution: proceed.
 
 **Drift: the plan's P1 and P4 scope is wider than the criteria say.**
 Established: the plan asks for lines, units of every reading and substitution
 bodies of every level (211) and for P4 under every reading (217). The
 description names the seeds and sizes; the text kinds and "every reading" are
-taken from the plan, not restated as criteria. Resolution: proceed.
+taken from the plan, not restated as criteria. The same holds for P3's "0
+findings and 0 stale entries" (216), which is what the command prints for this
+repository, and for the plan's "committed grid" (217), which here is committed
+code that generates the grid. Resolution: proceed.
 
 **Drift: some criteria hold more than one check.** Established:
 acceptance-3, acceptance-5, acceptance-6 and acceptance-7 each carry two or three checks. Splitting them

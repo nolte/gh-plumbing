@@ -50,7 +50,7 @@ changes with it, because step 0 is now two features.
 - [ ] **acceptance-2** The plan states as decided: a body refused before, accepted now and silent in bash fails a step unless its class is accepted in that step's pull request; criterion 2 of #641 covers shell readers only; the differential is run by hand against a pinned baseline, with no result baseline in CI.
 - [ ] **acceptance-3** The plan names the baseline commit that every step compares against, and its line anchors hold at that commit.
 - [ ] **acceptance-4** For every corpus text of the P1 seeds, the plan's result section lists the substitutions that `nested_walk` and bash end at different offsets, with the probe that made bash's end observable.
-- [ ] **acceptance-5** The text on which `nested_walk` takes an argument `case` after `\>` for a compound is pinned as a test text, or the plan records the seeds searched without finding it.
+- [ ] **acceptance-5** The text on which `nested_walk` takes an argument `case` after `\>` for a compound is pinned as a test text, or the plan records that seeds 548, 1, 2 and 3 at 2000 bodies each, the seeds of its own measurement, were searched without finding it.
 - [ ] **acceptance-6** The plan states the coverage threshold that applies to new code in `scripts/`, closing its open question 7.
 
 ## Test hooks
@@ -103,7 +103,11 @@ Established with git, not by the reviewer: between `471c3d3` and `8074950`, only
   promoting it isn't the right base. That reopens the plan's first design
   decision before step 1.
 - The `case` text was seen once in 16429 texts and wasn't kept; the search may
-  not find it again.
+  not find it again. It came from seeds 548, 1, 2 and 3, of which only 548 is
+  among the P1 seeds.
+- The exact spellings of the last two rows of the plan's forms table (its open
+  question 2) stay open. No criterion here covers them; they matter for the
+  fourth acceptance criterion of #641, not for step 1.
 
 ## References
 
