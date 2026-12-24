@@ -32,7 +32,7 @@ Constraints taken as requirements:
 
 ### Can an existing reader be promoted?
 
-Yes, as far as its features go: `nested_walk` (4521–4797). Whether its misreads against bash speak against it is an open point (question 4). It's the only reader that already does all of the following:
+Yes, as far as its features go: `nested_walk` (4521–4797). Its misreads against bash leave open whether it stays the base (question 4). It's the only reader that already does all of the following:
 
 - carries a context stack in and out (`stack`), which the line-unit model needs;
 - reads every context kind: `'`, `"`, `$'`, a backtick as code, `${`, `$(`, `<(`/`>(`, `((`/`$((`, `$[`, array subscripts, compound assignments, comments (one in a backtick ends at its close, 4714–4720), unquoted-heredoc text (`HEREDOC_CONTEXT`, 4491), `$$'`;
@@ -203,7 +203,7 @@ These forms get generators in `masking_corpus.py` before **step 3** fixes them. 
 **What the probe doesn't see.**
 
 - A substitution that bash opens and `nested_walk` doesn't, and one that the walk opens where bash reads text, such as in a comment. Only ends are compared, not starts.
-- The 9 substitutions that bash refuses for their syntax. For 935 others that start with `$(;`, the tool gives bash a line end in place of the `;`: the guard's join put it there, and bash would refuse it. One of the 935 is among the 9.
+- The 9 substitutions that bash refuses for their syntax. 935 substitutions start with `$(;`, where the guard's join put a `;` for the body's line end. bash would refuse them all, so the tool gives it the line end back; one of them is refused all the same and is among the 9.
 - The effect of the text around a substitution. Only a backtick around it counts: bash takes backslashes out of its text first, and the probe does the same. It takes `\"` out only where the backtick stands directly in double quotes. Only 66 of the 141457 substitutions stand in a backtick at all.
 - Other versions of bash. Only 5.3.9 was asked.
 
