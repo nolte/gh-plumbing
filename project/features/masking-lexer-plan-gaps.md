@@ -76,11 +76,11 @@ changes with it, because step 0 is now two features.
 ## Test hooks
 
 - **acceptance-1**: manual read of the plan's inventory against its steps, the section "Readers the steps didn't name" gives each of the 22 readers a step or a reason, as proposals; passing
-- **acceptance-2**: manual read of the plan's "Open questions" section against nolte/gh-plumbing#641, comment of 2026-12-24, open questions 1, 3 and 5 read "Decided"; passing
+- **acceptance-2**: manual read of the plan's "Open questions" section against nolte/gh-plumbing#641, comment of 2026-12-24, open questions 1, 3 and 5 are marked decided; passing
 - **acceptance-3**: `git show <baseline>:scripts/workflow_command_masking.py` at a sample of the plan's anchors, baseline `455d96c`; eight anchors sampled on 2026-12-25, all hold; passing
 - **acceptance-4**: hand run of the span-end command this feature adds to `scripts/tests/masking_differential.py`, result table in the plan, `ends` over the five P1 seeds at 20000 bodies, 141457 substitutions, 5 differ; table and probe under "Substitution ends against bash"; passing
 - **acceptance-5**: the pinned text in `scripts/tests/test_masking_differential.py`, or the plan's record of the search, found in seed 548 and pinned; passing
-- **acceptance-6**: manual read of the plan against `fail-under` in `.github/workflows/reusable-python-coverage.yaml` and its caller in `build-static-tests.yaml`, open question 7 reads "Closed", no threshold in force; passing
+- **acceptance-6**: manual read of the plan against `fail-under` in `.github/workflows/reusable-python-coverage.yaml` and its caller in `build-static-tests.yaml`, open question 7 is closed with no threshold in force; passing
 
 ## Consistency notes
 
