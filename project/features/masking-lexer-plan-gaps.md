@@ -1,11 +1,11 @@
 ---
 id: F-8
 title: Plan gaps closed before the lexer core of the masking guard
-status: in_progress
+status: done
 roadmap_item: R-6
 sprint: 3
 created: 2026-12-24
-ended: null
+ended: 2026-12-25
 verifies_sprint_value: null
 consistency_check:
   performed_at: 2026-12-24
@@ -66,21 +66,21 @@ changes with it, because step 0 is now two features.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** The plan gives every reader listed under "Not yet assigned to a step" either a step or a reason to stay as it is.
-- [ ] **acceptance-2** The plan states as decided: a body refused before, accepted now and silent in bash fails a step unless its class is accepted in that step's pull request; criterion 2 of #641 covers shell readers only; the differential is run by hand against a pinned baseline, with no result baseline in CI.
-- [ ] **acceptance-3** The plan names the baseline commit that every step compares against, and its line anchors hold at that commit.
-- [ ] **acceptance-4** For every corpus text of the P1 seeds, the plan's result section lists the substitutions that `nested_walk` and bash end at different offsets, with the probe that made bash's end observable.
-- [ ] **acceptance-5** The text on which `nested_walk` takes an argument `case` after `\>` for a compound is pinned as a test text, or the plan records that seeds 548, 1, 2 and 3 at 2000 bodies each, the seeds of its own measurement, were searched without finding it.
-- [ ] **acceptance-6** The plan states the coverage threshold that applies to new code in `scripts/`, closing its open question 7.
+- [x] **acceptance-1** The plan gives every reader listed under "Not yet assigned to a step" either a step or a reason to stay as it is.
+- [x] **acceptance-2** The plan states as decided: a body refused before, accepted now and silent in bash fails a step unless its class is accepted in that step's pull request; criterion 2 of #641 covers shell readers only; the differential is run by hand against a pinned baseline, with no result baseline in CI.
+- [x] **acceptance-3** The plan names the baseline commit that every step compares against, and its line anchors hold at that commit.
+- [x] **acceptance-4** For every corpus text of the P1 seeds, the plan's result section lists the substitutions that `nested_walk` and bash end at different offsets, with the probe that made bash's end observable.
+- [x] **acceptance-5** The text on which `nested_walk` takes an argument `case` after `\>` for a compound is pinned as a test text, or the plan records that seeds 548, 1, 2 and 3 at 2000 bodies each, the seeds of its own measurement, were searched without finding it.
+- [x] **acceptance-6** The plan states the coverage threshold that applies to new code in `scripts/`, closing its open question 7.
 
 ## Test hooks
 
-- **acceptance-1**: manual read of the plan's inventory against its steps; pending
-- **acceptance-2**: manual read of the plan's "Open questions" section against nolte/gh-plumbing#641, comment of 2026-12-24; pending
-- **acceptance-3**: `git show <baseline>:scripts/workflow_command_masking.py` at a sample of the plan's anchors; pending
-- **acceptance-4**: hand run of the span-end command this feature adds to `scripts/tests/masking_differential.py`, result table in the plan; pending
-- **acceptance-5**: the pinned text in `scripts/tests/test_masking_differential.py`, or the plan's record of the search; pending
-- **acceptance-6**: manual read of the plan against `fail-under` in `.github/workflows/reusable-python-coverage.yaml` and its caller in `build-static-tests.yaml`; pending
+- **acceptance-1**: manual read of the plan's inventory against its steps, the section "Readers the steps didn't name" gives each of the 22 readers a step or a reason, as proposals; passing
+- **acceptance-2**: manual read of the plan's "Open questions" section against nolte/gh-plumbing#641, comment of 2026-12-24, open questions 1, 3 and 5 are marked decided; passing
+- **acceptance-3**: `git show <baseline>:scripts/workflow_command_masking.py` at a sample of the plan's anchors, baseline `455d96c`; eight anchors sampled on 2026-12-25, all hold; passing
+- **acceptance-4**: hand run of the span-end command this feature adds to `scripts/tests/masking_differential.py`, result table in the plan, `ends` over the five P1 seeds at 20000 bodies, 141457 substitutions, 5 differ; table and probe under "Substitution ends against bash"; passing
+- **acceptance-5**: the pinned text in `scripts/tests/test_masking_differential.py`, or the plan's record of the search, found in seed 548 and pinned; passing
+- **acceptance-6**: manual read of the plan against `fail-under` in `.github/workflows/reusable-python-coverage.yaml` and its caller in `build-static-tests.yaml`, open question 7 is closed with no threshold in force; passing
 
 ## Consistency notes
 
