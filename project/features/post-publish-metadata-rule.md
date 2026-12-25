@@ -3,7 +3,7 @@ id: F-4
 title: Best-practices rule against post-publish release rewrites
 status: ready
 roadmap_item: R-4
-sprint: null
+sprint: 4
 created: 2026-11-15
 ended: null
 verifies_sprint_value: null
@@ -19,6 +19,18 @@ consistency_check:
       target: spec/project/github-actions-best-practices/en.md §J
       resolution: proceed
       evidence: "github-actions-best-practices/en.md:34 (draft-to-published owned by release-automation), :114 (MUST NOT restate rules owned by continuous-delivery/release-automation)"
+    - kind: drift
+      target: claude-shared spec/project/continuous-delivery/en.md §B
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: continuous-delivery/en.md:54-55 (same bytes under a version reference, no overwrite in place) names artifact bytes, not body, name, or flags; release-automation/en.md:49 is the nearest rule for those; github-actions-best-practices/en.md:114"
+    - kind: prior-art
+      target: claude-shared spec/project/project-structure/en.md:52
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: project-structure/en.md:52 (MAY: packaging workflow on release published that uploads via gh release upload); branching-model/en.md:66 (SHOULD: such a workflow)"
+    - kind: drift
+      target: claude-shared spec/project/github-actions-best-practices/en.md:169
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: github-actions-best-practices/en.md:169 (a load-bearing rule rests on three independent sources or carries an Unverified marker); spec/claude/research-triangulate/en.md:72, :112"
 ---
 
 ## Description
@@ -66,6 +78,34 @@ the rule is phrased as a platform binding, which acceptance-1 requires.
 `release-automation` was rejected as a home because its Non-Goal (`:24`)
 excludes post-publish packaging; `continuous-delivery` was rejected because it
 is tool-independent. Resolution: proceed.
+
+**Re-run of 2026-12-25 (the feature moves into sprint 4).** Read against
+`nolte/claude-shared` at `dc53bab`. Both findings of 2026-11-15 stand and their
+anchors still point at what they claim. No finding is an overlap or a
+duplication. Three findings are new:
+
+- **Drift: `continuous-delivery` §B covers bytes, not metadata.** Established:
+  `continuous-delivery/en.md:54-55` says a version reference resolves to the same
+  bytes and a version isn't overwritten in place. Replacing an asset with
+  `--clobber` falls under it. The release body, the name, and the draft and
+  prerelease flags don't; the nearest rule for those is
+  `release-automation/en.md:49`, scoped to the publish workflow. The reading that
+  the body isn't content under a version reference is the reviewer's, not the
+  specification's wording. Resolution: proceed; the specification change says
+  which half of the rule binds §B and which half binds `release-automation`.
+  `acceptance-1` keeps its wording.
+- **Prior art: the corpus already allows the upload after publish.**
+  Established: `project-structure/en.md:52` and `branching-model/en.md:66` name a
+  packaging workflow on a published release that uploads through
+  `gh release upload`. Neither mentions `--clobber` or metadata. The search of
+  2026-11-15 missed them. Resolution: proceed; the new rule references both.
+- **Drift: the sourcing rule of the target specification.** Established:
+  `github-actions-best-practices/en.md:169` asks for three independent sources
+  or an explicit marker on a load-bearing rule. `acceptance-4` asks for one
+  origin, the vale-style releases. Unestablished: which step emptied the bodies
+  of v0.1.14 to v0.1.17; reading the vale-style workflow history at those tags
+  would settle it, and this run didn't. Resolution: proceed; the specification
+  change brings the sources or the marker.
 
 ## Risks
 
