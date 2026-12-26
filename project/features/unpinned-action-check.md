@@ -1,7 +1,7 @@
 ---
 id: F-3
 title: Refuse non-digest-pinned actions in the shared `actionlint` check
-status: ready
+status: in_progress
 roadmap_item: R-4
 sprint: 4
 created: 2026-11-15
