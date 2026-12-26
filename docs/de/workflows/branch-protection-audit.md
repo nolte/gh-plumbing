@@ -34,7 +34,7 @@ jobs:
   audit:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-branch-protection-audit.yaml@<tag-oder-commit-sha>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-branch-protection-audit.yaml@<full-commit-sha> # <release-tag>
     with:
       repos: ""
       branch: develop

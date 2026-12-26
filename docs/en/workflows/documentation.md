@@ -16,7 +16,7 @@ on:
 
 jobs:
   deliver_docs:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-mkdocs.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-mkdocs.yaml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```

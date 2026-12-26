@@ -6,14 +6,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `gh-plumbing` is a **configuration-only** repository (no application code). It centralizes two kinds of assets so downstream GitHub projects can consume them and avoid boilerplate:
 
-1. **Reusable GitHub Actions workflows** — `.github/workflows/reusable-*.y{a}ml`, called from other repos via `uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<tag or commit SHA>`. Downstream repos pin a release tag or a commit, not `@develop`; a workflow change reaches a consumer only when it bumps that pin.
+1. **Reusable GitHub Actions workflows** — `.github/workflows/reusable-*.y{a}ml`, called from other repos via `uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<full-commit-sha> # <release-tag>`. Downstream repos pin the commit digest of a release with its tag in a trailing comment, not a bare tag or `@develop`; a workflow change reaches a consumer only when it bumps that pin.
 2. **Shared Probot / tool configurations** — `.github/commons-*.yml` (consumed via Probot's `_extends:` mechanism) and `renovate-configs/common.json` (consumed via `github>nolte/gh-plumbing//renovate-configs/common`).
 
 Changes here propagate automatically to every repo that references them. Treat every edit as a public API change.
 
 ## Branching & release flow
 
-- Default branch is **`develop`** — all reusable workflows self-reference `@develop` (see `build-static-tests.yaml`, `release-cd-refresh-master.yml`).
+- Default branch is **`develop`** — this repository's own caller workflows reference the reusables by local path (`uses: ./.github/workflows/reusable-<name>.yaml`, see `build-static-tests.yaml`, `release-cd-refresh-master.yml`), so a pull request tests the workflows it changes.
 - `master` is **auto-refreshed on every published release** by `reusable-release-cd-refresh-master.yml` (merges the release tag into master). Do not commit to `master` directly; it always represents the latest release.
 - `release-drafter` maintains the draft changelog as PRs land on `develop`.
 - Branch protection (per `commons-settings.yml`) requires the `static / Static CI Tests` check on `develop`.

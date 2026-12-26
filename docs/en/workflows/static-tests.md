@@ -16,7 +16,7 @@ on:
 
 jobs:
   static:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<full-commit-sha> # <release-tag>
 ```
 
 !!! tip "Required status check"
@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: read
       statuses: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-fork-guard.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-fork-guard.yaml@<full-commit-sha> # <release-tag>
 ```
 
 The workflow posts its verdict as the commit status `fork-guard`, and that status is the context to require. The check fails when the pull request comes from a fork and adds, changes, removes, or renames a protected path. By default those are `.github/*`, `scripts/*`, `actions/*`, the Taskfile and `taskfiles/*`, `.pre-commit-config.yaml`, any `requirements*.txt`, the pytest and coverage configuration files, and `mkdocs.yml`. Pass `protected-paths` to replace the list. Each line is a bash pattern, and `*` also matches `/`. A pull request from a branch of the same repository passes. To land a legitimate fork change to a protected path, a maintainer re-pushes it to a branch of the repository.
@@ -94,7 +94,7 @@ Create the token on a dedicated Docker ID used only by CI (a bot account), not a
 ```yaml title=".github/workflows/build-static-tests.yaml"
 jobs:
   static:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<full-commit-sha> # <release-tag>
     with:
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
@@ -121,7 +121,7 @@ jobs:
   actionlint:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-actionlint.yaml@<commit digest> # <tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-actionlint.yaml@<full-commit-sha> # <release-tag>
 ```
 
 ### Digest check
@@ -134,15 +134,15 @@ To fix a finding, pin the commit the tag points to and name the tag in a trailin
 
 ```yaml
 # refused
-- uses: actions/checkout@<tag>
+- uses: actions/checkout@<release-tag>
 # accepted
-- uses: actions/checkout@<commit digest> # <tag>
+- uses: actions/checkout@<full-commit-sha> # <release-tag>
 ```
 
-`git ls-remote https://github.com/actions/checkout '<tag>' '<tag>^{}'` prints the digest. If it prints two lines, take the one that ends in `^{}`.
+`git ls-remote https://github.com/actions/checkout '<release-tag>' '<release-tag>^{}'` prints the digest. If it prints two lines, take the one that ends in `^{}`.
 
 !!! warning "What the check doesn't cover"
-    The check doesn't read submodules and skips `docker://` references. It also doesn't look inside third-party actions: an action you pin by digest can itself call another action by tag. A reference with two `@` signs, such as `owner/action@<tag>@<commit digest>`, passes, because `zizmor` reads only the text after the last one. A pull request can also change the calling workflow itself, for example its pin or the whole job.
+    The check doesn't read submodules and skips `docker://` references. It also doesn't look inside third-party actions: an action you pin by digest can itself call another action by tag. A reference with two `@` signs, such as `owner/action@<release-tag>@<full-commit-sha>`, passes, because `zizmor` reads only the text after the last one. A pull request can also change the calling workflow itself, for example its pin or the whole job.
 
 !!! info "A file the check can't read fails the job"
     If [`zizmor`](https://docs.zizmor.sh/) can't read a workflow or action file, the job fails with `zizmor could not check the workflow and action files` instead of skipping the file. Rename or move a file named `action.yml` or `action.yaml` that isn't a GitHub action, and make every workflow file valid YAML that GitHub accepts.
@@ -161,7 +161,7 @@ jobs:
   shellcheck:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<full-commit-sha> # <release-tag>
 ```
 
 | Input | Default | Purpose |
@@ -182,12 +182,12 @@ jobs:
   shellcheck:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<full-commit-sha> # <release-tag>
   publish:
     needs: shellcheck
     permissions:
       contents: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<full-commit-sha> # <release-tag>
 ```
 
 !!! info "Scripts in workflow files"
@@ -211,7 +211,7 @@ jobs:
   terraform-checks:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-terraform-checks.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-terraform-checks.yaml@<full-commit-sha> # <release-tag>
     with:
       working_directory: terraform/my-module
 ```
@@ -239,7 +239,7 @@ jobs:
   tflint:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-tf-lint.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-tf-lint.yaml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```

@@ -37,7 +37,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-archive.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-archive.yml@<full-commit-sha> # <release-tag>
     with:
       tag: ${{ inputs.tag }}
       task-target: build
@@ -49,7 +49,7 @@ jobs:
     needs: archive
     permissions:
       contents: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<full-commit-sha> # <release-tag>
     with:
       tag: ${{ needs.archive.outputs.tag }}
       expected-target-sha: ${{ needs.archive.outputs.target-sha }}

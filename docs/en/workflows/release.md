@@ -22,7 +22,7 @@ on:
 
 jobs:
   update_release_draft:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -30,7 +30,7 @@ jobs:
 A repository without a published release needs a comparison baseline. release-drafter v8 lists the changes since the last published release, and without one it writes `* No changes` and logs `A previous (published) release is required to find changes`. Pass `from` with a ref to compare against, usually the root commit (`git rev-list --max-parents=0 HEAD`):
 
 ```yaml title=".github/workflows/release-drafter.yml"
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<full-commit-sha> # <release-tag>
     with:
       from: <root commit SHA>
 ```
@@ -82,7 +82,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter-autolabel.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter-autolabel.yml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -143,7 +143,7 @@ on:
 
 jobs:
   publish:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<full-commit-sha> # <release-tag>
     with:
       tag: ${{ inputs.tag }}
       dry_run: ${{ inputs.dry_run }}
@@ -199,7 +199,7 @@ on:
 
 jobs:
   refresh_presentation_branch:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-cd-refresh-master.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-cd-refresh-master.yml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```

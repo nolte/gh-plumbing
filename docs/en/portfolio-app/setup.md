@@ -165,7 +165,7 @@ on:
 
 jobs:
   automerge:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-automerge.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-automerge.yaml@<full-commit-sha> # <release-tag>
     with:
       app-id: ${{ vars.PORTFOLIO_APP_ID }}
     secrets:

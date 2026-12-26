@@ -46,15 +46,15 @@ on:
 
 jobs:
   static:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<full-commit-sha> # <release-tag>
 ```
 
 Keep the `pull_request` trigger: without it, a pull request from a fork never reports the required check. See [Static tests](../workflows/static-tests.md).
 
 !!! note "Reference selection"
-    - `@develop` always tracks the latest changes. Recommended for internal repositories that follow this project.
-    - `@vX.Y.Z` pins to a released version. Recommended when you need reproducibility.
-    - `@master` refreshes automatically on every published release and mirrors the latest release tag.
+    - Pin the 40-character commit digest of a release and name its tag in a trailing comment, as the example shows. This is the form `reusable-actionlint.yaml` accepts for a reference into another repository.
+    - A bare tag such as `@vX.Y.Z` can be moved to other code after your review, so the check refuses it.
+    - A branch such as `@develop` or `@master` changes under you with every merge or release. Don't reference one.
 
 ---
 
