@@ -9,6 +9,13 @@ name: Reusable — Workflow Lint
 # actionlint also catches what GitHub's own validation does not: invalid
 # expression contexts, unknown `uses:` shapes, shell problems in `run:` blocks
 # via shellcheck, and type errors in inputs.
+#
+# A second check refuses every external `uses:` reference that isn't pinned to
+# a 40-character commit digest: a tag or branch can move to other code after
+# review. It runs zizmor's `unpinned-uses` audit and knows no exemption, not
+# for `actions/*`, `github/*` or `nolte/*` either. No input governs it:
+# `fail_level` and `actionlint_flags` reach actionlint only, and a zizmor
+# config or `# zizmor: ignore` comment in the caller's repository is not read.
 
 on:
   workflow_call:
@@ -18,6 +25,8 @@ on:
           Severity at which the job fails. Defaults to `error`, which is the
           point of the workflow -- an advisory lint here would repeat the
           failure this exists to prevent. Lower it only to stage an adoption.
+          Governs actionlint only: a `uses:` reference without a commit digest
+          fails the job at every level, `none` included.
         required: false
         type: string
         default: error
@@ -25,7 +34,8 @@ on:
         description: |
           Extra flags for actionlint, for example `-ignore <regex>` to suppress
           a finding that cannot be fixed. Prefer fixing; a suppression here is
-          invisible to the reader of the workflow it applies to.
+          invisible to the reader of the workflow it applies to. Governs
+          actionlint only, not the check for commit digests.
         required: false
         type: string
         default: ""
@@ -41,6 +51,14 @@ jobs:
     # annotations, which need no API scope.
     permissions:
       contents: read
+    env:
+      # The PyPI release this workflow installs, and the SHA-256 PyPI lists for
+      # its manylinux x86_64 wheel (https://pypi.org/pypi/zizmor/<version>/json,
+      # field `digests.sha256`). Bump both together: Renovate raises the
+      # version, but the checksum moves by hand.
+      # renovate: datasource=pypi depName=zizmor
+      ZIZMOR_VERSION: "1.33.1"
+      ZIZMOR_SHA256: 49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151
     steps:
       - name: Checkout sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,3 +83,83 @@ jobs:
           level: error
           fail_level: ${{ inputs.fail_level }}
           actionlint_flags: ${{ inputs.actionlint_flags }}
+
+      # The steps below run when actionlint failed too, so a caller sees the
+      # findings of both.
+      #
+      # `-I` keeps the checkout off Python's module path, where a `pip.py` in
+      # the repository would run instead of pip. `--target` leaves the system
+      # Python alone.
+      - name: Install zizmor
+        id: zizmor
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          requirement="${RUNNER_TEMP}/zizmor-requirement.txt"
+          printf 'zizmor==%s --hash=sha256:%s\n' "$ZIZMOR_VERSION" "$ZIZMOR_SHA256" > "$requirement"
+          python3 -I -m pip install --require-hashes --no-deps --only-binary :all: \
+            --target "${RUNNER_TEMP}/zizmor" -r "$requirement"
+
+      - name: Refuse actions without a commit digest
+        if: ${{ !cancelled() && steps.zizmor.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+
+          # The files GitHub reads `uses:` from: root workflows, and action
+          # definitions anywhere. Git lists them, not zizmor's own search,
+          # because that search skips a tracked file a `.gitignore` names.
+          list="${RUNNER_TEMP}/zizmor-files"
+          git ls-files -z -- ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml' \
+            ':(glob)**/action.yml' ':(glob)**/action.yaml' > "$list"
+          files=()
+          while IFS= read -r -d '' file; do
+            files+=("./${file}")
+          done < "$list"
+          if (( ${#files[@]} == 0 )); then
+            echo "No workflow or action files found to check."
+            exit 0
+          fi
+
+          # `--strict-collection` fails on a file zizmor can't read; without it
+          # the file is skipped and its references pass unchecked.
+          report="${RUNNER_TEMP}/zizmor-report.json"
+          log="${RUNNER_TEMP}/zizmor.log"
+          status=0
+          "${RUNNER_TEMP}/zizmor/bin/zizmor" --offline --no-config --no-ignores --strict-collection \
+            --no-progress --color never --format json -- "${files[@]}" > "$report" 2> "$log" || status=$?
+
+          # 0: no findings; 11 to 14: findings, of any audit. Everything else,
+          # 3 (no file read) included, means the references weren't checked.
+          case "$status" in
+            0|11|12|13|14) ;;
+            *) status=failed ;;
+          esac
+
+          # File names, `uses:` texts and zizmor's messages are repository
+          # content. Here and below, control characters and `##[` are defused
+          # and every line starts with a literal, so none of it can start a
+          # workflow command.
+          if [[ "$status" == failed ]] || ! jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; .ident | type == "string"))' \
+              "$report" > /dev/null; then
+            jq -Rr '"zizmor: " + (gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?["))' "$log"
+            echo "::error title=Unpinned action::zizmor could not check the workflow and action files; see its message above. Rename or move a file named action.yml or action.yaml that is not a GitHub action, and make every workflow file valid YAML that GitHub accepts."
+            exit 1
+          fi
+
+          # zizmor counts lines from 0. An anchored step is reported once per
+          # alias, hence `unique`.
+          findings="${RUNNER_TEMP}/zizmor-findings.json"
+          jq '[.[] | select(.ident == "unpinned-uses")
+            | (first(.locations[] | select(.symbolic.kind == "Primary")) // .locations[0])
+            | {path: (.symbolic.key.Local.verbatim_path | ltrimstr("./")), line: (.concrete.location.start_point.row + 1),
+               uses: (.concrete.feature | sub("\\s+$"; ""))}] | unique' "$report" > "$findings"
+          jq -r '
+            def clean: gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?[");
+            def data: clean | gsub("%"; "%25");
+            def prop: data | gsub(":"; "%3A") | gsub(","; "%2C");
+            .[]
+            | "./\(.path | clean):\(.line): \(.uses | clean) is not pinned to a commit digest",
+              "::error file=\(.path | prop),line=\(.line),title=Unpinned action::\(.uses | data) is not pinned to a commit digest"
+          ' "$findings"
+          jq -e 'length == 0' "$findings" > /dev/null || exit 1
+          echo "Every external action and reusable workflow is pinned to a commit digest."

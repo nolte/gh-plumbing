@@ -2448,6 +2448,17 @@ SETUP_VALE_INSTALL_DIR_READS = ('version=""', 'version="$INPUT_VERSION"', 'versi
 TARGET_SHA = "${{ steps.align.outputs.target_sha || steps.draft.outputs.target_sha }}"
 EXPECTED_CHECK = 'if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then'
 
+# The whole jq statement that prints the digest check's findings, as the guard
+# joins a quote over lines (`;` at each line end). The escapes are in it.
+ACTIONLINT_FINDINGS = (
+    r"""jq -r ';  def clean: gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?[");"""
+    r""";  def data: clean | gsub("%"; "%25");"""
+    r""";  def prop: data | gsub(":"; "%3A") | gsub(","; "%2C");"""
+    r""";  .[]"""
+    r""";  | "./\(.path | clean):\(.line): \(.uses | clean) is not pinned to a commit digest","""
+    r""";    "::error file=\(.path | prop),line=\(.line),title=Unpinned action::"""
+    r'''\(.uses | data) is not pinned to a commit digest";' "$findings"''')
+
 ALLOWED: tuple[Allowed, ...] = (
     # reusable-release-publish.yml
     Allowed(PUBLISH, "TAG", env=DRAFT_TAG, source=("Resolve draft", TAG_REFUSAL),
@@ -2537,6 +2548,15 @@ ALLOWED: tuple[Allowed, ...] = (
     Allowed(".github/workflows/reusable-fork-guard.yaml", "path", step="Refuse protected-path changes from a fork",
             reason="printed with `printf %q` between ::stop-commands:: and its resume token, so no command is "
                    "processed"),
+    # reusable-actionlint.yaml
+    Allowed(".github/workflows/reusable-actionlint.yaml", "findings", step="Refuse actions without a commit digest",
+            line=ACTIONLINT_FINDINGS,
+            reason="a file jq reads; its paths and `uses:` texts are repository content, which the program's `clean`, "
+                   "`data` and `prop` escape before they print. `line` pins that program, so a changed escape makes "
+                   "this entry stale; what it does is read by hand, NOT checked by this guard, and held by "
+                   "scripts/tests/test_reusable_actionlint.py "
+                   "(test_repository_content_cannot_start_a_workflow_command and "
+                   "test_control_characters_in_a_file_name_are_defused)"),
     # reusable-pr-lint.yaml
     Allowed(".github/workflows/reusable-pr-lint.yaml", "count", reason="`wc -l`, a number"),
     Allowed(".github/workflows/reusable-pr-lint.yaml", "n", after='if ! [[ "${n}" =~ ^[0-9]{1,9}$ ]]; then',
