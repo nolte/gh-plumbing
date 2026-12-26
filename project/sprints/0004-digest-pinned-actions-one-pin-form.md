@@ -43,7 +43,7 @@ branch turns the check red and names the file and line.
 
 - [F-3](../features/unpinned-action-check.md): Refuse non-digest-pinned actions in the shared `actionlint` check, status: in_progress
 - [F-4](../features/post-publish-metadata-rule.md): Best-practices rule against post-publish release rewrites, status: ready
-- [F-6](../features/spec-digest-pin-alignment.md): Align the spec corpus on digest pins for portfolio workflow references, status: ready
+- [F-6](../features/spec-digest-pin-alignment.md): Align the spec corpus on digest pins for portfolio workflow references, status: in_progress
 
 ## Out of scope
 

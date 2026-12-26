@@ -1,7 +1,7 @@
 ---
 id: F-6
 title: Align the spec corpus on digest pins for portfolio workflow references
-status: ready
+status: in_progress
 roadmap_item: R-4
 sprint: 4
 created: 2026-11-15
