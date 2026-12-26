@@ -86,9 +86,9 @@ the updated workflow documentation shows.
 ## Test hooks
 
 - **acceptance-1**: `scripts/tests/test_reusable_actionlint.py::test_a_tag_branch_or_short_digest_fails_with_file_and_line` runs the shipped step against a fixture with a tag-pinned `uses:` and expects exit 1 with file and line; passing
-- **acceptance-2**: `scripts/tests/test_reusable_actionlint.py::test_digest_pins_and_local_references_pass` runs the shipped step against a fixture with a digest pin and a `./` reference; passing
+- **acceptance-2**: `scripts/tests/test_reusable_actionlint.py::test_digest_pins_and_local_references_pass` runs the shipped step against a fixture with a digest pin and a `./` reference and expects exit 0; passing
 - **acceptance-3**: `actionlint` job on gh-plumbing's own pull request #665 green, run 51965819178; passing
-- **acceptance-4**: `scripts/tests/test_reusable_actionlint.py::test_the_check_does_not_depend_on_the_inputs`, the fixture still fails whatever `fail_level` and `actionlint_flags` hold; passing
+- **acceptance-4**: `scripts/tests/test_reusable_actionlint.py::test_the_check_does_not_depend_on_the_inputs` reads the shipped workflow: neither input reaches the job's environment or the two steps, both steps run when `actionlint` failed, and nothing carries `continue-on-error`; passing
 - **acceptance-5**: `grep -rnE 'nolte/gh-plumbing/[^ ]+@' docs CLAUDE.md | grep -vE '@<full-commit-sha> # <release-tag>'` returns nothing, and every line that `grep -rnE '@(develop|master|v?[0-9X]+\.)' docs CLAUDE.md` prints warns against the form; passing
 - **acceptance-6**: manual review of the release tag and release notes; pending
 
@@ -179,21 +179,23 @@ duplication. What changed since:
 **Note of 2026-12-26 (the check and the examples landed).** #665 shipped the
 check and #666 the examples. Established on `fdcd0af`:
 
-- The hooks of `acceptance-1`, `acceptance-2` and `acceptance-4` now name the
-  tests that run the shipped `run:` bodies against real `zizmor` on a fixture;
-  the 53 tests of that file pass. No run of the reusable itself has gone red on a
-  tag pin: this repository's `sha_pinning_required` setting refuses such a
-  workflow before the step starts.
+- The hooks of `acceptance-1` and `acceptance-2` now name the tests that run the
+  shipped `run:` bodies against real `zizmor` on a fixture. The hook of
+  `acceptance-4` names a test that reads the shipped workflow and runs nothing:
+  no input reaches the two steps. The 53 tests of that file pass. No run of the
+  reusable itself is known to have gone red on a tag pin: this repository's
+  `sha_pinning_required` setting is on, and
+  `reusable-pre-commit.yaml:128-135` records that it refuses such a workflow.
 - The hook of `acceptance-5` has the pattern the re-run of 2026-12-25 asked for.
   It returns nothing, and the nine lines of the second search were read one by
   one: each warns against a branch or a bare tag. The criterion kept its wording.
-- Three references in the re-run of 2026-12-25 were off and stay as history: the
-  hook sat at `:92` of this file, not `:68`; `reusable-actionlint.yaml:46` shows
-  a digest that starts with a digit and no tag; and `CLAUDE.md:9` warned against
-  `@develop`, it was `:16` that claimed it.
+- The re-run of 2026-12-25 cites this file's hook at `:68`. That holds at
+  `1b18acc`, the commit it names; the re-run's own frontmatter entries moved the
+  hook to `:92`. Its example `reusable-actionlint.yaml:46` shows a digest that
+  starts with a digit, on a line the old pattern didn't search.
 - The open point of that re-run is settled: `zizmor` 1.33.1 checks job-level
-  reusable workflows and composite `action.yml` files in the repository, and
-  doesn't look inside third-party actions.
+  reusable workflows and composite `action.yml` files in the repository. It runs
+  with `--offline`, so it doesn't fetch third-party actions; no test covers that.
 
 ## Risks
 
@@ -203,8 +205,8 @@ check and #666 the examples. Established on `fdcd0af`:
 - nolte/vale-style extends the Renovate preset at `#v1.1.12`, without
   `pinDigests`, so it gets no automated re-pinning.
 - Settled on 2026-12-26: the step runs `zizmor` 1.33.1 with `--no-config`, so the
-  default `unpinned-uses` policy applies; measured, it refuses every ref that
-  isn't a 40-character digest. A digest after a second `@` passes, a known gap
+  default `unpinned-uses` policy applies; measured, it refuses a tag, a branch, a
+  short digest and a 41-character ref. A digest after a second `@` passes, a known gap
   the workflow page documents.
 
 ## References
