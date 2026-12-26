@@ -99,14 +99,14 @@ A repository needs its own file only to pin another Vale than the one the action
 
 ```text
 # Comment lines start with a hash.
-VALE_VERSION=3.33.1
-VALE_SHA256=72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1  vale_3.33.1_Linux_64-bit.tar.gz
+VALE_VERSION=3.33.2
+VALE_SHA256=ef04b950da574cc8eda6bc51293e49efae84026a6a8df7928a7f8ca0333af706  vale_3.33.2_Linux_64-bit.tar.gz
 ```
 
 The `VALE_SHA256` value is the `Linux_64-bit` line of `vale_<version>_checksums.txt` from the [Vale release](https://github.com/vale-cli/vale/releases), copied verbatim with its two spaces. The action refuses a line that names another version than `VALE_VERSION`. Read the checksum from the release itself, then compare it with the hash of the downloaded asset:
 
 ```sh
-v=3.33.1
+v=3.33.2
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_checksums.txt"
 grep Linux_64-bit "vale_${v}_checksums.txt"
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_Linux_64-bit.tar.gz"
