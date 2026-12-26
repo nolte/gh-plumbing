@@ -52,7 +52,7 @@ jobs:
 Keep the `pull_request` trigger: without it, a pull request from a fork never reports the required check. See [Static tests](../workflows/static-tests.md).
 
 !!! note "Reference selection"
-    - Pin the 40-character commit digest of a release and name its tag in a trailing comment, as the example shows. This is the one form `reusable-actionlint.yaml` accepts.
+    - Pin the 40-character commit digest of a release and name its tag in a trailing comment, as the example shows. This is the form `reusable-actionlint.yaml` accepts for a reference into another repository.
     - A bare tag such as `@vX.Y.Z` can be moved to other code after your review, so the check refuses it.
     - A branch such as `@develop` or `@master` changes under you with every merge or release. Don't reference one.
 

@@ -142,7 +142,7 @@ Um einen Befund zu beheben, pinnst du den Commit, auf den der Tag zeigt, und nen
 `git ls-remote https://github.com/actions/checkout '<release-tag>' '<release-tag>^{}'` gibt den Digest aus. Erscheinen zwei Zeilen, nimm die, die auf `^{}` endet.
 
 !!! warning "Was die Prüfung nicht abdeckt"
-    Die Prüfung liest keine Submodule und überspringt `docker://`-Referenzen. Sie schaut auch nicht in Actions von Dritten hinein: Eine Action, die du per Digest pinnst, kann selbst eine andere Action per Tag aufrufen. Eine Referenz mit zwei `@`-Zeichen, etwa `owner/action@<tag>@<Commit-Digest>`, besteht, weil `zizmor` nur den Text nach dem letzten liest. Ein Pull-Request kann außerdem den aufrufenden Workflow selbst ändern, zum Beispiel dessen Pin oder den ganzen Job.
+    Die Prüfung liest keine Submodule und überspringt `docker://`-Referenzen. Sie schaut auch nicht in Actions von Dritten hinein: Eine Action, die du per Digest pinnst, kann selbst eine andere Action per Tag aufrufen. Eine Referenz mit zwei `@`-Zeichen, etwa `owner/action@<release-tag>@<full-commit-sha>`, besteht, weil `zizmor` nur den Text nach dem letzten liest. Ein Pull-Request kann außerdem den aufrufenden Workflow selbst ändern, zum Beispiel dessen Pin oder den ganzen Job.
 
 !!! info "Eine Datei, die die Prüfung nicht lesen kann, lässt den Job fehlschlagen"
     Kann [`zizmor`](https://docs.zizmor.sh/) eine Workflow- oder Action-Datei nicht lesen, schlägt der Job mit `zizmor could not check the workflow and action files` fehl, statt die Datei zu überspringen. Benenne eine Datei namens `action.yml` oder `action.yaml`, die keine GitHub-Action ist, um oder verschiebe sie, und sorge dafür, dass jede Workflow-Datei gültiges YAML ist, das GitHub akzeptiert.

@@ -52,7 +52,7 @@ jobs:
 Behalte den Trigger `pull_request`: Ohne ihn meldet sich der erforderliche Check bei einem Pull-Request aus einem Fork nie. Siehe [Statische Tests](../workflows/static-tests.md).
 
 !!! note "Referenz-Auswahl"
-    - Pinne den 40-stelligen Commit-Digest eines Releases und nenne dessen Tag im Kommentar dahinter, wie im Beispiel. Das ist die eine Form, die `reusable-actionlint.yaml` annimmt.
+    - Pinne den 40-stelligen Commit-Digest eines Releases und nenne dessen Tag im Kommentar dahinter, wie im Beispiel. Das ist die Form, die `reusable-actionlint.yaml` für eine Referenz in ein anderes Repository annimmt.
     - Ein bloßer Tag wie `@vX.Y.Z` lässt sich nach deinem Review auf anderen Code verschieben, deshalb lehnt die Prüfung ihn ab.
     - Ein Branch wie `@develop` oder `@master` ändert sich mit jedem Merge oder Release unter dir. Referenziere keinen.
 

@@ -142,7 +142,7 @@ To fix a finding, pin the commit the tag points to and name the tag in a trailin
 `git ls-remote https://github.com/actions/checkout '<release-tag>' '<release-tag>^{}'` prints the digest. If it prints two lines, take the one that ends in `^{}`.
 
 !!! warning "What the check doesn't cover"
-    The check doesn't read submodules and skips `docker://` references. It also doesn't look inside third-party actions: an action you pin by digest can itself call another action by tag. A reference with two `@` signs, such as `owner/action@<tag>@<commit digest>`, passes, because `zizmor` reads only the text after the last one. A pull request can also change the calling workflow itself, for example its pin or the whole job.
+    The check doesn't read submodules and skips `docker://` references. It also doesn't look inside third-party actions: an action you pin by digest can itself call another action by tag. A reference with two `@` signs, such as `owner/action@<release-tag>@<full-commit-sha>`, passes, because `zizmor` reads only the text after the last one. A pull request can also change the calling workflow itself, for example its pin or the whole job.
 
 !!! info "A file the check can't read fails the job"
     If [`zizmor`](https://docs.zizmor.sh/) can't read a workflow or action file, the job fails with `zizmor could not check the workflow and action files` instead of skipping the file. Rename or move a file named `action.yml` or `action.yaml` that isn't a GitHub action, and make every workflow file valid YAML that GitHub accepts.
