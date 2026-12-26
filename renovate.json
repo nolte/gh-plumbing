@@ -59,10 +59,12 @@
   ],
   "packageRules": [
     {
-      "description": "Keep a zizmor bump off automerge. The renovate: comment in reusable-actionlint.yaml lets Renovate rewrite ZIZMOR_VERSION, but it can't recompute ZIZMOR_SHA256, so the bump pull request needs a human to copy the digest of the new manylinux x86_64 wheel (https://pypi.org/pypi/zizmor/<version>/json, field digests.sha256). Until then the install step refuses the stale checksum.",
+      "description": "Keep a zizmor bump off automerge and out of the preset's `python tooling (non-major)` group, so its stale checksum doesn't hold the other PyPI updates. The renovate: comment in reusable-actionlint.yaml lets Renovate rewrite ZIZMOR_VERSION, but it can't recompute ZIZMOR_SHA256, so the bump pull request needs a human to copy the digest of the new manylinux x86_64 wheel (https://pypi.org/pypi/zizmor/<version>/json, field digests.sha256). Until then the install step refuses the stale checksum.",
       "matchPackageNames": [
         "zizmor"
       ],
+      "groupName": null,
+      "groupSlug": null,
       "automerge": false
     },
     {
