@@ -22,7 +22,7 @@ on:
 
 jobs:
   update_release_draft:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -30,7 +30,7 @@ jobs:
 Ein Repository ohne veröffentlichtes Release braucht eine Vergleichsbasis. release-drafter v8 listet die Änderungen seit dem letzten veröffentlichten Release. Fehlt eines, schreibt es `* No changes` und protokolliert `A previous (published) release is required to find changes`. Übergib mit `from` eine Referenz als Vergleichsbasis, in der Regel den Root-Commit (`git rev-list --max-parents=0 HEAD`):
 
 ```yaml title=".github/workflows/release-drafter.yml"
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter.yml@<full-commit-sha> # <release-tag>
     with:
       from: <SHA des Root-Commits>
 ```
@@ -82,7 +82,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter-autolabel.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-drafter-autolabel.yml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -143,7 +143,7 @@ on:
 
 jobs:
   publish:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<full-commit-sha> # <release-tag>
     with:
       tag: ${{ inputs.tag }}
       dry_run: ${{ inputs.dry_run }}
@@ -201,7 +201,7 @@ on:
 
 jobs:
   refresh_presentation_branch:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-cd-refresh-master.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-cd-refresh-master.yml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```

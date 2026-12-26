@@ -3,14 +3,21 @@
 Reusable GitHub Actions workflows live under `.github/workflows/reusable-*.y{a}ml`. Consumers reference them via:
 
 ```yaml
-uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<tag>
+uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<full-commit-sha> # <release-tag>
 ```
 
-!!! warning "Replace `<tag>` with a release tag, never `@develop`"
+!!! warning "Pin the commit digest of a release, never `@develop` or a bare tag"
 
-    `<tag>` is a placeholder on purpose. Pick a version from the
-    [releases page](https://github.com/nolte/gh-plumbing/releases), for example
-    `@v1.1.26`, and let Renovate propose the bumps.
+    `<full-commit-sha>` and `<release-tag>` are placeholders on purpose. Pick a
+    version from the [releases page](https://github.com/nolte/gh-plumbing/releases),
+    write the 40-character commit digest of its tag after the `@`, and keep the
+    tag in the trailing comment, so Renovate can propose the bumps.
+    `git ls-remote https://github.com/nolte/gh-plumbing '<release-tag>^{}' '<release-tag>'`
+    prints the digest; if it prints two lines, take the one that ends in `^{}`.
+
+    A tag can be moved to other code after you reviewed it; a digest can't.
+    `reusable-actionlint.yaml` refuses every reference without one, see
+    [Static tests](static-tests.md#workflow-lint).
 
     These pages previously showed `@develop`, so consumers that followed them
     ended up unpinned *because* they followed the documentation. A branch
