@@ -3,6 +3,12 @@
 # repository's copy at its own pinned commit. Same format as
 # nolte/claude-shared's .vale-version (nolte/claude-shared#768).
 #
+# It is also the pin of every caller of actions/setup-vale that carries none
+# of its own (#631): with no `version` and `sha256` inputs and no
+# .vale-version in the caller's workspace, the action reads this file from
+# its own checkout, at the commit the caller pins the action to. A change
+# here reaches such a caller when it bumps that pin.
+#
 # VALE_SHA256 is the Linux_64-bit line of the release's
 # vale_<version>_checksums.txt, copied verbatim. The action refuses a checksum
 # line that names another version than VALE_VERSION.
@@ -12,5 +18,5 @@
 # .tool-versions. A bump pull request stays red until both are updated by
 # hand: scripts/vale_version.py (pre-commit, in the static gate) refuses a
 # checksum line for another version and a .tool-versions that disagrees.
-VALE_VERSION=3.32.0
-VALE_SHA256=2ef171fe912ba94b3d0c41460920140484704c78d5fcb21207b7279938124252  vale_3.32.0_Linux_64-bit.tar.gz
+VALE_VERSION=3.33.1
+VALE_SHA256=72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1  vale_3.33.1_Linux_64-bit.tar.gz

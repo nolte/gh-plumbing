@@ -81,7 +81,7 @@ id: R-4
 title: Release archives with build provenance and digest-pinned actions
 detail: fine
 outcomes: [O-1, O-4]
-target_sprint: 2
+target_sprint: 4
 mvp: false
 status: active
 ```
@@ -102,3 +102,60 @@ Features:
 - [ ] Post-publish metadata rule in `spec/project/github-actions-best-practices/` (`nolte/claude-shared`)
 - [ ] `nolte/vale-style` consumes `reusable-release-archive.yml` and deletes `release-cd-archive.yml` (after a gh-plumbing release ships the first feature)
 - [ ] Spec corpus requires digest pins with a tag comment for `nolte/gh-plumbing` and own-org references, no later than the release that ships the pinning check (`nolte/claude-shared`)
+
+## Phase 3: Shared-configuration upkeep
+
+### R-5: One release-drafter commons file on release-drafter v8
+
+```yaml
+id: R-5
+title: One release-drafter commons file on release-drafter v8
+detail: coarse
+outcomes: [O-2]
+target_sprint: null
+mvp: false
+status: proposed
+```
+
+Every consumer moves its `gh-plumbing` pin to `v3.0.0` or later and points
+`.github/release-drafter.yml` at the v8 commons file. After that, one shared file
+carries the release-drafter configuration without deprecated keys, and the guard
+and the docs describe that single-file state. Scope and acceptance criteria: #629.
+
+### R-6: One shared shell lexer for the workflow-command masking guard
+
+```yaml
+id: R-6
+title: One shared shell lexer for the workflow-command masking guard
+detail: fine
+outcomes: [O-4]
+target_sprint: 3
+mvp: false
+status: active
+```
+
+Every shell reader in `scripts/workflow_command_masking.py` takes quote, comment,
+substitution and here-document boundaries, the command word and the redirect
+list from one lexer, so a masking fix no longer corrects one reader while another
+keeps the same misreading. For the maintainer, a masking defect is then fixed in
+one place, and a differential against the guard at the start of the work shows
+per step that no verdict got weaker. The lexer is the promoted `nested_walk`, not
+a new scanner. The move runs in twelve steps, each merged and proven on its own.
+Steps and proof per step: `project/plans/masking-guard-shared-lexer.md`. Scope
+and acceptance criteria: #641.
+
+Features:
+
+- [ ] Step 0: differential harness for two guards, no guard change
+- [ ] Step 0: plan gaps closed (reader assignment, pinned baseline, check of `nested_walk` against bash)
+- [ ] Step 1: lexer core `lex` and `Lexed`, the `nested_walk` family as views
+- [ ] Step 2: `open_at_end`, `ansi_escapes_blanked` and `_ansi_close` on the lexer
+- [ ] Step 3: the `context_walk` family on the lexer
+- [ ] Step 4: comment start (`code_of`) from the lexer
+- [ ] Step 5: substitution ends from the lexer
+- [ ] Step 6: expansions from the lexer
+- [ ] Step 7: `$(` runs in here-documents on the lexer
+- [ ] Step 8: `_unquoted` replaced, in three parts (redirect readers, statement splitting, words)
+- [ ] Step 9: command word and redirect list from the lexer
+- [ ] Step 10: here-document opener from the lexer
+- [ ] Step 11: closure, old views deleted and the cumulative differential run

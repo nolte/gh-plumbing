@@ -1,11 +1,11 @@
 ---
 id: F-5
 title: vale-style publishes its archive through the reusable step
-status: ready
+status: done
 roadmap_item: R-4
 sprint: 2
 created: 2026-11-15
-ended: null
+ended: 2026-12-24
 verifies_sprint_value: acceptance-2
 consistency_check:
   performed_at: 2026-11-15
@@ -36,21 +36,21 @@ build-provenance attestation, and the drafted release notes survive publish.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** The next vale-style release carries `nolte-styles.zip` at the moment it's published.
-- [ ] **acceptance-2** `gh attestation verify` succeeds for that `nolte-styles.zip`.
-- [ ] **acceptance-3** The release body drafted by release-drafter is intact after publish.
-- [ ] **acceptance-4** `release-cd-archive.yml` no longer exists in nolte/vale-style.
-- [ ] **acceptance-5** The call to `reusable-release-archive.yml` is pinned to a commit digest with a trailing tag comment.
-- [ ] **acceptance-6** The asset name `nolte-styles.zip` and its download path stay unchanged, so `.vale.ini` packages and the Renovate custom manager keep resolving.
+- [x] **acceptance-1** The next vale-style release carries `nolte-styles.zip` at the moment it's published.
+- [x] **acceptance-2** `gh attestation verify` succeeds for that `nolte-styles.zip`.
+- [x] **acceptance-3** The release body drafted by release-drafter is intact after publish.
+- [x] **acceptance-4** `release-cd-archive.yml` no longer exists in nolte/vale-style.
+- [x] **acceptance-5** The call to `reusable-release-archive.yml` is pinned to a commit digest with a trailing tag comment.
+- [x] **acceptance-6** The asset name `nolte-styles.zip` and its download path stay unchanged, so `.vale.ini` packages and the Renovate custom manager keep resolving.
 
 ## Test hooks
 
-- **acceptance-1**: `gh release view <tag> -R nolte/vale-style --json assets` right after publish; pending
-- **acceptance-2**: `gh attestation verify nolte-styles.zip -R nolte/vale-style`; pending
-- **acceptance-3**: `gh release view <tag> -R nolte/vale-style --json body`, non-empty and matching the draft; pending
-- **acceptance-4**: `gh api repos/nolte/vale-style/contents/.github/workflows`; pending
-- **acceptance-5**: manual review of vale-style's release workflow; pending
-- **acceptance-6**: `vale sync` in gh-plumbing against the new release; pending
+- **acceptance-1**: `gh release view v0.2.2 -R nolte/vale-style --json assets,publishedAt`: asset created 20:05:21Z, release published 20:05:43Z on 2026-12-24; passing
+- **acceptance-2**: `gh attestation verify nolte-styles.zip --repo nolte/vale-style --signer-workflow nolte/gh-plumbing/.github/workflows/reusable-release-archive.yml --source-ref refs/heads/develop` on the `v0.2.2` asset, exit 0; passing
+- **acceptance-3**: `gh release view v0.2.2 -R nolte/vale-style --json body` compared with the body saved before publish, identical; passing
+- **acceptance-4**: `gh api repos/nolte/vale-style/contents/.github/workflows`, no `release-cd-archive.yml`; passing
+- **acceptance-5**: read of `release-publish.yml` in nolte/vale-style at `e52378c`: `@e8f19ca0dcab1b259c645cc18895efe5c2f51495 # v3.0.0`; passing
+- **acceptance-6**: `vale sync` in a scratch directory with the `v0.2.2` download path as package, 1 package synced; passing
 
 ## Consistency notes
 
@@ -78,6 +78,16 @@ offers a `workflow_dispatch` `tag` input for manual recovery on an existing
 release. Its actions are already digest-pinned. Retiring it drops that recovery
 path; R4e makes F-2 refuse a published release on purpose. Resolution: proceed,
 with the lost recovery path recorded under Risks.
+
+**2026-12-24, delivery.** Established: nolte/vale-style#45 (merge commit
+`e52378c`) moved the archive into `release-publish.yml`, and run 51658187763
+published `v0.2.2` from that commit. The hook of acceptance-2 named
+`gh attestation verify nolte-styles.zip -R nolte/vale-style`; that command
+fails on the `v0.2.2` asset, because the reusable workflow in gh-plumbing signs
+the record. The hook now names the command of
+`docs/en/workflows/release-archive.md`, which exits 0. The criterion's wording
+is unchanged. Not changed here: `.vale.ini` in gh-plumbing still names `v0.2.1`;
+Renovate bumps it.
 
 ## Risks
 

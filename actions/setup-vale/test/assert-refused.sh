@@ -6,7 +6,8 @@
 # or under RUNNER_TEMP -- so the job is green exactly when the action refused.
 #
 # Environment: OUTCOME (steps.<id>.outcome), RESULT (steps.<id>.outputs.result),
-# EXPECTED, RUNNER_TEMP.
+# EXPECTED, RUNNER_TEMP. Optional: EXPECTED_PIN_SOURCE with PIN_SOURCE
+# (steps.<id>.outputs.pin-source), to assert which source the action refused.
 set -euo pipefail
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
@@ -18,6 +19,10 @@ if [[ "${OUTCOME:-}" != "failure" ]]; then
 fi
 if [[ "${RESULT:-}" != "${EXPECTED:?EXPECTED must be set}" ]]; then
   echo "::error::The action reported result '${RESULT:-}', expected '${EXPECTED}'."
+  status=1
+fi
+if [[ -n "${EXPECTED_PIN_SOURCE:-}" && "${PIN_SOURCE:-}" != "$EXPECTED_PIN_SOURCE" ]]; then
+  echo "::error::The action read its pin from '${PIN_SOURCE:-}', expected '${EXPECTED_PIN_SOURCE}'."
   status=1
 fi
 if where=$(command -v vale) && [[ "$where" == "$RUNNER_TEMP"/* ]]; then

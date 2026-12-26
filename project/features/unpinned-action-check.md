@@ -3,10 +3,10 @@ id: F-3
 title: Refuse non-digest-pinned actions in the shared `actionlint` check
 status: ready
 roadmap_item: R-4
-sprint: 2
+sprint: 4
 created: 2026-11-15
 ended: null
-verifies_sprint_value: null
+verifies_sprint_value: acceptance-1
 consistency_check:
   performed_at: 2026-11-15
   agent_version: feature-consistency-reviewer@3845114
@@ -35,6 +35,30 @@ consistency_check:
       target: docs/en/workflows/index.md
       resolution: proceed
       evidence: "docs/en/workflows/index.md:9-13 teaches @<tag>; @<tag> examples in 12 docs/en files (release.md:24, :58, :102; container.md:27; static-tests.md:18, :42)"
+    - kind: prior-art
+      target: GitHub repository setting sha_pinning_required
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: reusable-pre-commit.yaml:128-135 (the setting refuses a tag two levels down); it covers gh-plumbing's own runs only, no consumer"
+    - kind: prior-art
+      target: .github/workflows/reusable-actionlint.yaml
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: reusable-actionlint.yaml:46, :51 (both external uses: digest-pinned, the second moved from :49); no zizmor step in :44-67; no external uses: under .github/ with a ref shorter than 40 characters"
+    - kind: prior-art
+      target: renovate-configs/common.json
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: common.json:18-22 (pinDigests), :23-29 (digests group), :87-93 (nolte/gh-plumbing updates leave every group and automerge), so the conflict tracked in #447 is resolved"
+    - kind: drift
+      target: spec/project/release-automation/en.md, spec/project/github-actions-best-practices/en.md §A, spec/project/project-structure/en.md, spec/project/branching-model/en.md, spec/project/workflow-health/en.md
+      resolution: split-out F-6
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: release-automation/en.md:40, :148, :149 (tag only); github-actions-best-practices/en.md:45, :48, :146, Open Questions now :203, :206; project-structure/en.md:53, :150; branching-model/en.md:70, :80; workflow-health/en.md:74, :137 (three specs now accept a digest with a tag comment, every site still admits a bare tag)"
+    - kind: drift
+      target: docs/ (EN and DE) and CLAUDE.md
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: 53 matching lines in 27 files (26 under docs/, CLAUDE.md); docs/en/getting-started/index.md:54-57 and docs/de/getting-started/index.md:55 recommend @develop; CLAUDE.md:9, :16"
+    - kind: drift
+      target: F-3 test hook acceptance-5
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: unpinned-action-check.md:68; the pattern matches a digest that starts with a digit (reusable-actionlint.yaml:46) and misses the @develop notes without a nolte/gh-plumbing/ path (docs/en/getting-started/index.md:55, CLAUDE.md:16)"
 ---
 
 ## Description
@@ -114,6 +138,43 @@ and a grep for `nolte/gh-plumbing/...@(tag|develop)` matches 24 files under
 `docs/` in EN and DE; this repository's `CLAUDE.md` also still claims the
 wrappers reference `@develop`, while they call `./`. Acceptance-5 covers all of
 them. Resolution: proceed.
+
+**Re-run of 2026-12-25 (the feature moves into sprint 4).** The reviewer tried
+to refute the findings of 2026-11-15 against `1b18acc` and against
+`nolte/claude-shared` at `dc53bab`. None fell; no finding is an overlap or a
+duplication. What changed since:
+
+- **Prior art: `sha_pinning_required`.** Established:
+  `reusable-pre-commit.yaml:128-135` records that the repository setting refuses
+  a tag-pinned reference, nested ones included. It covers this repository's own
+  runs and no consumer, so it doesn't duplicate F-3. The new `zizmor` step has to
+  arrive digest-pinned with no tag-pinned nested reference, or the job fails here
+  before `zizmor` runs. Unestablished: whether `zizmor` checks nested references
+  as the setting does; reading the audit's documentation for the pinned version
+  would settle it, and nobody did. Resolution: proceed.
+- **Prior art: the reusable and this repository's compliance.** Established: no
+  external `uses:` under `.github/` carries a ref shorter than 40 characters;
+  `reusable-actionlint.yaml` has no `zizmor` step and no pin check (`:44-67`). The
+  second `uses:` moved from `:49` to `:51`. Resolution: proceed.
+- **Prior art: the Renovate preset.** Established: `common.json:87-93` takes
+  every `nolte/gh-plumbing` update out of every group and off automerge. The
+  conflict with the single-PR rule that the note of 2026-11-15 assigns to #447 is
+  resolved. Resolution: proceed.
+- **Drift: the specification corpus.** Established at the cited lines: three
+  specifications now accept a digest with a tag comment beside the bare tag, and
+  `release-automation/en.md:40` still requires the tag. A consumer that follows
+  the corpus with a bare tag still turns red, so the split-out to F-6 stands. The
+  Open Questions cited as `:191` and `:194` are now at `:203` and `:206`.
+- **Drift: docs and `CLAUDE.md`.** Established: 26 files under `docs/` match
+  now, not 24, and the `@develop` recommendation moved to
+  `docs/en/getting-started/index.md:54-57`. `acceptance-5` covers all of it.
+  Resolution: proceed.
+- **Drift: the test hook of `acceptance-5`.** Established: the pattern matches a
+  digest pin whose first character is a digit and misses the `@develop` notes
+  that carry no `nolte/gh-plumbing/` path on their line. An empty result is
+  neither needed nor enough for the criterion. Resolution: proceed; the hook gets
+  a pattern that excludes 40-character digests and a second search for
+  `@develop` when the feature starts. The criterion keeps its wording.
 
 ## Risks
 

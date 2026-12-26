@@ -39,7 +39,12 @@ Predicate: EVERY line of a `run:` body that
     inside a process substitution -- a `>(...)`, or a `<(...)` read by `cat`
     (`cat <(echo "$V")`, #515, whatever stands before the `cat` or the
     substitution: `2>&1 cat <(...)`, `< <(...) cat`, `if cat <(...)`, `env
-    cat <(...)`, #566) -- or next to a backtick substitution, the
+    cat <(...)`, #566; read by cat's own redirect, as a print's, inside a
+    group into a file and before a pipe into one, `{ cat <(echo "$V") >&2;
+    } > f`, `cat >&2 <(echo "$V") | grep q > f`, #585), and in a `<(...)`
+    no `cat` reads every print where its body sends anything to stderr, as
+    in a `$(...)` below (`mapfile -t a < <( { echo "$V"; } >&2)`, #585) --
+    or next to a backtick substitution, the
     line read both with it blanked like a `$(...)` (`` echo `true | tee f`
     "$V" ``) and with its text as the line's own, as before (#515) -- one after a
     prefix, by its path or with its word quoted or escaped too (`time echo`,
@@ -56,7 +61,27 @@ Predicate: EVERY line of a `run:` body that
     "$V"`; `{ echo "$V"; } > f` is a file's, #513, but not a print in it
     that sends its own stdout to stderr, another descriptor or a standard
     stream: `{ echo "$V" >&2; } > f`, `( echo "$V" > /dev/stderr ) > f`,
-    #515) --, the words of the
+    #515, before its word too, `{ >&2 echo "$V"; } > f`, nor one in an inner
+    group, compound or subshell whose closer sends it there, `{ { echo "$V";
+    } >&2; } > f`, `{ ( echo "$V" ) >&2 | grep q > f; } > g`, over lines
+    too, #581; a group opened after a pipe, `true | { cat; } > f`, holds the
+    prints after its opener; those of the stages that feed it stay on the
+    log, as what it does with its input isn't read, `{ echo "$V" | { cat;
+    } >&2; } > f`, and so does a print in it piped on into any command
+    (`true | { echo "$V" | cp /dev/stdin "$f"; } > f`, `| sh -c 'cat >&2'`,
+    `| cat`: what a command named by the search path runs, and where it
+    writes, is not read) -- or that a group, compound or subshell in it
+    pipes on (`true | { { echo "$V"; } | cp /dev/stdin "$f"; } > g`), or
+    that a `<(...)` in it feeds a statement piped on or pipes on itself
+    (`true | { cat <(echo "$V") | cp ...; } > g`, `true | { cat <(echo "$V"
+    | cp ...); } > g`), or that the line starts a `coproc`, whose stdout is
+    a pipe no `|` shows, or defines a function, which prints where it is
+    called (`g() { echo "$V"; }; g >&2`), as every print of such a compound
+    did before #581 read it (bundle review B1 and its seven rounds); and over
+    lines a `{` left open after a pipe keeps the closers after it from
+    taking the lines before it off the log, #581;
+    `{n}> f` opens another descriptor and leaves stdout where it is, #581)
+    --, the words of the
     commands it pipes into counting with it, but for a `tee`'s, which name
     files, up to a process substitution among them, whose commands print
     (`| tee >(echo "$V")`, #513) (`| cat - <(printf "%s" "$V")`; in a group
@@ -75,7 +100,11 @@ Predicate: EVERY line of a `run:` body that
     here-string or a `< <(...)` fed to a closer -- after `}`, `done`, `fi`,
     `esac` or a subshell's `)` and its redirects, `( cat >&2 ) > f <<<
     "$V"` -- of a group that does any of these is a log line, read whole by
-    the log rule, every input of the line counting, #517) --,
+    the log rule, every input of the line counting, #517, whatever other
+    print the line holds, `( cat >&2 ) <<< "$V" > f; echo a`, inside a
+    substitution too, `x=$( ( cat >&2 ) <<< "$V")`, and where the closer's
+    own redirects or pipes after the input send its output to stderr, `(
+    cat ) <<< "$V" >&2`, `{ cat; } <<< "$V" | cat >&2`, #585) --,
     a Python
     `print(...)`, `raise SystemExit(...)` or `sys.stdout/stderr.write(...)`, a
     Node `console.*(...)` or `process.stdout/stderr.write(...)` -- stdout
@@ -92,6 +121,14 @@ Predicate: EVERY line of a `run:` body that
     shell and on a heredoc's opener alike -- and so is, since #517, every
     stdout target (after `>`, `>>`, `>|`, also on a statement inside a
     group, compound or subshell and on a pipeline stage, `to_std_stream`)
+    -- and, on such a statement, every file a `tee` writes and the `of=`
+    of a `dd` (`{ echo "$V" | tee "$f"; } > f` with `f=/dev/stderr` or
+    `f=$GITHUB_ENV`, `| dd of="$f"`; `tee` and `dd` by their word with its
+    quotes and backslashes removed, `\\tee`, `"dd"`, `sudo tee`, see "Not
+    covered"; `&>` among its operands a redirect; a word that names one but
+    for an expansion (`tee$x`) or holds a quoted space, a word
+    cut by a `(` or a quoted
+    `of=` fails closed, bundle review B1, `command_targets`) --
     the guard can't read as a plain file with certainty (`unreadable_target`):
     one with a glob character (`/de?/stderr`) or a leading `~`; a literal, read with its
     quotes and backslashes removed and `//` and `/./` collapsed
@@ -104,7 +141,9 @@ Predicate: EVERY line of a `run:` body that
     ...)` (options and literal arguments, no command list, and no function
     or alias `mktemp` in the body in the spellings the guard reads, see
     "Not covered") or a literal plain path -- not an env file's or the
-    summary's variable (`f=$GITHUB_OUTPUT`) -- and never empties or rebinds
+    summary's variable (`f=$GITHUB_OUTPUT`), an assignment of which holds
+    for every shell line that expands the name (#586, as for the constant
+    rule) -- and never empties or rebinds
     otherwise in the spellings the guard reads (`unset`, `local x`,
     `declare -n`, `printf -v`, `read` -- quoted, escaped, subscripted, under
     an attribute that changes the value, a quoted binder assignment
@@ -237,7 +276,25 @@ value is a line end, and the mask turns every one into `?`:
   * constant by construction: every assignment in the body, or the step's
     `env:` value, is a literal -- or a string built only from literals and
     names that pass this list themselves (a message assembled from a refused
-    tag); a command substitution never is, nor a target of `read` (every
+    tag) --, and for a name the step's `env:` doesn't set, one of them holds
+    where the name is used (#586, `Holding.held`): an earlier step's
+    `$GITHUB_ENV` line may have set it, so where the body hasn't set it yet
+    it holds that value. An assignment holds where it always runs before
+    the use -- an earlier line or statement, not after `&&`/`||`, in a
+    pipeline or in the background, not a prefix of a command, not in a
+    backtick -- in blocks that all enclose the use; or an `if` with an
+    `else`, or a `case` with a `*` arm, holds before the use, every branch
+    of which sets the name or leaves (`exit`, `return` in a function body).
+    A loop body's assignment holds for its lines below it, not for those
+    above it (the first pass reads the value from before); a function's
+    body is read where it stands, so an assignment before the definition
+    holds for it, one after it or inside another body doesn't. Where the
+    blocks can't be attributed nothing holds, but a `$(` or a quote over
+    lines is read as one line (`joined_runs`). Text in quotes, in a
+    `$(...)` or in a comment shaped like an assignment (`echo "; f=a"`,
+    `echo "then x=a"`, #586) is no literal and holds nothing: it is read as
+    an assignment of unknown value, so a quote the guard misreads fails
+    closed. A command substitution never is constant, nor a target of `read` (every
     name-shaped word after it, an option's argument too), `mapfile`,
     `readarray`, `getopts`, `let`, `for` or `select`, nor an assignment in a
     `( ... )` subshell (it doesn't reach a print outside it; one after a
@@ -320,7 +377,8 @@ Four rules hold per line, whatever its names:
 A substitution runs where its line does (#515). A print inside a `$(...)`
 or backtick substitution whose body sends anything to stderr, another
 descriptor or a standard stream (`x=$(echo "$V" >&2)`, ``x=`printf '%s' "$V"
-> /dev/stderr` ``, `x=$(echo "$V" | cat >&2)`) is a log print, with the
+> /dev/stderr` ``, `x=$(echo "$V" | cat >&2)`), also inside a process
+substitution of the body (`x=$(cat <(echo "$V" >&2))`, #585), is a log print, with the
 line-start rule, also inside a group redirected into a file and beside a
 redirect of the command it stands in, which bash applies only after the
 substitution ran (`x=$(echo "$V" >&2) 2> f`, `true "$(...)" 2> f`); a summary
@@ -335,7 +393,25 @@ On a line of an unquoted shell heredoc, which the shell expands wherever the
 heredoc goes (`cat > f <<EOF`), a substitution that prints to stderr or
 writes an env file makes the line a log or env-file line, read whole --
 such a print to stderr by the line-start rule too --, and one that writes
-the summary a summary line.
+the summary a summary line; a `$(` or backtick such a line leaves open
+goes on over the heredoc's lines to its close, each of them read so
+(`$(`, then `echo "$V" >&2`, then `)`, #582), a comment in it running to
+its line's end (`$(echo a # )`); where the guard can't tell the close --
+a `case` in it or more than JOINED_LINES lines -- every line to the
+heredoc's end is read so. Inside double quotes the word of a `${x:-...}`,
+`${x+...}` or `${x=...}` expands with its single quotes as characters
+(`"${x:-'$V'}"`, #582). In a backtick substitution
+a `\\$` is a `$`, as bash reads it there (`` x=`echo "\\$V" >&2` ``,
+#582). A `${...}`, a `$(...)` and a `<(...)` or `>(...)` end at the
+closer outside their quotes (`${x:-'}'}`, `<(echo "a ) $V")`, `$(:
+")")`, #582), a `$(...)` in their double quotes read to its own closer
+(`$(: "$(: ")")")`). A backslash at
+the end of a comment is the comment's (`echo a > f # b \\`): the next
+line is a statement of its own (#582). In a heredoc the shell expands,
+a line ending in a line continuation joins the next one, so that one is
+no delimiter (`a \\`, then `E`, #582); in a body with a heredoc opener a
+line continuation splits (`cat <\\`, then `<E`), no ALLOWED entry's check
+counts (#582).
 
 Two rules hold on every shell line, whatever its output does (#515):
 
@@ -600,7 +676,8 @@ only names that are:
     else in it defines, unsets, aliases or rebinds a helper's name;
   * assigned from `$(md_code "$name")`, a constant or such names at EVERY
     assignment in the body -- the last one by line can sit in a branch that
-    doesn't run;
+    doesn't run --, one of which holds where the name is used (#586, as for
+    the constant rule);
   * constant or numeric by construction, as above;
   * on ALLOWED with `sink="summary"`.
 
@@ -710,6 +787,26 @@ list -- a message added to any of them is checked without anyone opting it in.
 
 Not covered (each would need a parser this script doesn't have):
 
+  * on a print's own command, stdout duplicated by an input operator
+    (`echo "$V" > f 1<&2`, `1<> /dev/stderr`) or a numbered stdout redirect
+    to a stream after a file one (`echo "$V" > /dev/null 1>/dev/stderr`; a
+    piped group's closer reads both, bundle review rounds 13 and 14), an `exec >&2` inside a group sent to a file (`{ exec
+    >&2; echo "$V"; } > f`), and a trace bash writes of every command
+    (`SHELLOPTS: xtrace` in an `env:`, `shell: bash -x {0}`, `set -x` or a
+    DEBUG trap on an earlier line), and a print word an earlier line
+    redefines (`echo() { ...; }`, `alias echo='>&2 echo'`) in a group piped
+    on and sent to a file (`true | { echo "$V" 1<&2; } > f`) -- read the
+    same before the bundle review of #582 (rounds 5 and 8). Before #581 a
+    group opened after a pipe was refused as a whole, harmless or not, which
+    refused these forms too; #581 reads such a group's redirect, and these
+    forms are left to the shared shell reader this guard lacks.
+    Left to it as well, and refused before #581 for the same reason: a
+    quoted or escaped descriptor on a redirect before the print word in such
+    a group (`true | { >&"2" echo "$V"; } > g`, `1>&"2"`, `>&\\2`), a
+    redirect of its closer that a line continuation splits (`true | { echo
+    "$V"; } >\\<newline>&2`), and its target set anew by a sourced
+    here-string after an assignment the guard reads (`f=g; source /dev/stdin
+    <<< f=/dev/stderr`, then `true | { echo "$V"; } > "$f"`).
   * what another command prints -- `jq`, `git`, `gh`, `vale`, a script run
     from a file, the output of a `$(...)` substitution (its variables are
     checked, its output is not; #492 found `du` echoing a file name that way)
@@ -728,6 +825,28 @@ Not covered (each would need a parser this script doesn't have):
     pattern's `)` from the substitution's close needs reading the `case`'s
     words; and a heredoc opened inside a substitution (`x=$(cat <<EOF`), whose
     lines are read as the heredoc's own, not the substitution's (#515);
+  * a duplication to stderr before the command word whose target is quoted
+    or escaped (`>&"2" echo "$V"`, `>&'2'`, `>&\\2`, `1>&"2"`, in
+    `x=$(...)` or a group too): bash removes the quoting before it
+    duplicates, the reader of a leading redirect takes the target as written
+    and finds no stderr redirect -- the same duplication after the command
+    word (`echo "$V" >&"2"`) is read (review of #585; base identical);
+  * a `$(` run on the lines of an unquoted shell heredoc that ends before
+    bash's close, so the fail-closed reading to the heredoc's end doesn't
+    apply: a heredoc opened inside the run (`$(cat <<X`, then `)`, `X`,
+    `echo "$V" >&2)`), a `)` in a parameter expansion's word (`$(echo
+    ${x:-)} "$V" >&2)`) and a `)` after an escaped quote in `$'...'`
+    (`$(echo $'\\')'`, then `echo "$V" >&2`, `)`) -- the run is read by a
+    lighter reader than a line of code, where the same forms are refused
+    (#582);
+  * a `{` alone on its line closed by a `}` inside a line (`{`, `cat; }`),
+    in a body with a later group over lines into a file: the lines of such
+    groups are paired by counting `}` at a line's start and `{` alone, so
+    the later closer pairs with an earlier `{` and the lines between are
+    read as the file's (`{`, `true |`, `{`, `cat; }`, `}`, `echo "$V"`, `g()
+    {`, `true`, `} > f`) -- a `{` left open after a pipe on its own line
+    refuses instead (#581); pairing them needs the statement reading of a
+    shared lexer;
   * a leading value the line-start rule can't see: an `echo` whose first word
     is built by a command substitution or a variable holding the whole
     message, and a call site of a helper such as fork-guard's or setup-vale's
@@ -801,10 +920,17 @@ Not covered (each would need a parser this script doesn't have):
     its place in it, its `if:` and `continue-on-error:`, a reading step with
     `if: always()`, and an `exit 0` below the line that writes the output are
     the reason's, read by hand;
-  * prints the selector doesn't see: `tee` or `cat` reading a file, a
+  * prints the selector doesn't see: `tee` or `cat` reading a file (also one
+    a group piped on wrote, `true | { echo "$V"; } > g; cat g`, refused
+    before #581 only because every such group was), a
     here-string fed to a command other than `cat` (`tr a b <<<"$V"`; a
     `cat <<<"$V"` is read as a print, #513), `set -x` tracing, an EXIT trap or a function that prints and is
-    called elsewhere, `logger`;
+    called elsewhere (an `eval` defining one too; a function's `local` is
+    gone where they run, #586), `logger`;
+  * `exit` redefined from outside the body: an earlier step's `$GITHUB_ENV`
+    setting `BASH_ENV` or an exported function `BASH_FUNC_exit%%`, so that
+    a branch ending in `exit` may go on (#586, `Holding.leaves` reads only
+    the body's own `exit()`, `enable` and aliases);
   * a canonical `shown` that is defined only after its first use (the guard
     checks that the body or heredoc defines it, not where), and one rebound
     in a way that doesn't name it, quotes and backslashes removed: through
@@ -864,16 +990,15 @@ Not covered (each would need a parser this script doesn't have):
     log line nor, in a heredoc whose stderr goes to an env file, as an entry
     (#513): in Python `logging.warning(p)`, `warnings.warn(p)`, an uncaught
     `raise ValueError(p)` (its traceback), `assert False, p`, `sys.exit(p)`,
-    `os.write(2, ...)`, a print or stderr writer under another name (`w =
-    sys.stderr.write`, `say = vars(builtins)["pr" + "int"]`), and every print
-    after `sys.stderr = sys.stdout`; in Node `throw new Error(p)`,
-    `process.emitWarning(p)`, `fs.writeSync(2, ...)` and a stderr writer
-    under another name (`process.stderr.write.bind(process.stderr)`). The
-    set is open-ended: telling it apart needs a Python and a JavaScript
-    parser. An alias that names `print` or `console` is refused as
-    `<unknown writer>` instead (`say = print`, `functools.partial(print,
-    file=sys.stderr)`, `console["error"]`, `const e = console.error`, see
-    below);
+    `os.write(2, ...)`, a print under a name built at run time (`say =
+    vars(builtins)["pr" + "int"]`), and every print after `sys.stderr =
+    sys.stdout`; in Node `throw new Error(p)`, `process.emitWarning(p)` and
+    `fs.writeSync(2, ...)`. The set is open-ended: telling it apart needs a
+    Python and a JavaScript parser. An alias that names `print`, `console`,
+    `sys.stderr` or `process.stderr` is refused as `<unknown writer>`
+    instead (`say = print`, `functools.partial(print, file=sys.stderr)`,
+    `console["error"]`, `const e = console.error`, `w = sys.stderr.write`,
+    `process.stderr.write.bind(process.stderr)`, #588, see below);
   * an interpreter fed by a pipe (`cat <<PY | python3 -`): the heredoc is
     `cat`'s, read as data or shell text, and the interpreter's own stdout is
     not followed; nor a redirect written before the command (`<<'PY' python3
@@ -924,10 +1049,36 @@ Not covered (each would need a parser this script doesn't have):
     (`sys.stdout.writelines([p])`, `sys.stdout.buffer.write(...)`,
     `json.dump(p, sys.stdout)`, `out = sys.stdout`) where the heredoc's
     stdout reaches the log, an env file or the summary (`<unknown writer>`,
-    #513); not covered: a stream reached without naming those
-    (`from sys import stdout`, `getattr(sys, "stdout")`, `os.write(1,
-    ...)`, `pprint.pprint`, `input(prompt)`, a child process that inherits
-    stdout, `globalThis["console"]`). A print's `file=` is read (#511): `sys.stdout` and
+    #513). So is, since #588, the line that takes such a stream under another
+    name (`const {stdout} = process`, `process['stdout']`, `process/**/
+    .stdout`, `from sys import stdout`, `getattr(sys, "stdout")`), and on
+    every heredoc one that does so with stderr or with the object itself
+    (`const q = process`, `require('process')` bound to another name,
+    `import sys as s`, `s = sys`, `f(sys)`, `process[name]`) -- the line that
+    makes the name, not the prints through it (`stream_aliases`). Not
+    covered, as only running the code or following values tells it: a
+    stream reached by its descriptor (`os.write(1, ...)`, `fs.writeSync(1,
+    ...)`, `Deno.stdout`), a library that prints (`pprint.pprint`,
+    `input(prompt)`, `sys.displayhook(p)`), a child process that inherits
+    stdout, a name built at run time or written with an escape
+    (`eval("pro" + "cess")`, `proc\\u0065ss`), and the object taken from
+    another one that holds it (`globalThis["process"]`, `const {process: q}
+    = globalThis`, `subprocess.sys`). Nor, for the same reason, the object
+    or a stream reached by another call or spelling: in Node
+    ``require(`process`)``, `require(('process'))`, `const r = require;
+    r('process')`, ``import(`node:process`)``,
+    `createRequire(...)('process')`, `process.valueOf()['stdout']`,
+    `process.__lookupGetter__('stdout')()` and `process._rawDebug(p)`; in
+    Python `import_module(name='sys')`, `__import__(r'sys')`, `i =
+    __import__; i('sys')`, `from sys import modules as m`, `from sys import
+    __dict__ as d`, `globals()['sys']` and
+    `pkgutil.resolve_name('sys:stdout')`. Nor an alias in code that
+    `js_code` or `py_code` takes for a regex or a string (between the `/` of
+    `const x = 1. / 2; ...; const y = 3 / 1`, or the quotes of `export
+    default /'/; ...; const t = '/'` and, since Python 3.12, of `x =
+    f"{'"'}"; ...; y = ' '`), or a name an unquoted heredoc splits by a
+    backslash at the line end (`pro\\` then `cess`, `import s\\` then `ys
+    as s`), which the shell joins. A print's `file=` is read (#511): `sys.stdout` and
     `sys.__stdout__` are stdout, `sys.stderr` and `sys.__stderr__` stderr (in
     parentheses too); any other `file=` is read as stdout and as stderr both,
     so it reaches the log and, in an env-file or summary heredoc, that sink
@@ -949,11 +1100,32 @@ Not covered (each would need a parser this script doesn't have):
     refused where the heredoc's stdout reaches a sink, see above), and a
     write to a file the heredoc opens that isn't a named print
     (`f = open(...)` then `f.write(p)`), which isn't read at all;
-  * for the constant rule, whether an assignment runs where it stands: a
-    literal assignment in a pipeline (`true | N=1`), in the background
-    (`N=1 &`), in a function that is never called or under `if false` still
-    makes an otherwise unset name constant, though the print sees the name
-    unset (or as the runner set it);
+  * for the constant rule and the file-target trust, which branch runs:
+    since #586 an assignment holds for a use only where it always runs
+    before it (see the constant rule), so a pipeline (`true | N=1`), the
+    background (`N=1 &`), a branch, a loop body below the use and a
+    function body no longer make a name constant or a file target, nor
+    does a function's `local` for a function defined in it, a declaration
+    with an option other than plain attributes (`declare -p x=a`, `export
+    -f x=a`), an append or an element (`x+=a`, `x[1]=a`; `x[0]=a` too, fail
+    closed), or a compound that is a function's body (`f() if ...`); an
+    `if false` with an `else` that assigns too, or a `case` with a `*` arm,
+    holds whichever branch runs. What the guard doesn't read refuses
+    although harmless (#586): a constant condition (`if true; then x=a;
+    fi`), an `if`'s condition list (`if ! x=a; then`), an assignment in a
+    group (`{ x=a; }`) or in a `$(...)` for a use inside it, an assignment
+    after text `unquoted` misreads (a `'"'` in a backtick in double
+    quotes), a pattern the guard can't read (`a|*)`, `(*)`, `"a")`,
+    `$(...)`, `"a"|*)`: any quote, escape or expansion in it), a compound in a list (`true &&
+    if ...`), a compound deeper than HOLDING_DEPTH blocks, a function body
+    called after an assignment that follows its definition (calls aren't
+    followed), any body with a `'` in a `${...}` in double quotes (bash
+    opens a quote there after `#`, `%`, `/`, `^` or `,`, the guard doesn't:
+    `: "${u#'}"`), a body whose blocks aren't attributed (`coproc N { ...; }`,
+    `time { ...; }`, `then` right after `]]`), a name a test on a print's
+    line reads (every name of the line counts) and a file target one use
+    of which stands before its assignment (no file target anywhere in the
+    body);
   * a redirect target that is a standard stream by a route the guard
     doesn't read as one (#517): a relative literal path after a `cd` or
     `pushd` into `/dev`, `/dev/fd` or `/` (`cd /dev; echo "$V" > stderr`), a
@@ -963,9 +1135,9 @@ Not covered (each would need a parser this script doesn't have):
     `: "${f:=/dev/stderr}"`; `printf -v` and `-vf`, a quoted `read` target,
     a nameref to it, `declare -n r=f` then `r=/dev/stderr`, a quoted
     `declare -g "f=..."`, and the text of an `eval` or a trap are read
-    since #520, see `Bindings`) or only
-    in a branch that doesn't run (`if false; then f=out; fi`), and an
-    env-file or summary variable the body rebinds
+    since #520, see `Bindings`; one assigned only in a branch that doesn't
+    run, `if false; then f=out; fi`, no longer holds since #586, see the
+    constant rule), and an env-file or summary variable the body rebinds
     (`GITHUB_OUTPUT=/dev/stderr`);
   * a trusted name, runner directory or `mktemp` emptied or rebound by
     code the body doesn't hold (#517, #520): a script `source`d from a file
@@ -976,13 +1148,33 @@ Not covered (each would need a parser this script doesn't have):
     itself holds are read with their quotes and backslashes removed, and a
     target or definition built at run time voids the trust (`Bindings`,
     #520);
-  * a stream written by a command rather than a redirect (#517): `tee
-    /dev/stderr <<< "$V"`, `| dd of=/dev/stderr`, `| cp /dev/stdin
-    /dev/stderr`, `| xargs ... sh -c '... >&2'`, a file written and then
-    printed (`echo "$V" > f; cat f`), and a function that prints to stderr
-    fed a heredoc, a here-string or a pipe at its call (`fn() { cat >&2;
-    }`, then `fn <<EOF > f`): what a command or a function called elsewhere
-    does with its input isn't read;
+  * a stream written by a command rather than a redirect (#517) -- but a
+    `tee`'s files and a `dd`'s `of=` on a print's own statement, read since
+    the bundle review: `tee /dev/stderr <<< "$V"` (no print word feeds the
+    tee, also in a `<(...)` or a `$(...)`: `cat <(tee /dev/stderr <<<
+    "$V") > f`, `f=/dev/stderr; { tee "$f" <<< "$V"; } > g`), `| cp
+    /dev/stdin "$f"` and `| sh -c 'tee "$0"' "$f"` outside a compound
+    opened after a pipe (`{ echo "$V" | cp /dev/stdin "$f"; } > g`; in a
+    subshell or a `$(...)` opened after one too, `true | ( echo "$V" | cp
+    /dev/stdin "$f" ) > g`), a `tee` the print's statement doesn't reach --
+    on the next line after a trailing `|` (`echo "$V" |`, then `tee "$f"`,
+    in a group into a file), after a `<&0` (`| tee <&0 "$f"`, whose `&`
+    ends the statement there) or spelled other than by quotes and
+    backslashes -- by a backtick (`` | `echo tee` "$f" ``), in ANSI-C or
+    locale quoting (`$'tee'`, `$"dd"`), by a brace expansion (`t{e,}e`,
+    `dd {of=$f,if=x}`), by an expansion inside the word (`t${x}ee`) or
+    split by a line continuation across the step's
+    lines, which `logical_lines` joins by a space (`t\\` then `ee`) --, `|
+    xargs ... sh -c '... >&2'`, a file written and then
+    printed (`echo "$V" > f; cat f`, `tee < f`, `cp f /dev/stderr` -- from a
+    group or a pipe alike, `true | { echo "$V"; } > f; cat f`, #581), and a
+    function that prints to stderr fed a heredoc, a here-string or a pipe at
+    its call (`fn() { cat >&2; }`, then `fn <<EOF > f`): what a command or a
+    function called elsewhere does with its input isn't read;
+  * a redirect whose descriptor an array element names (`echo "$V"
+    {a[0]}> f`): bash opens another descriptor and leaves stdout on the log,
+    the guard reads `}>` as stdout's redirect into a file (#581; FD_VARIABLE
+    takes a plain name only);
   * the lines after a heredoc bash ends on its opener's own line, or never
     opens (#569): one in a `$((` that bash, finding no arithmetic there,
     reads as a substitution with a `((` command in it (`$(((1))<<\\E)`,
@@ -1004,7 +1196,16 @@ Not covered (each would need a parser this script doesn't have):
     encoding rule is applied to it; and one fed to a group without any
     redirect, whose output goes to the log (`{ cat; } <<< "$V"`, `{ cat;
     } < <(echo "$V")`, `( cat ) <<< "$V"`): read as before #517, unread,
-    since `while read ...; done <<< "$V"` reads the same way (#517);
+    since `while read ...; done <<< "$V"` reads the same way (#517) -- one
+    whose closer's redirect or pipe sends it to stderr is read (`( cat )
+    <<< "$V" >&2`, `| { cat; } >&2`, #585), but not one an enclosing group
+    sends there (`{ ( cat ) <<< "$V"; } >&2`) or a `cat` prints from a
+    `<(...)` (`cat <( ( cat ) <<< "$V" ) >&2`), nor where the closer's pipe,
+    or a group a later stage opens, goes on on the next line (`( cat ) <<<
+    "$V" |`, then `cat >&2`; `| { cat`, then `} >&2`), nor one whose group
+    prints to stderr only from a substitution in it (`{ x=$(cat >&2); } <<<
+    "$V" > f`): the closer's statement is read on its line, and a group's
+    commands by their own redirects (#585);
   * an env file or the summary named in a spelling ENV_FILE and
     SUMMARY_FILE don't read on a group's closer or a `tee` (`} >>
     ""$GITHUB_STEP_SUMMARY`, `| tee -a ""$GITHUB_STEP_SUMMARY`): read as
@@ -1020,13 +1221,20 @@ Not covered (each would need a parser this script doesn't have):
     before the print: which name it sets is the value of `$n` or `$e` when
     the line runs, and refusing it would mean refusing every such binder in
     a body that masks;
-  * a quoted `(`, `)` or `$(` inside a `$(...)`, or a `"` inside a
-    backtick inside `"..."` (#520): the line's own reading takes the quote
-    for the substitution's text, and the statement after it is read as
-    part of it (`: $(: ")"); unset RUNNER_TEMP`, `: "`: "`"; unset
-    RUNNER_TEMP`, `: $(: ")"); echo "$V"`), so neither a binding nor a
-    print there is read: the line readings find a substitution's end
-    without reading its quotes as bash does;
+  * a `"` inside a backtick inside `"..."` (#520): the line's own reading
+    takes the quote for the string's end, and the statement after it is
+    read as part of the string (`: "`: "`"; unset RUNNER_TEMP`, `: "`:
+    "`"; echo "$V"`), so neither a binding nor a print there is read. A
+    quoted `(` or `)` inside a `$(...)`, `<(...)` or `>(...)` (`: $(:
+    ")"); echo "$V"`), also in a `$(...)` inside its double quotes (`: $(:
+    "$(: ")")"); echo "$V"`), and a quoted `}` inside a `${...}` are read
+    with their quotes since #582;
+  * a backtick substitution inside another one (`` x=`y=\\`echo \\\\\\$V
+    >&2\\`` ``, #582): bash unescapes its text once per level, so the inner
+    one runs as a substitution of its own; the line readings take its
+    escaped backticks for text and read no print there -- only the escapes
+    of one level are read (`` x=`echo "\\$V" >&2` ``), and reading the
+    inner levels would need the substitution readers to unescape each body;
   * the callback code of `mapfile` or `readarray` (`-C "f=/dev/stderr; :"`,
     #520): run per line read, like an `eval`'s, but not read as code --
     neither its bindings nor its prints; the callback is a string bash runs
@@ -1110,11 +1318,16 @@ Not covered (each would need a parser this script doesn't have):
     those that each hold a redirect before a common pipe (`echo "a" >&2 `
     2000 times, then `| sed p > f`: 5 s), printfs whose formats all differ in
     their conversions (4 s at 2000) and a `${` or `$(` each print leaves open
-    (`echo ${V:-a;` 2000 times: 7 s). Not linear either is a body where one
-    name is assigned on many lines and printed on many (`x=1`, then `echo
-    "$x"`, 1000 times: some 20 s; `x="$(shown "$VALUE")"` in its place:
-    seconds at 4000): `clean_shell` reads every assignment to the name once
-    per print of it;
+    (`echo ${V:-a;` 2000 times: 7 s). A body where one name is assigned on
+    many lines and printed on many is read in linear time since #594 (`x=1`,
+    then `echo "$x"`, 4000 times: some 2 s, 47 s at 2000 before; the
+    assignments in `if` or loop blocks, or masked, `x="$(shown "$VALUE")"`:
+    under 10 s): the assignments to a name are read once (`built`), and so
+    is where they hold (`Holding.holds_from`), not once per print. So is a
+    body where the name is used on many lines that write the step summary
+    (`x=1`, then `echo "$x" >> "$GITHUB_STEP_SUMMARY"`, `clean_summary`) or
+    run `eval` (`eval "echo a$x"`, `constant_shell`), since #642: some 5 s
+    at 4000 each, 17 s at 1000 and over a minute at 2000 before;
   * a comment inside a backtick that ends in a backslash (``x=`x=a #
     c\\``, then `a[1<<"true"]=x`; ``x=`# x=\\``, then `1 a[1<<"true"]=x`):
     bash ends the comment at the line end and reads the next line as a
@@ -1200,6 +1413,28 @@ heredoc reading err towards a finding, #507):
     Python or Node heredoc (`"shown"` in a string, `f(shown=1)`) or an
     `export -f shown` in shell (#513) -- reword, or add `<unknown writer>`
     or `<env file opened>` to ALLOWED with the reason;
+  * a line that takes a standard stream, `process` or `sys` under another
+    name and prints nothing through it (#588): `import sys as s` for
+    `s.argv`, `from sys import stdout` for `stdout.isatty()`, `from sys
+    import stderr` for `print("x", file=stderr)`, `f(process)`
+    and `def f(sys)`, also where `process` or `sys` is a name of the
+    heredoc's own passed on (`items.map(process)`), `process ===
+    undefined`, and stderr handed to a library or written a constant other
+    than by `write(` (`traceback.print_exc(file=sys.stderr)`,
+    `sys.stderr.writelines(["x"])`; a print's `file=sys.stderr` more than
+    JOINED_LINES lines below its `(` too) -- use the plain `sys.argv`,
+    `process.env`, or `<unknown writer>` on ALLOWED with the reason. Common
+    idioms among them: `subprocess.run(..., stderr=sys.stderr)`,
+    `logging.basicConfig(stream=sys.stderr)` and
+    `traceback.print_exc(file=sys.stderr)` go without the argument, as
+    stderr is the default; `stdio: [..., process.stderr]` and
+    `child.stderr.pipe(process.stderr)` become `stdio: [..., 'inherit']`;
+    `parser.print_help(sys.stderr)` and `json.dump(x, sys.stderr)` have no
+    such form and need the ALLOWED entry, or `parser.print_help()` on stdout.
+    `print("x", file=sys.stderr)` and `sys.stderr.write("x")` stay accepted.
+    Refused as well:
+    such a word in a string or comment past a `/` the guard can't tell for a
+    division or a regex, or past a quote it can't close (`js_code`);
   * a stderr print of a heredoc whose opener names `2>&1` or `|&` anywhere,
     also where stderr stays on the log (`2>&1 >> "$GITHUB_OUTPUT"`): read as
     an env-file entry and as a log line both;
@@ -1258,6 +1493,50 @@ heredoc reading err towards a finding, #507):
 Refused although harmless (the log rule's redirect reading and the reading
 of an unquoted shell heredoc err towards a finding, #515):
 
+  * a substitution over lines of an unquoted heredoc, or a backtick's `\\$`
+    on one, whose print bash sends where the opener's redirects send
+    stderr (`cat > f 2>&1 <<E`, then `$(`, `echo "$V" >&2`, `)`; then
+    `` `echo "\\$V" >&2` ``, #582): read as a log line, as such a
+    substitution on one line always was;
+  * a line with a value in a substitution over lines of an unquoted heredoc
+    whose close the guard can't tell -- a `case` in it, or more than
+    JOINED_LINES lines -- printed or not (`cat > f <<E`, then `$(`, `case a
+    in a) echo "$V";; esac`, `)`, #582): read as a log line, failing closed;
+  * a print piped into a `cat` or `tee` with a redirect before its word
+    that writes elsewhere after all (`| > f cat`, `| > f tee g`, #581): read
+    as one with the redirect after the word (`| cat > f`, above); a print
+    piped into a command whose word bash expands (`| "$GREP" -q x > f`,
+    `| x=$(true) grep q > f`) or after a wrapper's option the guard doesn't
+    know (`| exec -a n grep q > f`, `| env -u x grep q > f`), or one with
+    a word `tee` or `cat` anywhere (`| grep -v cat > f`): read as a pipe
+    into `tee` or `cat`, failing closed (#581); and a print
+    in a group into a file whose command, before or after the print word,
+    sends stdout to stderr after sending stderr where stdout goes (`{ 2>&1
+    >&2 echo "$V"; } > f`, #581): read as a print to stderr;
+  * a print that feeds a group, compound or subshell opened after a pipe
+    inside a group into a file (`{ echo "$V" | { cat; }; } > f`): what the
+    fed group does with its input isn't read, so the print stays on the log
+    (#581), as it was read before; and a group, loop or subshell whose
+    closer pipes into a compound command (`{ echo "$V"; } | { cat > f; }`,
+    `done | if ...`): its statement ends at the compound's first `;` or
+    pipe, so where the compound sends the group's output isn't read and its
+    prints stay on the log, on one line or over lines (`{`, `echo "$V"`,
+    `} | { cat > f; }`) (#581, fifth and sixth review); and a group or
+    compound opened after a pipe whose closer pipes on (`true | { echo "$V";
+    } | sed p > f`): the later stages aren't read for where they send its
+    output (`| dd of=/dev/stderr`, `| sh -c 'cat >&2'`), so its prints stay on
+    the log, as before #581 read such a group -- and so does an enclosing
+    group's closer that pipes on (`{ true | { echo "$V"; }; } | sed p > f`,
+    ninth and tenth review);
+  * a group's closer that sends the group to `/dev/stdout` or `/dev/fd/1`
+    inside a group into a file (`{ { echo "$V"; } > /dev/stdout; } > f`):
+    read as a standard stream, so the enclosing group's file redirect takes
+    its prints off the log no more than a print's own `> /dev/stdout` (#581);
+  * a group over lines into a file with a `{` left open after a pipe on a
+    line inside it (`{`, `true | {`, `echo "$V"`, `}`, `} > f`): its closer
+    may be that `{`'s, as lines are counted by a `}` at their start, so it
+    takes no line off the log (#581);
+
   * a print whose stdout bash sends to a file or nowhere through a redirect
     the guard reads as the log: `1> f`, `&> f`, `>& f` and `>&-` (`1>> f`,
     `>> f` and `&>> f` are read as files) -- on a print, on a group's closer
@@ -1276,7 +1555,9 @@ of an unquoted shell heredoc err towards a finding, #515):
   * a print inside a group, compound or subshell redirected into a file
     that sends its own stdout to stderr, another descriptor or a standard
     stream, where the group's redirect takes that off the log as well (`{
-    echo "$V" >&2; } 2>> f`, `{ echo "$V" >&2; } > f 2>&1`, `} &> f`),
+    echo "$V" >&2; } 2>> f`, `{ echo "$V" >&2; } > f 2>&1`, `} &> f`; a
+    `cat` that prints a `<(...)` likewise, `{ cat <(echo "$V") >&2; } > f
+    2>&1`, #585),
     duplicates onto a descriptor that isn't open (`>&3`) or prints to the
     group's stdout after all (`> /dev/stdout`, `> >(cat)` under `} > f`):
     every such print is read as a log print -- write the file directly
@@ -1380,8 +1661,10 @@ err towards a finding, #517):
   * a print in a pipeline stage before the last, or a group a heredoc is
     fed to on its closer, that sends its own stdout to stderr, another
     descriptor or a standard stream and then into a file after all (`echo
-    "$V" >&2 > g | grep q > f`, `{ cat >&2 > g; } <<EOF > f`): every such
-    print is read as a log print, as one in a group always was.
+    "$V" >&2 > g | grep q > f`, `{ cat >&2 > g; } <<EOF > f`), and so a
+    `cat` that prints a `<(...)` (`cat <(echo "$V") 2>&1 >&2 | grep q > f`,
+    #585): every such print is read as a log print, as one in a group
+    always was.
 
 Refused although harmless (the env-file line-start and the escape rules
 err towards a finding, #515):
@@ -1416,8 +1699,12 @@ rebinding rules err towards a finding, #515):
     sends anything to stderr, another descriptor or a standard stream, also
     one that only captures (`x=$(echo "$V"; echo done >&2)`, `x=$(echo "$V"
     > /dev/stdout)`, `$(echo "$V" >&1)`), or that a group around it sends
-    into a file after all (`{ x=$(echo "$V" >&2); } 2> f`) -- print the
-    message outside the substitution;
+    into a file after all (`{ x=$(echo "$V" >&2); } 2> f`) -- and so every
+    print inside a `<(...)` no `cat` reads, or inside one in such a body,
+    where it sends anything there, whatever a group around the line's
+    statement does with its stdout (`mapfile -t a < <(echo "$V"; echo b
+    >&2)`, `x=$(cat <(echo "$V"; echo b >&2))`, `{ cat <(echo "$V"; echo
+    b >&2); } > f`, #585) -- print the message outside the substitution;
   * a summary write inside a substitution read as a summary line of its own
     -- a pipeline into `tee` there is `<command output>`, as on a line of its
     own -- and a line of an unquoted shell heredoc whose substitution prints
@@ -1492,11 +1779,13 @@ that reads a process substitution errs towards a finding, #566):
     an unknown value, so it is no constant and no file target (`echo do
     x=a`, then `x=b`, `echo "$x"`) -- quote the argument;
   * a name outside every print on a line that leaves a quote open after a
-    print (`true | echo a; y="$V`, then `b"`), or that feeds an input to a
-    group on its closer whose commands print to stderr (`( cat >&2 ) <<< a;
-    cat <(echo a); y="$V"`), where the line's only log prints stand in a
-    process substitution or at a pipeline's end: the line counts whole, as
-    one without a log print does -- put the statement on a line of its own.
+    print (`true | echo a; y="$V`, then `b"`), where the line's only log
+    prints stand in a process substitution or at a pipeline's end, or that
+    feeds an input to a group on its closer whose commands print to stderr,
+    whatever print it holds, inside a substitution too (`( cat >&2 ) <<< a;
+    echo b; y="$V"`, `x=$(true <( ( cat >&2 ) <<< a)); echo "$V" > f`, #585):
+    the line counts whole, as one without a log print does -- put the
+    statement on a line of its own.
 
 Refused although harmless (the redirect target trust errs towards a
 finding, #520):
@@ -1774,6 +2063,17 @@ finding, #571):
     then `g()`). Write `\\u2028` in a string, and the code after the comment
     on a line of its own.
 
+Refused although harmless (the reading of nested text ends at a depth, #597):
+
+  * a shell line, or a line of an unquoted heredoc, that nests more than
+    SUBSTITUTION_DEPTH substitutions (`$(...)`, `$((...))`, backticks,
+    `<(...)`, `>(...)`, counted together) or more than EXPANSION_DEPTH
+    `${...}` in each other, on one line or over lines the guard joins (the
+    finding is on the first), whatever stands in them: what is nested deeper
+    isn't read, so the line is a `<deep substitution>`. What stands less
+    deep on it, and every other line, is read as ever. Split the line into
+    statements of their own.
+
 Refused although harmless (the reading of a line that starts with a comment
 marker errs towards a finding, #556):
 
@@ -1810,7 +2110,7 @@ import re
 import sys
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -1847,6 +2147,10 @@ PY_INTERPRETER = re.compile(r"\b(?:python|pypy)[0-9.]*\b")
 JS_INTERPRETER = re.compile(r"\b(?:node|deno|bun)\b")
 # `$name`, `${name...}`, `$1`; `${{` is an expression, `${#` a length.
 SHELL_REF = re.compile(r"\$(?:\{(?!\{)(#?)([A-Za-z_][A-Za-z0-9_]*|[0-9])([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]))")
+# The operator of a `${name...}` whose word is expanded as text: `-`, `+`,
+# `=`, each also after a `:` -- not `?`, whose word is an error message, nor a
+# pattern's.
+DEFAULT_WORD = re.compile(r":?[-+=]")
 # `$(shown "$x")`, `$(shown "${x}")`, `$(shown "$1")`.
 SHELL_MASKED = re.compile(r"""\$\(shown "\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"\)""")
 MASKED_ASSIGNMENT = re.compile(r"""^"?\$\(shown "\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"\)"?$""")
@@ -2304,6 +2608,7 @@ class Body:
     structure: tuple[list[str], Checks] | None = field(default=None, compare=False, repr=False)
 
 
+
 def finding(path: str, line: int, step: str, message: str) -> dict:
     return {"path": path, "line": line, "step": step, "message": message}
 
@@ -2450,10 +2755,12 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
     holds is still read where that refuses (a summary write there).
     """
     out = []
-    i, quote, depth, inner, commented = 0, None, 0, None, 0
+    # One entry per open substitution: the quote open in it, and the `(`
+    # opened in it and not yet closed.
+    i, quote, levels, commented = 0, None, [], 0
     while i < len(text):
         c = text[i]
-        if c == "\\" and quote != "'":
+        if c == "\\" and quote != "'" and not (levels and levels[-1][0] == "'"):
             out.append(fill * len(text[i:i + 2]))
             i += 2
             continue
@@ -2465,23 +2772,43 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
         elif quote == "'":
             quote = None if c == "'" else quote
             out.append(fill)
-        elif depth:
-            # Quotes inside the substitution are tracked for the comment only;
-            # its `(` and `)` count as before.
+        elif levels:
+            # Quotes inside the substitution are tracked: a `(` or `)` in one
+            # is text, as bash reads it (`<(echo "a ) $V")`, `$(: ")")`,
+            # #582), a `$(` in its double quotes opens one of its own
+            # (`$(: "$(: ")")")`), a backslash escapes in a `$'...'` there,
+            # and a `#` there starts no comment.
+            top = levels[-1]
+            opens = False
             if commented:
                 pass
-            elif inner is not None:
-                inner = None if c == inner else inner
+            elif top[0] in ("'", "$'"):
+                top[0] = None if c == "'" else top[0]
+                c = ""
+            elif top[0] == '"':
+                top[0] = None if c == '"' else top[0]
+                opens = text.startswith("$(", i)
+                c = ""
             elif c in "'\"":
-                inner = c
+                top[0] = "$'" if c == "'" and ansi_c_opens(text, i) else c
             elif c == "#" and text[i - 1] in " \t;&|()":
-                commented = depth
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth:
-                inner = None
+                commented = len(levels)
+            else:
+                opens = text.startswith(("$(", "<(", ">("), i)
+            if opens:
+                levels.append([None, 0])
+                out.append(fill * 2)
+                i += 2
+                continue
+            if c == "(":
+                top[1] += 1
+            elif c == ")" and top[1]:
+                top[1] -= 1
+            elif c == ")":
+                levels.pop()
             out.append(fill)
         elif text.startswith(("$(", "<(", ">("), i):
-            depth = 1
+            levels.append([None, 0])
             out.append(fill * 2)
             i += 2
             continue
@@ -2494,7 +2821,7 @@ def _unquoted(text: str, fill: str, backticks: bool = False) -> tuple[str, int]:
         else:
             out.append(c)
         i += 1
-    return "".join(out), commented or depth
+    return "".join(out), commented or len(levels)
 
 
 # A stdout redirect whose target is the log after all: a standard stream by
@@ -2508,6 +2835,30 @@ LOG_TARGET = re.compile(r"""\s*(?:["']?(?:/dev/std(?:out|err)|/dev/fd/0*[12]|/pr
 # `>` is no stdout redirect of its own (#515). (`1> f` and `&> f` stay read as
 # the log, as before.)
 STDOUT_REDIRECT = re.compile(r"(?<![0-9&<>])(?:&(?=>>)|0*1(?=>>))?(?P<op>>>?)(?!&)\s*")
+# A redirect whose descriptor a variable names (`{n}> f`, `{fd}>> f`): bash
+# opens a new descriptor onto the file and stores its number in the name, and
+# stdout stays where it was (#581). Only a word of its own is one -- `x{n}> f`
+# and `"x"{n}> f` are a word and a stdout redirect, `${n}> f` an expansion
+# and one. Read on `unquoted(text, "x")`, where a quote stays part of its word.
+FD_VARIABLE = re.compile(r"(?:^|(?<=[\s;&|()]))\{[A-Za-z_][A-Za-z0-9_]*\}(?=[<>])")
+
+
+def fd_variables_blanked(text: str, bare: str) -> str:
+    """`bare`, the line's unquoted text, with each FD_VARIABLE written as digits: another descriptor's redirect (#581).
+
+    A blank before the `{` that a backslash escapes joins it to the word
+    before (`a\\ {n}> f`): read as stdout's, failing closed.
+    """
+    words = unquoted(text, "x")
+    out = bare
+    for m in FD_VARIABLE.finditer(words):
+        i = m.start()
+        if i >= 2 and words[i - 1] in " \t" and words[i - 2] == "\\":
+            continue
+        if bare[i:m.end()] != m.group():
+            continue  # inside text the line's reading blanked: not its redirect
+        out = out[:i] + "9" * (m.end() - i) + out[m.end():]
+    return out
 # A duplication of stdout onto another descriptor (`>&2`, `1>&2`, `>&3`,
 # `>&"$fd"`) -- not `>&-`, which closes it, nor `>& file`, bash's `&> file`,
 # nor another descriptor's (`2>&1`). Read on unquoted text, where a quoted
@@ -2629,6 +2980,8 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
     # x) > f`, then `)`, #520: `_unquoted`) -- and, since #520, one that
     leaves a quote, a `${`, a backtick or a `$'...'` open (`echo "$V" > f
     "`, then `" >&2`: `open_contexts`).
+    A redirect whose descriptor a variable names (`{n}> f`) opens another
+    descriptor and leaves stdout where it is (#581, `fd_variables_blanked`).
     `backticks`: as in `unquoted`; `extended=False` is the reading before
     #517.
     """
@@ -2637,8 +2990,8 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
         return "envfile"
     if writes_summary(text, backticks, numbered=False):
         return "summary"
-    redirects = list(STDOUT_REDIRECT.finditer(bare))
     if not extended:
+        redirects = list(STDOUT_REDIRECT.finditer(bare))
         if PIPE.search(bare):
             return "pipe"
         if any(LOG_TARGET.match(text, m.end("op")) for m in redirects):
@@ -2650,6 +3003,8 @@ def destination(text: str, backticks: bool = False, extended: bool = True) -> st
                 return "envfile"
             return "file"
         return "log"
+    # A `{name}>` opens another descriptor, no stdout redirect (#581).
+    redirects = list(STDOUT_REDIRECT.finditer(fd_variables_blanked(text, bare)))
     if opens_substitution(text):
         return "log"  # a substitution over lines: what follows on the next line is the statement's too
     if open_contexts(text):
@@ -2709,11 +3064,102 @@ def writes_summary(text: str, backticks: bool = False, numbered: bool = True) ->
     return False
 
 
+# A redirect operator at the start of a command, its descriptor too (`> f
+# cat`, `2>&1 tee`, `{n}> f cat`): read on unquoted text, up to its target.
+LEADING_REDIRECT = re.compile(r"\s*(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:&>>|&>|>>|>\||>&|<&|<>|<<<|<<-?|>|<)")
+
+
+# A word of a command as bash splits it, quotes and backslashes kept.
+STAGE_WORD = re.compile(r"""\s*((?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)""")
+# An assignment before a command's word (`x=1 tee`, `a[0]=1`, `x+=1`).
+STAGE_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+# Commands that run the command their words name, with the options each
+# takes without an argument: a stage's command is read after them (#581).
+COMMAND_WRAPPERS = {"command": {"-p"}, "builtin": set(), "exec": {"-c", "-l", "-cl", "-lc"},
+                    "env": {"-i", "-", "--ignore-environment"}, "nohup": set()}
+
+
+def command_word(text: str, bare: str) -> str | None:
+    """The word of the command a pipeline stage runs, read as bash reads it (#581).
+
+    After the redirects that stand before it (`> f cat`: `cat`), the
+    assignments (`x=1 tee`) and the commands that run the next word as the
+    command (`command`, `builtin`, `exec`, `env`, `nohup`, `COMMAND_WRAPPERS`,
+    with their options that take no argument and `--`), its quotes and
+    backslashes removed (`\\tee`, `'t'ee`: `tee`). `bare` is `text`
+    unquoted, offsets kept. A redirect target is read as TARGET_WORD reads
+    it, a process substitution (`> >(cat) tee`) as the blank `unquoted`
+    leaves for it. None -- read as the log by `pipes_to_log` -- where the
+    word isn't read so: a target that isn't, a word bash expands (`$cmd`,
+    `x=$(...)`), a wrapper's option the guard doesn't know (`exec -a n`,
+    `env -u x`).
+    """
+    i = 0
+    wrapper: str | None = None
+    options = True  # a wrapper's options not yet ended by `--`
+    while True:
+        if m := LEADING_REDIRECT.match(bare, i):
+            target = TARGET_WORD.match(text, m.end())
+            if target is not None:
+                i = target.end()
+            elif re.match(r"\s*[<>]\(", text[m.end():]) and not bare[m.end():m.end() + 2].strip():
+                i = m.end()  # the substitution is blank in `bare`: the next word is the command's
+            else:
+                return None
+            continue
+        w = STAGE_WORD.match(text, i)
+        if w is None:
+            words = bare[i:].split()
+            return words[0] if words else ""
+        raw = w.group(1)
+        if "`" in raw or text[w.end():w.end() + 1] == "(":
+            return None
+        if STAGE_ASSIGNMENT.match(raw) and wrapper in (None, "env"):
+            i = w.end()
+            continue
+        if "$" in raw:
+            return None
+        word = re.sub(r"""\\(.)|["']""", r"\1", raw)
+        if wrapper is not None and options and word.startswith("-"):
+            if word == "--":
+                options = False
+            elif word not in COMMAND_WRAPPERS[wrapper]:
+                return None
+            i = w.end()
+            continue
+        if word.rsplit("/", 1)[-1] in COMMAND_WRAPPERS:
+            wrapper, options = word.rsplit("/", 1)[-1], True
+            i = w.end()
+            continue
+        return word
+
+
+def names_tee_or_cat(text: str) -> bool:
+    """A word of a pipeline stage, its quotes and backslashes removed, names `tee` or `cat` (#581).
+
+    A stage whose command runs another command it names (`time tee`, `nice
+    -n 1 tee`, `stdbuf -o0 tee`, `timeout 5 tee`, `sh -c "tee f"`, `busybox
+    tee`) -- read as one into `tee` or `cat` wherever the word stands,
+    failing closed (`| grep -v cat > f` too).
+    """
+    for w in STAGE_WORD.finditer(text):
+        for word in re.sub(r"""\\(.)|["']""", r"\1", w.group(1)).split():
+            if word.rsplit("/", 1)[-1] in ("tee", "cat"):
+                return True
+    return False
+
+
 def pipes_to_log(text: str, backticks: bool = False) -> bool:
     """A shell line pipes into `tee` or `cat`, which print what they read to the log (#513).
 
     Failing closed: wherever `tee` writes besides, and whatever follows `cat`
-    (`| cat > f` is read as the log too).
+    (`| cat > f` is read as the log too) -- or stands before it (`| > f cat`,
+    `| > f tee /dev/stderr`, #581): the command's word is read after the
+    redirects, assignments and wrappers before it (`| x=1 tee`, `| command
+    tee`, `| \\tee`, `command_word`), and a stage whose command word the
+    guard can't read that way is read as the log -- as is one that names
+    `tee` or `cat` anywhere (`| nice tee`, `| sh -c "tee f"`,
+    `names_tee_or_cat`).
     """
     segments = statements_of(text, backticks)
     for i, (_, _, separator) in enumerate(segments[:-1]):
@@ -2722,8 +3168,8 @@ def pipes_to_log(text: str, backticks: bool = False) -> bool:
         j = i + 1
         if j + 1 < len(segments) and not segments[j][1].strip() and segments[j][2] == "&":
             j += 1  # `|&`, which `statements_of` splits into `|` and `&`
-        words = segments[j][1].split()
-        if words and words[0].rsplit("/", 1)[-1] in ("tee", "cat"):
+        word = command_word(segments[j][0], segments[j][1])
+        if word is None or word.rsplit("/", 1)[-1] in ("tee", "cat") or names_tee_or_cat(segments[j][0]):
             return True
     return False
 
@@ -2967,6 +3413,65 @@ def closer_fed(text: str, inputs: list[int] | None = None) -> list[int]:
         if sep == ")" or FIRST_WORD.match(bare, start, at).group(1) in CLOSERS:
             out.append(at)
     return out
+
+
+def fed_statement_end(text: str, at: int) -> int:
+    """Where the statement of an input fed to a closer at offset `at` ends: its group is read to there (#585).
+
+    The closer's redirects and pipes after the input are the group's too
+    (`( cat ) <<< "$V" >&2`, `{ cat; } < <(echo "$V") | cat >&2`): read
+    only up to the input, a redirect after it went unread. A group,
+    compound or subshell a later stage opens is read to its closer, its
+    `;` inside it (`| ( cat >&2 )`, `| { cat; } >&2`, `| while read l; do
+    ...; done >&2`, `| case x in x) cat;; esac >&2`, reviews of #585);
+    failing closed, so is a subshell the input stands in (`( ( cat ) <<< "$V"
+    ) >&2`): a `)` no `(` after the input opened -- that subshell's, or a
+    `case` pattern's -- ends nothing.
+    """
+    bare = unquoted(text)
+    depth, parens, start = 0, 0, at
+    for m in PIPELINE_SPLIT.finditer(bare, at):
+        opens, closes = segment_role(bare[start:m.start()])
+        depth += opens - closes + sum(count for _, count in piped_openers(bare, start, m.start()))
+        if m.group() == "(":
+            parens += 1
+        elif m.group() == ")":
+            parens = max(parens - 1, 0)
+        elif depth <= 0 and not parens:
+            return m.start()
+        start = m.end()
+    return len(text)
+
+
+def fed_heads(text: str, fed: list[int] | set[int]) -> tuple[str, ...]:
+    """The heads of a shell line its closer's group is read on: to the last input, and to its statement's end (#585).
+
+    Each reading ORs both, so none reads narrower than to the input alone:
+    a group a later stage opens and closes on the next line (`} <<< "$V" >
+    f | { cat`, then `}`) balances the closer in the longer head, and the
+    walk back to the opener on an earlier line would stop there (review of
+    #585).
+    """
+    at = max(fed)
+    return text[:at], text[:fed_statement_end(text, at)]
+
+
+def fed_inside_substitution(text: str) -> bool:
+    """An input fed to a group on its closer inside a substitution of a shell line, whose group reads (#585).
+
+    `x=$( ( cat >&2 ) <<< "$V")`, `cat <( { cat >&2; } <<< "$V")`: the
+    line's own reading blanks the substitution, so its closer and input are
+    read in its body -- each body, nested ones too, by `closer_fed`, and its
+    group by `group_reads` on the body's code before the input, failing
+    closed: the whole body before it, not only the group.
+    """
+    if "<<<" not in text and "<(" not in text:
+        return False
+    for body in substitution_bodies(text):
+        fed = closer_fed(body)
+        if fed and any(any(group_reads(code_of(head))) for head in fed_heads(body, fed)):
+            return True
+    return False
 
 
 def closed_group(units: list[Logical], head: str) -> str:
@@ -4398,6 +4903,9 @@ def continues_line(text: str, line: str | None = None) -> bool:
     blank: bash ends the command at the line end there. A line that leaves
     a quote, a backtick or a substitution open (`echo 'a\\`) goes on over
     the line end whatever its backslashes: it is joined, as before #520.
+    A backslash in a comment is the comment's text (`echo a > f # b \\`):
+    the line goes on only where what the comment follows is left open
+    (`context_scan`, #582).
     `line`: the last physical line of `text` as it stands, where `text` is
     lines joined already (whose last line `logical_lines` strips): its own
     end tells the backslashes and blanks, `text` what is left open.
@@ -4405,6 +4913,11 @@ def continues_line(text: str, line: str | None = None) -> bool:
     line = text if line is None else line
     if not line.rstrip().endswith("\\"):
         return False
+    # A comment ends at its line's end: only one on this line holds the backslash.
+    if "#" in line:
+        stack, cut = context_scan(text)
+        if cut is not None:
+            return bool(stack)
     if (len(line) - len(line.rstrip("\\"))) % 2 == 1:
         return True
     return open_at_end(text)
@@ -4423,8 +4936,11 @@ def joins_next(text: str, line: str) -> bool:
 
 def read_apart(lines: list[str]) -> bool:
     """bash ends a command at a line end the reading before #520 joined across (`echo "$V" \\\\`, then `> f`)."""
-    if not any(line.rstrip().endswith("\\") and (len(line) - len(line.rstrip("\\"))) % 2 == 0 for line in lines):
-        return False  # every trailing backslash ends an odd run at the line's very end: joined both ways
+    if not any(line.rstrip().endswith("\\") and ((len(line) - len(line.rstrip("\\"))) % 2 == 0
+                                                or context_scan(line)[1] is not None) for line in lines):
+        # every trailing backslash ends an odd run at the line's very end, in
+        # no comment (#582): joined both ways
+        return False
     joined = [(u.index, u.text) for u in logical_lines(lines)]
     token = BASH_JOINS.set(True)
     try:
@@ -4577,18 +5093,33 @@ def logical_lines(lines: list[str]) -> list[Logical]:
     # Under QUOTE_JOINS, what a statement left open where a heredoc stopped
     # its joining: the next shell line after the heredoc reads on in it.
     carry: tuple[str, ...] = ()
+    # In a heredoc the shell expands, the text a line continuation joins on
+    # to the next line (None: the line before ends none).
+    continued: str | None = None
     while i < len(lines):
         if heredoc is not None:
             delimiter, lang, dest, origin, expands, tabs, piped, fd_logged, summary = heredoc
             # bash ends a heredoc only on a line that IS the delimiter -- no
             # leading or trailing space -- after stripping leading tabs for
             # `<<-` (and only tabs). `  PY` or `PY ` is a line of the heredoc.
-            if (lines[i].lstrip("\t") if tabs else lines[i]) == delimiter:
+            # Where the delimiter is unquoted, a line ending in an odd run of
+            # backslashes joins the next line on, and bash compares the two
+            # joined, its leading tabs stripped after the join: `a \\`, then
+            # `E`, is no end of the heredoc `E`; `E\\`, then an empty line, is,
+            # and so is `\\`, then a tab and `E`, for `<<-E` (#582).
+            whole = lines[i] if continued is None else continued + lines[i]
+            whole = whole.lstrip("\t") if tabs else whole
+            continued = None
+            if whole == delimiter:
                 heredoc = None
             else:
+                if expands and (len(whole) - len(whole.rstrip("\\"))) % 2 == 1:
+                    continued = whole[:-1]
                 text = lines[i]
                 if ANSI_MARKS.get() and lang == "sh-heredoc":
                     text = ansi_quotes_marked(text, (HEREDOC_CONTEXT,))  # in its `$(...)` and backticks (#569)
+                if lang == "sh-heredoc":
+                    text = cut_deep(text, i, heredoc=True)
                 out.append(Logical(i, text, lang, dest, origin, expands, piped, fd_logged, summary))
             i += 1
             continue
@@ -4612,9 +5143,9 @@ def logical_lines(lines: list[str]) -> list[Logical]:
             if ANSI_MARKS.get():
                 # As long as before, so `match` stands where it stood.
                 text = ansi_quotes_marked(text)
-            out.append(Logical(start, text, "sh", long=read.long))
+            out.append(Logical(start, cut_deep(text, start), "sh", long=read.long))
         else:
-            out.append(Logical(start, text, "sh"))
+            out.append(Logical(start, cut_deep(text, start), "sh"))
         if match and not text.lstrip().startswith("#") and (taken := STRAY_TAKEN.get()) is not None \
                 and not STRAY_SKIPPED.get() and stray_heredoc_opener(text, match):
             taken.append(start)  # a `<<` bash reads as text, taken for an opener (#520)
@@ -4699,7 +5230,7 @@ def other_whitespace_lines(lines: list[str]) -> list[int]:
     """
     if not any(OTHER_SPACE.search(line) for line in lines):
         return []
-    return Context().run(_other_whitespace_lines, lines)
+    return Context().run(_other_whitespace_lines, lines, DEEP_CUTS.get())
 
 
 def ends_comment(line: str) -> bool:
@@ -4714,8 +5245,9 @@ def ends_comment(line: str) -> bool:
     return 0 <= text.find("//") < end and not is_comment(line, True)
 
 
-def _other_whitespace_lines(lines: list[str]) -> list[int]:
-    """`other_whitespace_lines`, in a context of its own."""
+def _other_whitespace_lines(lines: list[str], cuts: DeepCuts | None) -> list[int]:
+    """`other_whitespace_lines`, in a context of its own, what nests too deep noted in the caller's `cuts`."""
+    DEEP_CUTS.set(cuts)
     for flag in (BASH_JOINS, QUOTE_JOINS, ANSI_MARKS, STRAY_SKIPPED, STRAY_EXTENDED, STRAY_NESTED):
         flag.set(True)
     out = []
@@ -4777,9 +5309,22 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
         return []
     found: list[tuple[str, str | None]] = []
     text = unit.text.strip()
+    # Where bash reads a word: an assignment's name in quotes, in a `$(...)`
+    # or in a comment is text, not an assignment of this line (#586: `echo
+    # "; f=a"`, `echo "then x=a"`, `echo a # ; f=a`). It is kept as unknown,
+    # not dropped: where `unquoted` reads a quote otherwise than bash (a `'"'`
+    # in a backtick in double quotes) the text is code, and an unknown
+    # assignment there leaves the name no constant and no file target.
+    code = code_of(text)
+    blank = unquoted(code, "\x00")
+
+    def word(at: int) -> bool:
+        return at < len(code) and blank[at] != "\x00"
+
     if DECLARE_LIST.match(text):
         for m in DECLARED.finditer(" " + text):
-            found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)))
+            found.append((m.group(1), ("+" if m.group(2) or m.group(3) else "") + m.group(4)
+                          if word(m.start(1) - 1) else None))
     else:
         bare = unquoted(text, "x")
         # The line is read in place, not copied per assignment (#567).
@@ -4787,6 +5332,9 @@ def assignments(unit: Logical) -> list[tuple[str, str | None]]:
         ends: list[int] | None = None  # where the line's commands end, and the reserved words of each
         reserved: dict[int, set[int]] = {}
         for m in ASSIGNMENT.finditer(text):
+            if not word(m.start(1)):
+                found.append((m.group(1), None))
+                continue
             opener = m.group(0)[0]
             if opener in "({)!" and bare[m.start()] != opener:
                 continue  # inside quotes or a `$(...)`: no statement starts there
@@ -4930,6 +5478,7 @@ def check_text(unit: Logical) -> str:
 
 
 COMMENT_CODE_NAME = "<comment marker>"
+DEEP_SUBSTITUTION_NAME = "<deep substitution>"
 
 # The readings of a Node heredoc's text up to a line's start that the lexer
 # keeps apart; past this, its later comment lines are refused (#556).
@@ -4938,6 +5487,18 @@ LEX_STATES = 32
 # f-strings -- may be the program's, but the lexer doesn't follow it: the
 # later comment lines are refused, whatever the other readings say (#556).
 LEX_DEPTH = 64
+# Substitutions -- `$(...)`, backticks, `<(...)`, `>(...)` -- nested deeper
+# than this are not read (`DeepCuts`): the line is refused. As many `$(` as
+# the guard read before the bound, up to a RecursionError (#597).
+SUBSTITUTION_DEPTH = 327
+# `${...}` nested in each other deeper than this are not read (`DeepCuts`):
+# the line is refused, also where the guard read a deeper one that holds no
+# substitution before the bound: refused although harmless (#597).
+EXPANSION_DEPTH = 1000
+# The frames `audit_body` reads a body in, on top of its caller's: the readers
+# of nested text recurse, a few frames a level, and the two bounds above must
+# be reached first (#597).
+RECURSION_FRAMES = 10000
 # What bash rewrites in a heredoc whose delimiter is unquoted before the
 # interpreter reads it: an escaped backslash, `$` or backtick, and a
 # backslash at the line end, which joins the next line (#556).
@@ -5218,8 +5779,147 @@ TO_STDERR = re.compile(r"(?<![0-9])>&\s*2|&>|/dev/std(?:err|out)")
 STREAM_PATH = re.compile(r"/dev/std(?:out|err)\b|/dev/fd/[0-9]|/proc/self/fd/[0-9]|>\(")
 
 
-# What a text `to_std_stream` says yes to, or `destination` calls a file's, holds.
-SENT_ELSEWHERE = re.compile(r">|/dev/|/proc/")
+# A word that may name `tee` or `dd` once bash removes its quotes and
+# backslashes (`tee`, `\\tee`, `t""ee`, `'dd'`, `/usr/bin/tee`) -- a word of
+# its own, not one inside another (`add`, `committee`), so that a line of
+# many such words isn't read once per print (bundle review): what
+# `command_targets` starts at, and SENT_ELSEWHERE looks for. A match starts
+# at the letters, never inside a run of quotes before them, so such a run
+# is read once, not once per character (bundle verification).
+TEE_OR_DD = r"""(?:(?<=["'\\])|(?<![\w.-]))(?:t["'\\\n]*e["'\\\n]*e|d["'\\\n]*d)["'\\]*(?![\w.-])"""
+# What a text `redirects_to_std_stream` says yes to, or `destination` calls
+# a file's, holds (#574).
+REDIRECTED = re.compile(r">|/dev/|/proc/")
+# What a text `to_std_stream` says yes to holds: a `tee` or `dd` among its
+# commands too, whose files are read (B1).
+SENT_ELSEWHERE = re.compile(r">|/dev/|/proc/|" + TEE_OR_DD)
+TEE_OR_DD_WORD = re.compile(TEE_OR_DD)
+
+
+# Plain words -- no quote, escape, expansion, glob or operator -- each after
+# blanks on the line, and ending where a word ends.
+PLAIN_WORDS = re.compile(r"(?:[ \t]+[\w.+,:@%^=/-]+(?![^\s;&|()<>]))*")
+# A plain word with a `/` among such words.
+PLAIN_PATH = re.compile(r"(?<!\S)[^\s/]*/\S*")
+# A plain word without a `/`: never a standard stream (`stream_path`).
+PLAIN_NAME = re.compile(r"[\w.+,:@%^=-]+")
+# A shell word -- plain characters, escapes, quoted pieces -- or one operator
+# character or line end, in order: the tokens `command_targets` reads.
+SHELL_TOKEN = re.compile(r"""(?:[^\s;&|()<>"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+|[;&|()<>\n]""")
+
+
+def command_targets(text: str) -> Iterator[str | None]:
+    """The files a `tee` or `dd` on a shell statement writes, as words (bundle review B1): `placed_targets` without places."""
+    return (word for _, word in placed_targets(text))
+
+
+def placed_targets(text: str) -> Iterator[tuple[int, str | None]]:
+    """(offset in `text`, word) of each file a `tee` or `dd` on a shell statement writes (bundle review B1).
+
+    `tee` writes its input to every file operand, `dd` to its `of=`
+    operand: a standard stream or an env file named there is a write as
+    much as a redirect to it is (`f=/dev/stderr`, then `| tee "$f"` or `|
+    dd of="$f"`). Every word that names `tee` or `dd` with its quotes and
+    backslashes removed and by any path (`\\tee`, `"dd"`, `/usr/bin/tee`,
+    `sudo tee`: wherever it stands, failing closed) starts one; its operands
+    are the words up to the end of the command -- `tee`'s options skipped up
+    to `--`, a redirect's target skipped, a line continued by a backslash
+    read on; of the plain words (no quote, escape or expansion) only those
+    with a `/`, as no other may name a stream. A word the guard can't read yields None, failing closed: one
+    cut by a `(` (`$(cmd)`, `<(...)`), a quoted or escaped `of=` (`"of=$f"`),
+    and a word that names `tee` or `dd` but for an expansion (`tee$x`).
+    """
+    # A line continuation joins words, as in bash; offsets are given in the
+    # text as it was.
+    cuts = [m.start() - 2 * i for i, m in enumerate(re.finditer(r"\\\n", text))]
+    text = text.replace("\\\n", "")
+
+    def placed(word: str | None, at: int) -> tuple[int, str | None]:
+        return at + 2 * bisect_right(cuts, at), word
+
+    at = 0  # read up to here: each word is read once, whatever the number of commands
+    # The last candidate's end, word start, token and name: a word of many
+    # candidates (`/tee/tee/...`, `=tee=tee...`) is walked back and read
+    # once (rounds 4 and 8).
+    last_end, last_start, last_first, last_name = -1, -1, None, ""
+    while candidate := TEE_OR_DD_WORD.search(text, at):
+        # The candidate as a whole shell word: a path before it (`/usr/bin/tee`).
+        start = candidate.start()
+        while start > 0 and start != last_end and text[start - 1] not in " \t\n;&|()<>":
+            start -= 1
+        if start == last_end:  # no separator back to the last candidate, whose last character is none
+            start, first, name, again = last_start, last_first, last_name, True
+        else:
+            first = SHELL_TOKEN.match(text, start)
+            name = "" if first is None else re.sub(r"""\\(.)|["']""", r"\1", first.group()).rsplit("/", 1)[-1]
+            again = False
+        last_end, last_start, last_first, last_name = candidate.end(), start, first, name
+        at = candidate.end()
+        if first is None:
+            continue
+        if name not in ("tee", "dd"):
+            # Read on from the candidate, not from the word: a word that
+            # starts inside a quoted string (`"x tee"; ... | tee "$f"`)
+            # pairs its quotes wrongly and runs over the next command
+            # (review round 4).
+            if not again and re.sub(r"\$(?:\{[^}]*\}|\w+|.)|`[^`]*`", "", name) in ("tee", "dd"):
+                yield placed(None, start)  # `tee$x`: a command the guard can't read
+            continue
+        if re.search(r"[\s;&|()<>]", first.group()):
+            # A quoted space or operator in the command word itself: one read
+            # from inside a quoted string (`"x tee""`), failing closed.
+            yield placed(None, start)
+            continue
+        at = max(first.end(), candidate.end())
+        options = True
+        redirect = False  # in a redirect: its operator read, its target word next
+        while True:
+            if not redirect:
+                # A run of plain words, read at once: on a line of many words
+                # the reading stays linear (bundle review).
+                run = PLAIN_WORDS.match(text, at)
+                if run.end() > at:
+                    at = run.end()
+                    # Only a path among them may name a stream (`stream_path`):
+                    # read as tee's file even where it is an option's
+                    # (`-x/y`), failing closed.
+                    paths = PLAIN_PATH.finditer(text, run.start(), run.end())
+                    if name == "tee":
+                        options = options and " -- " not in f" {run.group()} "
+                        yield from (placed(path.group(), path.start()) for path in paths)
+                    else:
+                        yield from (placed(path.group()[3:], path.start()) for path in paths
+                                    if path.group().startswith("of="))
+            token = SHELL_TOKEN.search(text, at)
+            if token is None:
+                break
+            raw = token.group()
+            at = token.end()
+            if redirect:
+                if raw in ("<", ">", "&", "|"):
+                    continue
+                redirect = False
+                if raw not in (";", "&", "|", "(", ")", "<", ">", "\n"):
+                    continue  # the redirect's target
+            if raw == "&" and text[at:at + 1] == ">":
+                redirect = True  # `&>`, `&>>`: a redirect of both, not the command's end
+                continue
+            if raw in (";", "&", "|", ")", "\n"):
+                break
+            if raw == "(" or text[at:at + 1] == "(" and raw not in ("<", ">"):
+                yield placed(None, token.start())  # a substitution or process substitution cuts the word
+                break
+            if raw in ("<", ">"):
+                redirect = True
+                continue
+            word = re.sub(r"""\\(.)|["']""", r"\1", raw)
+            if name == "tee":
+                if options and word == "--":
+                    options = False
+                elif not (options and word.startswith("-") and word != "-"):
+                    yield placed(raw, token.start())
+            elif word.startswith("of="):
+                yield placed(raw[3:] if raw.startswith("of=") else None, token.start())
 
 
 def to_std_stream(text: str) -> bool:
@@ -5232,6 +5932,16 @@ def to_std_stream(text: str) -> bool:
     as `destination` reads one (`>/dev/std"err"`, `> "$f"` with
     `f=/dev/stderr`, `>| /dev/stderr`, `1> /de?/stderr`, #517).
     """
+    return redirects_to_std_stream(text) or any(unread_target(word) for word in command_targets(text))
+
+
+def unread_target(word: str | None) -> bool:
+    """A file of `command_targets` the guard can't read as a plain file."""
+    return word is None or not PLAIN_NAME.fullmatch(word) and unreadable_target(word)
+
+
+def redirects_to_std_stream(text: str) -> bool:
+    """`to_std_stream` but for the files of a `tee` or `dd`."""
     bare = unquoted(text)
     return bool(STDOUT_DUP.search(bare) or STREAM_PATH.search(text) or any(
         unreadable_target(w.group("word")) for m in STDOUT_TARGET.finditer(bare)
@@ -5280,16 +5990,365 @@ UNKNOWN_WRITER = "<unknown writer>"
 # reaches a sink), and a print or `console` (either stream: read on every
 # heredoc). A reference inside a print call the strict reading names is that
 # call's own.
-PY_STDOUT_REF = re.compile(r"\bsys\s*\.\s*(?:__)?stdout\b")
+PY_STDOUT_REF = re.compile(r"\bsys\s*\.\s*(?:__)?stdout(?:__)?\b")
 JS_STDOUT_REF = re.compile(r"\bprocess\s*\.\s*stdout\b")
 PY_PRINT_REF = re.compile(r"\bprint\b")
 JS_PRINT_REF = re.compile(r"\bconsole\b")
+# The objects those streams hang off, reached under another name (#588): what
+# a heredoc's code (`js_code`, `py_code`) does with `process` or `sys` other
+# than read a plain member of it. `require('process')` is the same object.
+JS_PROCESS = re.compile(r"""(?<![\w$#'"])(?:process(?![\w$'"])"""
+                        r"""|(?:require|getBuiltinModule)\s*\(\s*(['"])(?:node:)?process\1\s*\))""")
+JS_MEMBER = re.compile(r"""\s*(?:(?:\?\.|\.)\s*([\w$]+)|(?:\?\.)?\s*\[\s*(['"])([\w$]+)\2\s*\])""")
+JS_PROCESS_IMPORT = re.compile(r"""\bfrom\s*(['"])(?:node:)?process\1|\bimport\s*\(\s*(['"])(?:node:)?process\2""")
+# Not a read of the object: a function or method of that name called, the name
+# bound (`process = ...`, `process => ...`, `import process from`).
+JS_PROCESS_BOUND = re.compile(r"\s*(?:\(|=(?!=)|from\b)")
+JS_KEY = re.compile(r"\s*:")
+JS_OWN_IMPORT = re.compile(r"\s*(?:process|\*\s*as\s+process)\s*")
+PLAIN_NAMES = re.compile(r"[\w$\s,:]*")
+PY_SYS = re.compile(r"""(?<![\w'"])sys(?![\w'"])""")
+PY_MEMBER = re.compile(r"\s*\.\s*(\w+)")
+PY_SYS_BOUND = re.compile(r"\s*(?:=(?!=)|import\b)")
+PY_GETATTR = re.compile(r"""\s*,\s*(['"])(\w+)\1\s*[,)]""")
+PY_SYS_IMPORT = re.compile(r"\bfrom\s+sys\s+import\b\s*(\([^()]*\)|[^\n;]*)")
+PY_IMPORTED = re.compile(r"\bimport\b\s*(?:\([^()]*\)|[^\n;]*)")
+PY_RENAMED = re.compile(r"\s+as\s+(?!sys\b)")
+PY_SYS_BY_NAME = re.compile(r"""\b(?:(?:import_module|__import__)\s*\(|modules\s*\[|modules\s*\.\s*get\s*\()"""
+                            r"""\s*(['"])sys\1""")
+STDOUT_NAME = re.compile(r"\b(?:stdout|__stdout__)\b")
+STDERR_NAME = re.compile(r"\b(?:stderr|__stderr__)\b")
+# What a mention of stderr outside a print may do: read a property that writes
+# nothing, or rebind it (see "Not covered").
+STDERR_HARMLESS = re.compile(
+    r"\s*(?:=(?!=)|\.\s*(?:isTTY|columns|rows|fd|hasColors|getColorDepth|getWindowSize"
+    r"|flush|isatty|fileno|encoding|errors|closed|name|mode|reconfigure|line_buffering)\b)")
+# The tokens `js_code` and `py_code` tell apart from code.
+JS_LITERAL = re.compile(
+    r"""//[^\n\u2028\u2029]*|/\*|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|[`{}/'"]""", re.S)
+# In a `/ ... /` that may be a regex or two divisions: what the text after it
+# is read differently for.
+JS_UNSURE = re.compile(r"['\"`{}*]|//")
+JS_TEMPLATE_TEXT = re.compile(r"(?:[^\\`$]|\\.|\$(?!\{))*(`|\$\{)", re.S)
+# A `/` after one of these words, or after `)`, `}`, `++` or `--`, may start a
+# regex or divide.
+JS_BEFORE_REGEX = re.compile(r"(?:^|[^\w$])(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield"
+                             r"|instanceof)$")
+PY_LITERAL = re.compile(
+    r"""#[^\n]*|\\\n|([A-Za-z]{0,2})(\'\'\'(?:[^\\]|\\.)*?\'\'\'|\"\"\"(?:[^\\]|\\.)*?\"\"\"|'(?!'')(?:[^'\\\n]|\\.)*'"""
+    r"""|"(?!"")(?:[^"\\\n]|\\.)*")|['"]""", re.S)
+PY_FIELD = re.compile(r"\{\{|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}")
+KEPT_LITERAL = re.compile(r"\w+|node:process")
+BLANKED = re.compile(r"[^\n]")
 # A Python or Node heredoc line that names an env file or the step summary
 # (#513): it can open the file itself (`open(os.environ["GITHUB_ENV"], "a")`,
 # `fs.appendFileSync(process.env.GITHUB_OUTPUT, ...)`), and what it writes
 # there is no print the guard reads.
 ENV_FILE_OPENED = "<env file opened>"
 ENV_FILE_NAMED = re.compile(r"\bGITHUB_(?:ENV|OUTPUT|STATE|PATH|STEP_SUMMARY)\b")
+
+
+def _blank_literal(token: str) -> str:
+    """A string literal with its text blanked, unless that is one plain word (`['stdout']`, `require('process')`)."""
+    if KEPT_LITERAL.fullmatch(token[1:-1]):
+        return token
+    return token[0] + BLANKED.sub("\x01", token[1:-1]) + token[-1]
+
+
+def _regex_ends(line: str) -> list[int]:
+    """For each place in a line, just past the `/` that ends a regex literal whose text goes on there, or 0 for none.
+
+    Read once from the line's end, so that a line of many `/` that end no
+    regex takes linear time: a match tried at each of them would read on to
+    the line's end every time.
+    """
+    ends = [0] * (len(line) + 2)
+    bracket = after_next = 0  # the same within `[...]`, for the next place and the one past it
+    for i in range(len(line) - 1, -1, -1):
+        char = line[i]
+        inside = after_next if char == "\\" else ends[i + 1] if char == "]" else bracket
+        ends[i] = i + 1 if char == "/" else ends[i + 2] if char == "\\" else bracket if char == "[" else ends[i + 1]
+        bracket, after_next = inside, bracket
+    return ends
+
+
+def js_code(text: str) -> str:
+    """A Node heredoc's text, as long, with its comments, regexes and the text of its literals blanked (#588).
+
+    No parser: strings, template literals and comments are told by their
+    delimiters, a regex by the character before its `/`. Failing closed,
+    everything from a place on is left as written, so read as code, where a
+    literal or comment isn't closed or a `/` that may divide or start a regex
+    has a quote, brace or comment mark before the next `/`.
+    """
+    out: list[str] = []
+    at, before = 0, ""  # read to here; the last code character before it
+    templates: list[int] = []  # for each `${` open, how many `{` in it are
+    last_close = text.rfind("*/")
+    line_start = line_end = 0  # the line `ends` is read from
+    ends: list[int] = []
+    unsure_at = -1  # the first JS_UNSURE past the last `/` asked for
+
+    def regex_end(start: int) -> int:
+        """Just past the regex literal the `/` at `start` opens if it opens one, or 0."""
+        nonlocal line_start, line_end, ends
+        if start >= line_end:
+            line_start = text.rfind("\n", 0, start) + 1
+            line_end = text.find("\n", start)
+            line_end = len(text) if line_end < 0 else line_end
+            ends = _regex_ends(text[line_start:line_end])
+        end = ends[start + 1 - line_start]
+        return end and line_start + end
+
+    def reads_apart(start: int, end: int) -> bool:
+        """The text between holds what a regex and a division read differently."""
+        nonlocal unsure_at
+        if unsure_at < start:
+            m = JS_UNSURE.search(text, start)
+            unsure_at = m.start() if m else len(text)
+        return unsure_at < end and not (text[unsure_at] == "/" and unsure_at + 2 > end)
+
+    def template(start: int) -> int | None:
+        """Blanks a template literal's text from `start`; where code goes on after it."""
+        nonlocal before
+        m = JS_TEMPLATE_TEXT.match(text, start)
+        if m is None:
+            return None
+        out.append(BLANKED.sub("\x01", text[start:m.start(1)]) + m.group(1))
+        if m.group(1) == "`":
+            before = "`"
+        else:
+            templates.append(0)
+            before = "{"
+        return m.end()
+
+    while (m := JS_LITERAL.search(text, at)) is not None:
+        token = m.group()
+        out.append(text[at:m.start()])
+        before = (out[-1].rstrip() or before)[-1:]
+        after: int | None = m.end()
+        if token == "/*":
+            if last_close >= m.end():
+                after = text.index("*/", m.end()) + 2
+                token = text[m.start():after]
+            else:
+                token, after = "/", m.start() + 1  # closed nowhere: no comment
+        if token.startswith(("//", "/*")):
+            out.append(BLANKED.sub(" ", token))
+        elif len(token) > 1:
+            out.append(_blank_literal(token))
+            before = token[-1]
+        elif token in "'\"":
+            after = None
+        elif token == "`":
+            out.append(token)
+            after = template(m.end())
+            if after is None:
+                out.pop()
+        elif token == "/":
+            end = regex_end(m.start())
+            unsure = before in tuple(")}") or text[max(0, m.start() - 40):m.start()].rstrip().endswith(("++", "--")) \
+                or JS_BEFORE_REGEX.search(text[max(0, m.start() - 40):m.start()].rstrip()) is not None
+            if not end or not unsure and (before.isalnum() or before in tuple("_$]'\"`/")):
+                out.append(token)
+                before = "*" if end else "/"
+            elif not unsure:
+                out.append("/" + "\x01" * (end - m.start() - 2) + "/")
+                after, before = end, "/"
+            elif reads_apart(m.start() + 1, end - 1):
+                after = None
+            else:
+                out.append(token)
+                before = "*"
+        elif token == "}" and templates and not templates[-1]:
+            templates.pop()
+            out.append(token)
+            after = template(m.end())
+            if after is None:
+                out.pop()
+        else:
+            if templates:
+                templates[-1] += 1 if token == "{" else -1
+            out.append(token)
+            before = token
+        if after is None:
+            at = m.start()
+            break
+        at = after
+    out.append(text[at:])
+    return "".join(out)
+
+
+def py_code(text: str) -> str:
+    """`js_code` for a Python heredoc: comments, line continuations and the text of its strings blanked (#588).
+
+    The replacement fields of an f- or t-string are kept as code; one with a
+    `{` the pattern doesn't close is kept whole.
+    """
+    out: list[str] = []
+    at = 0
+    while (m := PY_LITERAL.search(text, at)) is not None:
+        token, literal = m.group(), m.group(2)
+        out.append(text[at:m.start()])
+        at = m.end()
+        if literal is None:
+            if token in "'\"":
+                at = m.start()
+                break
+            out.append(" " * len(token))
+            continue
+        out.append(m.group(1))
+        if not set(m.group(1).lower()) & {"f", "t"}:
+            out.append(_blank_literal(literal))
+            continue
+        last = 0
+        for field in PY_FIELD.finditer(literal):
+            if field.group() == "{{":
+                continue
+            out.append(BLANKED.sub("\x01", literal[last:field.start()]) + field.group())
+            last = field.end()
+        rest = literal[last:]
+        out.append(rest if "{" in rest.replace("{{", "") else BLANKED.sub("\x01", rest))
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _code_before(code: str, at: int) -> int:
+    """Just past the last character before `at` that is no whitespace."""
+    while at and code[at - 1].isspace():
+        at -= 1
+    return at
+
+
+def _names_kind(names: str) -> str | None:
+    """Which stream a list of plain names takes from `process` or `sys`: `any` where it isn't one, None for neither."""
+    if PLAIN_NAMES.fullmatch(names) is None or re.search(r"\bdefault\b", names) or STDERR_NAME.search(names):
+        return "any"
+    return "stdout" if STDOUT_NAME.search(names) else None
+
+
+def _destructured(code: str, at: int) -> str | None:
+    """The names in `const {...} = ` right before `at`, or None where no such declaration stands there."""
+    at = _code_before(code, at)
+    if not code.endswith("=", 0, at):
+        return None
+    at = _code_before(code, at - 1)
+    if not code.endswith("}", 0, at):
+        return None
+    start = code.rfind("{", 0, at)
+    end = _code_before(code, max(start, 0))
+    # Without the keyword it is an expression, whose value is the object
+    # (`q = {env} = process`).
+    if start < 0 or re.search(r"(?<![\w$.])(?:const|let|var)$", code[max(0, end - 6):end]) is None:
+        return None
+    return code[start + 1:at - 1]
+
+
+def _js_aliases(text: str) -> list[tuple[int, str]]:
+    code = js_code(text)
+    out: list[tuple[int, str]] = []
+    for m in JS_PROCESS.finditer(code):
+        start, end = m.span()
+        before = _code_before(code, start)
+        if m.group(1) is None:
+            if code.endswith(".", 0, before) and not code.endswith("...", 0, before) and re.search(
+                    r"(?<![\w$.])(?:globalThis|global)\s*\??\.$", code[max(0, before - 40):before]) is None:
+                continue  # another object's member
+            if JS_PROCESS_BOUND.match(code, end) \
+                    or JS_KEY.match(code, end) and code.endswith(("{", ","), 0, before):
+                continue  # a call, a binding or an object's key
+        member = JS_MEMBER.match(code, end)
+        if member is not None:
+            name = member.group(1) or member.group(3)
+            if name == "stdout":
+                exact = text[start:member.end()]
+                if JS_STDOUT_REF.fullmatch(exact) is None or "\n" in exact:
+                    out.append((start, "stdout"))  # else JS_STDOUT_REF reads it
+            elif name == "stderr":
+                if not STDERR_HARMLESS.match(code, member.end()):
+                    out.append((start, "stderr"))
+            continue
+        if not re.match(r"\s*(?:\?\.\s*)?\[", code[end:end + 40]):
+            words = code[max(0, before - 12):before]
+            if re.search(r"(?<![\w$.])typeof$", words):
+                continue
+            if m.group(1) is not None and re.search(r"(?<![\w$.])process\s*=$", words):
+                continue  # bound to its own name, which the guard reads
+            names = _destructured(code, start)
+            if names is not None:
+                kind = _names_kind(names)
+                if kind is not None:
+                    out.append((start, kind))
+                continue
+        out.append((start, "any"))
+    for m in JS_PROCESS_IMPORT.finditer(code):
+        kind: str | None = "any"
+        start = code.rfind("import", max(0, m.start() - 2000), m.start())
+        if m.group(1) is not None and start >= 0:
+            clause = code[start + len("import"):m.start()].strip()
+            if JS_OWN_IMPORT.fullmatch(clause):
+                kind = None
+            elif clause.startswith("{") and clause.endswith("}"):
+                kind = _names_kind(clause[1:-1])
+        if kind is not None:
+            out.append((m.start(), kind))
+    return out
+
+
+def _py_aliases(text: str) -> list[tuple[int, str]]:
+    code = py_code(text)
+    out: list[tuple[int, str]] = []
+    imports = [m.span() for m in PY_IMPORTED.finditer(code)]
+    starts = [start for start, _ in imports]
+    for m in PY_SYS.finditer(code):
+        start, end = m.span()
+        i = bisect_right(starts, start) - 1
+        if i >= 0 and start < imports[i][1]:
+            if PY_RENAMED.match(code, end):
+                out.append((start, "any"))
+            continue
+        before = _code_before(code, start)
+        if code.endswith(".", 0, before) and not re.search(r"\bos\s*\.$", code[max(0, before - 12):before]):
+            continue  # another object's attribute
+        if PY_SYS_BOUND.match(code, end):
+            continue  # a binding or keyword of that name, or `from sys import`
+        member = PY_MEMBER.match(code, end)
+        name = member.group(1) if member else None
+        if member is None:
+            wanted = PY_GETATTR.match(code, end)
+            if wanted is not None and re.search(r"\bgetattr\s*\($", code[max(0, before - 12):before]):
+                kind = _names_kind(wanted.group(2))
+                if kind is not None:
+                    out.append((start, kind))
+                continue
+            out.append((start, "any"))
+        elif name in ("stdout", "__stdout__"):
+            exact = text[start:member.end()]
+            if PY_STDOUT_REF.fullmatch(exact) is None or "\n" in exact:
+                out.append((start, "stdout"))  # else PY_STDOUT_REF reads it
+        elif name in ("stderr", "__stderr__"):
+            if not STDERR_HARMLESS.match(code, member.end()):
+                out.append((start, "stderr"))
+        elif name in ("__dict__", "__getattribute__"):
+            out.append((start, "any"))
+    for m in PY_SYS_IMPORT.finditer(code):
+        kind = _names_kind(m.group(1).strip("()"))
+        if kind is not None:
+            out.append((m.start(), kind))
+    return out + [(m.start(), "any") for m in PY_SYS_BY_NAME.finditer(code)]
+
+
+@lru_cache(maxsize=256)
+def stream_aliases(text: str, lang: str) -> tuple[tuple[int, str], ...]:
+    """Where a Python or Node heredoc's text takes a standard stream, or the object it hangs off, under another name (#588).
+
+    (offset, kind): `stdout` for that stream alone, `stderr` for a mention of
+    `process.stderr` or `sys.stderr` (a print call may account for it), `any`
+    for `process` or `sys` itself, from which either can be reached. The
+    statement that makes the name is refused, not what is written through it:
+    following a name through a program needs a parser.
+    """
+    return tuple(_py_aliases(text) if lang == "py" else _js_aliases(text))
 
 
 # `name=(...)`, `name+=(...)`: an array literal, whose words are data.
@@ -5330,6 +6389,42 @@ def segment_role(bare: str) -> tuple[int, int]:
         else:
             break
     return opens, closes
+
+
+def piped_openers(bare: str, a: int, b: int) -> list[tuple[int, int]]:
+    """(start, groups opened) of each stage of the pipeline `bare[a:b]` after its first that opens one (#581).
+
+    `segment_role` reads a segment from its start, so `true | { cat` opens
+    nothing there: the `{` stands after the pipe. Here every later stage is
+    read by its own leading words (`true | { cat`, `true | while read x`).
+    """
+    out = []
+    for m in PIPE.finditer(bare, a, b):
+        start = m.end() + (bare[m.end():m.end() + 1] == "&")  # `|&`
+        stop = PIPE.search(bare, start, b)
+        opens, _ = segment_role(bare[start:stop.start() if stop else b])
+        if opens:
+            out.append((start, opens))
+    return out
+
+
+# What on a line sends a print's output where no pipe or redirect at its
+# statement shows (`_logged_prints`): a coproc, spelled over continued lines
+# too, or a function definition, whose name may hold braces (`g{a}()`,
+# round 9).
+HIDDEN_OUTPUT = re.compile(
+    r"(?<![\w.-])c\s*o\s*p\s*r\s*o\s*c(?![\w.-])|(?<![\w.-])function\s|(?<![^\s;&|()<>])[^\s;&|()<>]+\s*\(\s*\)")
+
+
+def command_start(pipes: list[int], a: int, at: int) -> int:
+    """Where the command of a print at `at` starts in its pipeline from `a`: after the last pipe before it (#581).
+
+    `pipes`: where each pipe of the pipeline ends, in order, read once per
+    pipeline. The redirects and words before the print's own word are its
+    command's too (`>&2 echo "$V"`, `> >(cat >&2) echo "$V"`).
+    """
+    i = bisect_right(pipes, at)
+    return pipes[i - 1] if i else a
 
 
 # Where a command ends on a line for `assignments`: at an operator, and at a
@@ -5396,6 +6491,60 @@ def reaches_log(text: str, backticks: bool = False, tails: bool = True) -> bool:
     dest = destination(text, backticks, tails)
     return dest == "log" or (dest == "pipe" and (
         pipes_to_log(text, backticks) or (tails and destination(last_command(text, backticks), backticks) == "log")))
+
+
+NUMBERED_STDOUT = re.compile(r"(?<![0-9&<>$\w])0*1(<>|<&|>)")
+# A closer the statement split ends at a `<` whose `&` it took for a
+# background operator (`} > /dev/null 0<&0 >&2`): what follows is lost.
+CUT_DUPLICATE = re.compile(r"(?<![<>&])\d*<\s*\Z")
+
+
+def closer_streams(closer: str, backticks: bool = False, extended: bool = True) -> bool:
+    """A group's closer sends the group's output to stderr or a standard stream: no enclosing group's file redirect takes it off the log (#581).
+
+    `closer` is the closer's pipeline, from the closer on (`} >&2`, `) >&2 |
+    grep q > f`, `done | cat >&2`). Its first stage sends it there,
+    whatever the pipe after it does, where its last stdout redirect is no
+    file (`} >&2`, `} > f >&2`, not `} >&2 > f`); or its pipeline reaches the
+    log and names such a stream anywhere (`} | cat >&2`, `} | tee
+    /dev/stderr`), failing closed.
+    """
+    if not SENT_ELSEWHERE.search(closer):
+        return False
+    # Any redirect of fd 1 is stdout's as `>` is (`} > /dev/null
+    # 1>/dev/stderr`, bundle review round 13; `1<>`, `1<&2`, round 14),
+    # which `destination` doesn't read as one. A closer the statement split
+    # ends at a `<` (CUT_DUPLICATE) lost what followed: failing closed, a
+    # stream (round 15).
+    closer = NUMBERED_STDOUT.sub(lambda m: ">&" if m[1] == "<&" else ">", CUT_DUPLICATE.sub(" >&2", closer))
+    pipe = PIPE.search(unquoted(closer, backticks=backticks))
+    first = closer[:pipe.start()] if pipe else closer
+    if to_std_stream(first) and destination(first, backticks, extended) != "file":
+        return True
+    return to_std_stream(closer) and reaches_log(closer, backticks, extended)
+
+
+def pipes_into_compound(closer: str, backticks: bool = False) -> bool:
+    """A group's closer pipes into a compound command whose end its statement doesn't reach (#581).
+
+    `closer` is the text of the closer's statement only, up to the next `;`,
+    `&&`, `||`, `&` or parenthesis: in `} | { : > h; cat; }` it is `} | {
+    : > h`, whose last command reads as a file write although the group's
+    `cat` prints to the log. What the compound does with the group's output
+    isn't read: failing closed, the group's prints stay on the log -- as they
+    do for a pipe that ends the statement (`} |` then `( cat )`).
+    """
+    pipes = list(PIPE.finditer(unquoted(code_of(closer), backticks=backticks)))
+    # Any stage after the closer: the compound's own first statement may
+    # hold a pipe (`} | { true | : > h`).
+    for k, pipe in enumerate(pipes):
+        stop = pipes[k + 1].start() if k + 1 < len(pipes) else len(closer)
+        words = closer[pipe.end():stop].removeprefix("&").split()
+        while words and words[0] in ("!", "time"):
+            words = words[1:]
+        if not words or words[0] in OPENERS or words[0].startswith(("{", "(")):
+            return True
+    return False
 
 
 def last_command(text: str, backticks: bool = False) -> str:
@@ -5484,37 +6633,11 @@ def process_substitutions(text: str) -> list[tuple[str, int, int]]:
     """(`<` or `>`, start, end) of the body of every `<(...)` / `>(...)` at the top of a shell line (#515).
 
     Not one in quotes, a backtick substitution or a `$(...)`, whose output
-    is captured. An unclosed one runs to the end of the line.
+    is captured. An unclosed one runs to the end of the line. Each ends where
+    `substitutions` ends it, at the `)` that closes it outside its quotes:
+    `cat <(echo "a ) $V")` (#582).
     """
-    out = []
-    i, quote, depth, body = 0, None, 0, None
-    while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
-            i += 2
-            continue
-        if quote in ("'", "`"):
-            quote = None if c == quote else quote
-        elif quote == '"' and not depth:
-            quote = None if c == '"' else quote
-            if text.startswith("$(", i):
-                depth, body = 1, None
-                i += 2
-                continue
-        elif depth:
-            depth += {"(": 1, ")": -1}.get(c, 0)
-            if not depth and body is not None:
-                out.append((body[0], body[1], i))
-        elif text.startswith(("$(", "<(", ">("), i):
-            depth, body = 1, None if c == "$" else (c, i + 2)
-            i += 2
-            continue
-        elif c in "'\"`":
-            quote = c
-        i += 1
-    if depth and body is not None:
-        out.append((body[0], body[1], len(text)))
-    return out
+    return [(kind, start, end) for kind, start, end in substitutions(text) if kind in "<>"]
 
 
 # The prints `logged_prints` and `substituted_log_prints` read, per text,
@@ -5542,8 +6665,24 @@ def _memoised(kind: str, text: str, heredoc: bool, read: Callable[[str, bool], l
             PRINTS_MEMO.reset(token)
     key = (kind, text, heredoc, FILE_TARGETS.get(), TRUSTED_DIRS.get())
     if key not in memo:
-        memo[key] = read(text, heredoc)
+        memo[key] = read(_depth_read_once(text, heredoc, memo.setdefault("within", set())), heredoc)
     return list(memo[key])
+
+
+def _depth_read_once(text: str, heredoc: bool, within: set[str]) -> str:
+    """`read_to_depth`, not measured again for a body of a text read so (#597).
+
+    `within` holds those bodies: none nests too deep. Without it, a line of
+    many substitutions would be measured once more at each of its levels.
+    What is read is so a function of the text alone -- cut off in the text,
+    not by the level a reading has reached --, and the memo's answer for a
+    text the same wherever it stands.
+    """
+    if not may_nest_deep(text) or (not heredoc and text in within):
+        return text
+    read = read_to_depth(text, heredoc)
+    within.update(read[a:b] for a, b in nested_spans(text, heredoc)[0])
+    return read
 
 
 def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
@@ -5563,8 +6702,12 @@ def logged_prints(text: str) -> list[tuple[re.Match | PrintWord, int]]:
     pipeline that reaches the log it is what cat prints (`cat <(echo "$V")`),
     the `cat` any word of the pipeline's stage (`cat_stages`, #566); a
     `<(...)` read by another command (`mapfile -t a < <(printf ...)`) is
-    that command's input, not read -- but for a print in it that sends its
-    own stdout to stderr or a standard stream (`<(echo "$V" >&2)`).
+    that command's input, not read -- but for every print in it where its
+    body sends anything to stderr or a standard stream, as in a `$(...)`
+    (`<(echo "$V" >&2)`, `<( { echo "$V"; } >&2)`, `captured_to_std_stream`,
+    #585). A print cat prints is read with cat's stage and its redirects,
+    in a group as on a pipeline whose last command writes a file (`{ cat
+    <(echo "$V") >&2; } > f`, `cat >&2 <(...) | grep q > f`, #585).
 
     The line is read twice, failing closed (#515): with a backtick
     substitution's text as the line's own, as before, and with it blanked
@@ -5630,14 +6773,160 @@ def substitutions(text: str, heredoc: bool = False) -> list[tuple[str, int, int]
     return out
 
 
+BACKTICK_ESCAPE = re.compile(r"\\([$`\\])")
+
+
+def backtick_unescaped(text: str) -> str:
+    """Text of a backtick substitution as bash reads its command: `\\$`, `\\`` and `\\\\` stand for the character (#582)."""
+    return BACKTICK_ESCAPE.sub(r"\1", text)
+
+
+def backtick_bodies(text: str, offset: int = 0) -> list[tuple[int, int]]:
+    """(start, end) of the body of every backtick substitution of a shell line, nested ones included (#582)."""
+    out = []
+    stack = [("", read_to_depth(text), offset)]
+    while stack:
+        kind, part, at = stack.pop()
+        if kind == "`":
+            out.append((at, at + len(part)))
+        if "`" in part:
+            stack += [(inner, part[start:stop], at + start) for inner, start, stop in reversed(substitutions(part))]
+    return out
+
+
+@dataclass
+class DeepCuts:
+    """What the readings of a body were not given, as it nests too deep: each such line is refused (#597).
+
+    Whoever takes text out of what a reader sees notes it here, there and
+    then: `cut_deep` on a unit's line, `read_to_depth` and `shell_refs` on a
+    text a reader put together itself (lines joined, an `eval`'s code).
+    `audit_body` reports what is noted. Nothing reads the text a second time
+    to tell whether it was cut, so no two readings can disagree on it.
+    """
+
+    lines: set[int] = field(default_factory=set)
+    texts: list[str] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.lines or self.texts)
+
+    def reported(self, lines: list[str]) -> list[int]:
+        """The lines to refuse: those cut, and for each text the lines that hold it, else the one with the most openers."""
+        out = set(self.lines)
+        bare = [line.replace("\\", "") for line in lines] if self.texts else []
+        for text in dict.fromkeys(self.texts):
+            held = [i for i, line in enumerate(bare) if text.replace("\\", "") in line]
+            out.update(held or [max(range(len(bare)), key=lambda i: sum(bare[i].count(c) for c in ("(", "`", "${")))])
+        return sorted(out)
+
+
+# Where the cuts of the body being audited are noted.
+DEEP_CUTS: ContextVar[DeepCuts | None] = ContextVar("DEEP_CUTS", default=None)
+
+
+def noted_cut(text: str, read: str, line: int | None = None) -> str:
+    """`read`, what is read of `text` -- a unit's, on body line `line`, or a reader's own --, noted where it is less (#597)."""
+    if read != text and (cuts := DEEP_CUTS.get()) is not None:
+        if line is None:
+            cuts.texts.append(text)
+        else:
+            cuts.lines.add(line)
+    return read
+
+
+def may_nest_deep(text: str) -> bool:
+    """The text holds enough openers to nest more than SUBSTITUTION_DEPTH deep: told by counting them (#597)."""
+    return text.count("(") + text.count("`") > SUBSTITUTION_DEPTH
+
+
+Spans = tuple[tuple[int, int], ...]
+
+
+@lru_cache(maxsize=16)
+def nested_spans(text: str, heredoc: bool = False) -> tuple[Spans, Spans]:
+    """(start, end) of the body of every substitution at most SUBSTITUTION_DEPTH deep, and of each one level deeper (#597).
+
+    The second are the ones the guard doesn't read: where there is one, the
+    text nests too deep.
+    """
+    spans: list[tuple[int, int]] = []
+    level = [(0, len(text))]
+    for depth in range(SUBSTITUTION_DEPTH + 1):
+        level = [(a + start, a + stop) for a, b in level
+                 for _, start, stop in substitutions(text[a:b], heredoc and not depth)]
+        if not level:
+            break
+        if depth < SUBSTITUTION_DEPTH:
+            spans += level
+    return tuple(spans), tuple(level)
+
+
+def without(text: str, spans: Spans, fill: str = "") -> str:
+    """The text with each of `spans` taken out, or blanked with `fill`."""
+    out, at = [], 0
+    for a, b in spans:
+        out += [text[at:a], fill * (b - a)]
+        at = b
+    return "".join(out) + text[at:]
+
+
+def deep_modifiers(text: str, heredoc: bool = False) -> Spans:
+    """(start, end) of what follows the name in each `${...}` nested one deeper than EXPANSION_DEPTH, as `shell_refs` reads the text (#597).
+
+    Each level is read as `_shell_refs` reads it (`expansions`), so an
+    escaped or a single-quoted `${` counts as little as it does there. The
+    ends are shared by all levels: the text is read once.
+    """
+    for pattern in (ENV_FILE, SUMMARY_FILE):  # not read there either; every offset stays
+        text = pattern.sub(lambda m: " " * len(m.group()), text)
+    ends: dict[int, int | None] = {}
+    out = []
+    levels = [expansions(text, SHELL_MASKED, heredoc, 0, len(text), ends)]
+    while levels:
+        m, end, literal = next(levels[-1], (None, 0, False))
+        if m is None:
+            levels.pop()
+        elif m.re is SHELL_REF and m.group(2):
+            if len(levels) > EXPANSION_DEPTH:
+                out.append((m.start(3), end - 1))
+            else:
+                levels.append(expansions(text, SHELL_MASKED, literal, m.start(3), end - 1, ends))
+    return tuple(out)
+
+
+def cut_deep(text: str, line: int, heredoc: bool = False) -> str:
+    """The text of the shell unit on body line `line`, without the bodies of substitutions and `${...}` nested too deep (#597).
+
+    The line is refused where that is less than the text (`DeepCuts`).
+    """
+    if not heredoc and is_comment(text):
+        return text
+    read = text
+    if may_nest_deep(read):
+        read = without(read, nested_spans(read, heredoc)[1])
+    if read.count("${") > EXPANSION_DEPTH:
+        read = without(read, deep_modifiers(read, heredoc))
+    return noted_cut(text, read, line)
+
+
+def read_to_depth(text: str, heredoc: bool = False) -> str:
+    """A text as its reader reads it: the bodies of substitutions nested too deep blanked, every offset as before (#597)."""
+    if not may_nest_deep(text):
+        return text
+    return noted_cut(text, without(text, nested_spans(text, heredoc)[1], " "))
+
+
 def substitution_bodies(text: str, heredoc: bool = False, kinds: str = "$`<>") -> list[str]:
     """The body of every substitution of a shell line of `kinds`, nested ones included, outermost first (#515)."""
     out = []
-    for kind, start, stop in substitutions(text, heredoc):
-        body = text[start:stop]
-        if kind in kinds:
-            out.append(body)
-        out += substitution_bodies(body, kinds=kinds)
+    stack: list[tuple[str | None, str]] = [(None, read_to_depth(text, heredoc))]
+    while stack:
+        kind, part = stack.pop()
+        if kind is not None and kind in kinds:
+            out.append(part)
+        stack += [(inner, part[start:stop])
+                  for inner, start, stop in reversed(substitutions(part, heredoc and kind is None))]
     return out
 
 
@@ -5651,12 +6940,15 @@ def summary_substitutions(text: str, heredoc: bool = False) -> list[str]:
     with it; only what follows the `tee` in it is the body's.
     """
     out = []
-    for kind, start, stop in substitutions(text, heredoc):
-        body = text[start:stop]
-        own = re.sub(r"^\s*tee\b[^;&|]*", " ", body) if kind == ">" else body
-        if writes_summary(own):
-            out.append(own)
-        out += summary_substitutions(body)
+    stack: list[tuple[str | None, str]] = [(None, read_to_depth(text, heredoc))]
+    while stack:
+        kind, part = stack.pop()
+        if kind is not None:
+            own = re.sub(r"^\s*tee\b[^;&|]*", " ", part) if kind == ">" else part
+            if writes_summary(own):
+                out.append(own)
+        stack += [(inner, part[start:stop])
+                  for inner, start, stop in reversed(substitutions(part, heredoc and kind is None))]
     return out
 
 
@@ -5674,6 +6966,55 @@ def substituted_log_prints(text: str, heredoc: bool = False) -> list[tuple[Print
     return _memoised("substituted", text, heredoc, _read_substituted_log_prints)
 
 
+def captured_to_std_stream(body: str) -> bool:
+    """A substitution's body whose stdout is captured sends anything to stderr or a standard stream (#515, #585).
+
+    `to_std_stream` anywhere in it, or in a process substitution nested in
+    it (`x=$(cat <(echo "$V" >&2))`, `x=$(cat <( { echo "$V"; } >&2))`,
+    #585): the line's own reading blanks a `<(...)` or `>(...)`, whose
+    print to stderr reaches the log all the same. Failing closed, as for
+    the body itself: every print the body reads as reaching its stdout
+    counts then.
+    """
+    return to_std_stream(body) or bool(_memoised("nested-std", body, False, _read_nested_std_stream))
+
+
+def _read_nested_std_stream(text: str, heredoc: bool) -> list[bool]:
+    """[True] where a process substitution nested anywhere in `text` sends anything to stderr or a standard stream.
+
+    Read once per body through `_memoised`, each level from its own
+    `substitutions`: a line of N nested `<(` stays quadratic, as reading
+    each level's prints does, not cubic.
+    """
+    for kind, start, stop in substitutions(text):
+        body = text[start:stop]
+        if kind in "<>" and to_std_stream(body) or _memoised("nested-std", body, False, _read_nested_std_stream):
+            return [True]
+    return []
+
+
+def processed_log_prints(text: str) -> list[int]:
+    """Offsets of the prints a `$(...)` or backtick substitution inside a process substitution of `text` sends to stderr (#585).
+
+    At any depth of `<(...)` and `>(...)` (`cat <(x=$(echo "$V" >&2))`,
+    `cat <(cat <(x=$( { echo "$V"; } >&2)))`): `substituted_log_prints`
+    reads the substitutions of a line, not those inside its process
+    substitutions. Offsets are the text's.
+    """
+    return _memoised("processed", text, False, _read_processed_log_prints)
+
+
+def _read_processed_log_prints(text: str, heredoc: bool) -> list[int]:
+    """`processed_log_prints` itself, read through `_memoised`."""
+    out: set[int] = set()
+    for kind, start, stop in substitutions(text):
+        if kind in "<>":
+            body = text[start:stop]
+            out.update(start + m.start(1) for m, _ in substituted_log_prints(body))
+            out.update(start + at for at in processed_log_prints(body))
+    return sorted(out)
+
+
 def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWord, int]]:
     """`substituted_log_prints` itself, read through `_memoised`."""
     out: dict[int, tuple[PrintWord, int]] = {}
@@ -5681,8 +7022,11 @@ def _read_substituted_log_prints(text: str, heredoc: bool) -> list[tuple[PrintWo
         if kind not in "$`":
             continue
         body = text[start:stop]
-        stderr = to_std_stream(body)
-        deeper = {m.start(1) for m, _ in substituted_log_prints(body)}
+        stderr = captured_to_std_stream(body)
+        # A print a substitution in the body sends to stderr: one directly in
+        # it, or one in a process substitution of it, at any depth (`y=$(cat
+        # <(x=$(echo "$V" >&2)))`, review of #585).
+        deeper = {m.start(1) for m, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
         for m, end in logged_prints(body):
             if stderr or m.start(1) in deeper:
                 out.setdefault(start + m.start(1), (PrintWord(m.group(1), start + m.start(1), start + m.end()),
@@ -5765,38 +7109,141 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
     # Where the line sends output elsewhere at all: a print with none of it up
     # to its end isn't read for it, so many prints in one statement aren't each
     # read to the statement's end (#574).
-    sent = [m.start() for m in SENT_ELSEWHERE.finditer(text)]
+    sent = [m.start() for m in REDIRECTED.finditer(text)]
 
     def sends(start: int, stop: int) -> bool:
         i = bisect_left(sent, start)
         return i < len(sent) and sent[i] < stop
 
+    # Where each logged print's command starts: its redirects before the
+    # print word are its own (`{ >&2 echo "$V"; } > f`, #581). A print in a
+    # `<(...)` that a `cat` prints is sent by that cat's redirect as well,
+    # read from cat's stage to its pipeline's end (`{ cat <(echo "$V") >&2;
+    # } > f`, #585).
+    commands: dict[int, int] = {}
+    readers: dict[int, tuple[int, int]] = {}  # print: (start, end) of the cat that prints it
+
+    # The files a tee or dd of the line writes that the guard can't read,
+    # read once for the line: `to_std_stream` on many prints' statements
+    # would read each to its end (bundle review, round 3). A file counts for
+    # a print where it stands between the print's command and its end.
+    unread_files: list[int] | None = None
+
+    def sends_to_std_stream(start: int, stop: int) -> bool:
+        """`to_std_stream(text[start:stop])`."""
+        nonlocal unread_files
+        if sends(start, stop) and redirects_to_std_stream(text[start:stop]):
+            return True
+        if unread_files is None:
+            unread_files = [at for at, word in placed_targets(text) if unread_target(word)]
+        i = bisect_left(unread_files, start)
+        return i < len(unread_files) and unread_files[i] < stop
+    # Prints a group's closer sent to stderr or a standard stream: no
+    # enclosing group's file redirect takes them off the log again (`{ {
+    # echo "$V"; } >&2; } > f`, #581).
+    streamed: set[int] = set()
+
+    # The lists of the groups opened after a pipe (`true | { ...`, #581),
+    # by identity: a later stage after such a group's closer (`} | dd
+    # of=/dev/stderr`) isn't read for where it sends its input -- the group's
+    # prints stay on the log, as they did before #581 read such a group.
+    # The prints such a group held, wherever they move when it closes: an
+    # enclosing group's closer that pipes on keeps them on the log too (`{
+    # true | { echo "$V"; }; } | dd of=/dev/stderr`, tenth review).
+    piped_groups: set[int] = set()
+    piped_prints: set[int] = set()
+    # The line's pipes, read once: a print piped on in such a group is one
+    # with a pipe between it and its statement's end.
+    line_pipes = [p.start() for p in PIPE.finditer(bare)]
+    # A coprocess's stdout is a pipe no `|` shows (`coproc echo "$V"; cat
+    # <&"${COPROC[0]}" >&2`, round 6), and a function defined on the line
+    # prints where it is called (`g() { echo "$V"; }; g >&2`, round 7): on a
+    # line that starts one or defines one, every print of such a group stays
+    # on the log -- `coproc` also as the line joiner leaves a word continued
+    # over lines (`co proc`).
+    coprocess = HIDDEN_OUTPUT.search(bare) is not None
+
+    def piped_on(start: int, stop: int) -> bool:
+        i = bisect_left(line_pipes, start)
+        return i < len(line_pipes) and line_pipes[i] < stop
+
     def close(ids: list[int], closer: str) -> None:
-        if reaches_log(closer, backticks, extended):
-            (stack[-1][1] if stack else top).extend(ids)
+        if id(ids) in piped_groups:
+            piped_prints.update(ids)
+        if closer_streams(closer, backticks, extended):
+            streamed.update(ids)
+        # Inside a group or compound opened after a pipe, a closer that pipes
+        # on keeps the prints on the log (`true | { { echo "$V"; } | cp
+        # /dev/stdin "$f"; } > g`), as a print piped on itself does (bundle
+        # review).
+        if piped_groups and (id(ids) in piped_groups or any(id(held) in piped_groups for _, held in stack)) \
+                and PIPE.search(unquoted(closer, backticks=backticks)):
+            streamed.update(ids)
+        holder = stack[-1][1] if stack else top
+        if reaches_log(closer, backticks, extended) or pipes_into_compound(closer, backticks):
+            holder.extend(ids)
             return
+        if piped_prints.intersection(ids) and PIPE.search(unquoted(code_of(closer), backticks=backticks)):
+            holder.extend(i for i in ids if i in piped_prints)
+            ids = [i for i in ids if i not in piped_prints]
         for i in ids:
             # A print that sends its own stdout to stderr or a standard stream
             # stays a log print: the group's file redirect doesn't reach it
-            # (`{ echo "$V" >&2; } > f`, #515).
-            if i in logged and sends(i, logged[i][1]) and to_std_stream(text[i:logged[i][1]]):
-                (stack[-1][1] if stack else top).append(i)
+            # (`{ echo "$V" >&2; } > f`, #515) -- nor one whose command sends
+            # it there before the print word (`{ >&2 echo "$V"; } > f`, #581).
+            # A print a `cat` prints from a `<(...)` stays one by its own
+            # statement's redirect or by cat's (#585).
+            if i in streamed or i in logged and (sends_to_std_stream(commands.get(i, i), logged[i][1]) or (
+                    i in readers and sends_to_std_stream(*readers[i]))):
+                holder.append(i)
             else:
                 logged.pop(i, None)
 
+    carried: list[int] = []
     fed: set[int] | None = None  # the inputs that feed a closer, read once (#517)
     fed_logs = False
     for n, (a, b, sep) in enumerate(pieces):
         opens, closes = segment_role(bare[a:b])
-        readers: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
+        cats: list[tuple[int, bool]] | None = None  # read once per pipeline, where one is asked for
         ends: list[int] | None = None
         reach = a
+        # (where, print) of every print the pipeline holds or passes on: a
+        # subshell closed just before it (`( echo "$V" ) | { cat`) and a
+        # group it closes, with the prints that fed them.
+        here: list[tuple[int, int]] = [(a, i) for i in carried]
+        carried = []
         for c in range(closes):
             if not stack or stack[-1][0]:
                 break  # opened on an earlier line, or not a group the line opened
             # Only the last closer of `} }` carries the segment's redirect.
-            close(stack.pop()[1], text[a:b] if c == closes - 1 else "")
+            ids = stack.pop()[1]
+            close(ids, text[a:b] if c == closes - 1 else "")
+            here += [(a, i) for i in ids]
         stack += [(False, []) for _ in range(opens)]
+        # A group opened in a later stage of the pipeline (`true | { cat`,
+        # #581) holds the prints after its opener, not those before it,
+        # which feed it.
+        depth, piped = len(stack), piped_openers(bare, a, b)
+        if piped:
+            opened = [(False, []) for _, count in piped for _ in range(count)]
+            piped_groups.update(id(ids) for _, ids in opened)
+            stack += opened
+            starts = list(accumulate(count for _, count in piped))
+            stages = [start for start, _ in piped]  # built once per pipeline, not per print
+
+        def held_depth(at: int) -> int:
+            """How many groups of the stack hold a print at `at` of this pipeline."""
+            n = depth
+            if piped:
+                i = bisect_right(stages, at)
+                n += starts[i - 1] if i else 0
+            return n
+
+        def holder(at: int) -> list[int]:
+            """The list of the group that holds a print at `at` of this pipeline."""
+            n = held_depth(at)
+            return stack[n - 1][1] if n else top
+
         logs = reaches_log(text[a:b], backticks, extended)
         # Logged only by its last command (#515): a print that sends its own
         # stdout into a file before the next pipe doesn't feed it.
@@ -5808,8 +7255,10 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
             own = prints[bisect_left(print_starts, a):bisect_left(print_starts, b)]
             found = {p.start(1): p for p in [*print_words(text, a, b), *own] if a <= p.start(1) < b}
             pipes, statement_end = NextMatch(PIPE, bare, b), NextMatch(STATEMENT_END, bare, b)
+            pipe_ends = [p.end() for p in PIPE.finditer(bare, a, b)]
             for at in sorted(found):
                 m = found[at]
+                commands[at] = command_start(pipe_ends, a, at)
                 if not logs:
                     # A pipeline whose last command writes a file: a print in
                     # a stage before it that sends its own stdout to stderr,
@@ -5817,7 +7266,7 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # log all the same (`echo "$V" >&2 | grep q > f`, `|&`
                     # too, #517), as one in a group does.
                     pipe = pipes.after(m.end())
-                    if pipe is None or not (sends(at, pipe.start()) and to_std_stream(text[at:pipe.start()])):
+                    if pipe is None or not sends_to_std_stream(commands[at], pipe.start()):
                         continue
                 elif by_tail:
                     pipe = pipes.after(m.end())
@@ -5838,15 +7287,35 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     stop = end.start() if end else b
                 reach = max(reach, stop)
                 logged[at] = (m, stop)
-                (stack[-1][1] if stack else top).append(at)
+                holder(at).append(at)
+                # In a group or compound opened after a pipe (`true | {
+                # ...`), a print piped on into any command (`| cp /dev/stdin
+                # "$f"`, `| sh -c 'cat >&2'`, `| cat`, whatever the search
+                # path makes of it) stays on the log, as every print of such
+                # a group did before #581 read it (bundle review B1).
+                if piped_groups and any(id(stack[k][1]) in piped_groups for k in range(held_depth(at))) \
+                        and (coprocess or piped_on(m.end(), stop)):
+                    streamed.add(at)
+                here.append((at, at))
         for kind, start, stop in processes[bisect_left(process_starts, a):bisect_left(process_starts, b)]:
             read = True
+            reader: int | None = None  # where the `cat` that prints a `<(...)` starts its stage
             if kind == "<":
                 read = False
-                if logs:
-                    if readers is None:
-                        readers = cat_stages(text, bare, a, b)
-                    read = readers[bisect_right(readers, start, key=lambda stage: stage[0]) - 1][1]
+                if cats is None:
+                    cats = cat_stages(text, bare, a, b)
+                stage = bisect_right(cats, start, key=lambda stage: stage[0]) - 1
+                if cats[stage][1]:
+                    reader = cats[stage][0]
+                    # On a pipeline whose last command writes a file, what
+                    # the cat prints reaches the log where its own stage
+                    # sends its stdout to stderr or a standard stream (`cat
+                    # >&2 <(echo "$V") | grep q > f`, #585), as a print's
+                    # does (#517).
+                    # Only before a pipe: on the last stage, cat's redirects
+                    # in their order are the pipeline's (`cat >&2 <(...) >
+                    # f`, as `echo "$V" >&2 > f`).
+                    read = logs or stage + 1 < len(cats) and sends_to_std_stream(reader, cats[stage + 1][0])
                 # Fed to a group on its closer whose commands print to stderr
                 # or a standard stream, whatever the closer's redirect (`{
                 # cat >&2; } < <(echo "$V") > f`, #517).
@@ -5855,25 +7324,71 @@ def _logged_prints(text: str, backticks: bool, extended: bool = True) -> list[tu
                     # whether a statement before the last of them prints to
                     # stderr or a standard stream (failing closed).
                     fed = set(closer_fed(text))
-                    fed_logs = bool(fed) and to_std_stream(code_of(text[:max(fed)]))
+                    fed_logs = bool(fed) and any(to_std_stream(code_of(head)) for head in fed_heads(text, fed))
                 read = read or (start - 2 in fed and fed_logs)
             # Its own prints, read as on a line of their own and placed back;
             # in a `<(...)` nothing reads to the log, only those that send
-            # their own stdout to stderr or a standard stream.
+            # their own stdout to stderr or a standard stream -- read as in a
+            # `$(...)`, whose stdout is captured as well: every print of the
+            # body where it sends anything there (`captured_to_std_stream`,
+            # `true <( { echo "$V"; } >&2)`, #585) -- and, as before, one
+            # whose own statement sends it there (`<(x=$(echo "$V" >&2))`).
             body = text[start:stop]
+            captured = None
+            pipes_on = None  # the body pipes a print into an unread command: read once per body
+            to_stderr: set[int] | None = None
             for m, end in logged_prints(body):
-                if not read and not (sends(start + m.start(1), start + end)
-                                     and to_std_stream(body[m.start(1):end])):
+                if captured is None:
+                    captured = captured_to_std_stream(body)
+                    # Prints a substitution in the body sends to stderr
+                    # (`<(x=$( { echo "$V"; } >&2))`, review of #585).
+                    to_stderr = {p.start(1) for p, _ in substituted_log_prints(body)} | set(processed_log_prints(body))
+                if m.start(1) in to_stderr:
+                    streamed.add(start + m.start(1))
+                elif not read and not captured and not sends_to_std_stream(start + m.start(1), start + end):
                     continue
                 at = start + m.start(1)
                 if at not in logged:
                     logged[at] = (PrintWord(m.group(1), at, start + m.end()), start + end)
-                    (stack[-1][1] if stack else top).append(at)
+                    holder(start).append(at)
+                    here.append((start, at))
+                    # In a compound opened after a pipe, its statement piped on
+                    # (`true | { cat <(echo "$V") | cp /dev/stdin "$f"; } >
+                    # g`, bundle review), and so does one where the body itself
+                    # pipes on (`<(echo "$V" | sh -c 'cat >&2')`, round 2).
+                    if piped_groups and any(id(stack[k][1]) in piped_groups for k in range(held_depth(start))) \
+                            and (coprocess or piped_on(stop, b)
+                                 or (pipes_on := PIPE.search(unquoted(body)) is not None
+                                     if pipes_on is None else pipes_on)):
+                        streamed.add(at)
+                    if read and reader is not None:
+                        readers[at] = (reader, b)
+                if captured:
+                    # Sent to stderr in the body, failing closed for every
+                    # print of it: no group's redirect around the line's
+                    # statement takes it off the log (`{ mapfile -t a < <( {
+                    # echo "$V"; } >&2); } > f`, review of #585).
+                    streamed.add(at)
+        # A group opened after a pipe is fed by every print of the stages
+        # before its own: where its closer sends its output to stderr or a
+        # standard stream, so does it theirs (#581).
+        if piped:
+            # A print that feeds a group opened after a pipe -- in a stage
+            # before the last that opens one, or in a group or subshell
+            # closed there -- is held by the group around them, but what the
+            # fed group does with it (its closer's redirect, a `cat >&2`
+            # among its statements) isn't read: it stays on the log, failing
+            # closed (`{ echo "$V" | { true; cat >&2; }; } > f`, #581).
+            streamed.update(i for at, i in here if at < piped[-1][0])
         if sep == "(":
             stack.append((True, []))
+            if PIPE.search(bare, a, b) and re.search(r"\|&?\s*$", bare[a:b]):
+                streamed.update(i for _, i in here)  # `echo "$V" | ( cat ) >&2`
         elif sep == ")" and stack and stack[-1][0]:
             after = pieces[n + 1] if n + 1 < len(pieces) else (b, b, "")
-            close(stack.pop()[1], text[after[0]:after[1]])
+            ids = stack.pop()[1]
+            carried = list(ids)
+            close(ids, text[after[0]:after[1]])
     return [logged[i] for i in sorted(logged)]
 
 
@@ -5945,6 +7460,35 @@ def segment_dest(segments: list[tuple[str, str, str]], i: int, rest: LineRest) -
     return "log"
 
 
+def closer_pipelines(text: str, segments: list[tuple[str, str, str]]):
+    """The pipeline of a shell line's code from the start of its segment i on, i given (`statements_of`'s segments, #581)."""
+    code = len(code_of(text))
+    bare = unquoted(text)
+    starts = [0, *accumulate(len(t) + len(separator) for t, _, separator in segments)]
+
+    def pipeline(i: int) -> str:
+        start = min(starts[i], code)
+        end = PIPELINE_SPLIT.search(bare, start, code)
+        return text[start:end.start() if end else code]
+
+    return pipeline
+
+
+def piped_braces(text: str) -> int:
+    """`{` groups a shell line opens after a pipe and leaves open (`true | {`, #581)."""
+    if "{" not in text or "|" not in text:
+        return 0
+    open_, piped = 0, False
+    for _, bare, separator in statements_of(code_of(text)):
+        words = bare.split()
+        if words[:1] == ["{"] and piped:
+            open_ += 1
+        elif words[:1] == ["}"] and open_:
+            open_ -= 1
+        piped = separator == "|" or (piped and separator == "&" and not bare.strip())
+    return open_
+
+
 def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int], set[int]]:
     """Lines whose output a redirect on a later line sends to a file.
 
@@ -5972,13 +7516,18 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     # finds it without walking back (#520): with net[j] the `}` lines less
     # the `{` lines in units[:j], it is the last `{` line j <= k with
     # net[j] == net[k + 1].
-    net, alone = [0], {}
+    # A `{` a pipe feeds, left open on its line (`true | {`), is no alone `{`
+    # and isn't counted, as before; but a closer whose `{`-alone opener lies
+    # before such a line, and itself after it, may be that `{`'s and not the
+    # alone one's: it takes no line off the log, failing closed (#581).
+    net, alone, fed = [0], {}, [0]
     inside, inside_sh, inside_env, inside_summary = ([0] * len(units) for _ in range(4))
     for j, unit in enumerate(units):
         stripped = unit.text.strip()
         if stripped == "{":
             alone.setdefault(net[-1], []).append(j)
         net.append(net[-1] + stripped.startswith("}") - (stripped == "{"))
+        fed.append(fed[-1] + bool(unit.lang == "sh" and not is_comment(unit.text) and piped_braces(unit.text)))
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
@@ -5992,10 +7541,12 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         # a shell line's print is unread; a Python or Node line's stdout is
         # read as reaching the log all the same.
         piped_closer = PIPE.search(unquoted(unit.text)) is not None
-        logged = pipes_to_log(unit.text) or reaches_log(unit.text)
+        # Into a compound (`} | { : > h; cat; }`): where it sends the
+        # group's output isn't read, failing closed (#581).
+        logged = pipes_to_log(unit.text) or reaches_log(unit.text) or pipes_into_compound(unit.text)
         openers = alone.get(net[k + 1], [])
         at = bisect_right(openers, k) - 1
-        if at >= 0 and openers[at] + 1 < k:
+        if at >= 0 and openers[at] + 1 < k and fed[k] == fed[openers[at] + 1]:
             # The lines between, marked on difference arrays: nested groups
             # cover each line once, not once per group (#520).
             j = openers[at]
@@ -6014,12 +7565,17 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         if d:
             summary.add(m)
     spans = into_redirect, into_env, into_summary, into_pipe = [LineSpans(units) for _ in range(4)]
+    # The lines of a group over lines whose closer sends it to stderr or a
+    # standard stream (`}`, `done`, `)` then `>&2`): an enclosing group's file
+    # redirect doesn't take them off the log (#581, `closer_streams`).
+    streamed = LineSpans(units)
     stack: list[tuple[int, bool]] = []
     for k, unit in enumerate(units):
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
         rest = LineRest(units, k, segments)
+        pipelines = closer_pipelines(unit.text, segments)
         leading = True  # no statement before this one on the line, carried: read per segment it was quadratic (#553)
         for i, (_, bare, _) in enumerate(segments):
             opens, closes = segment_role(bare)
@@ -6031,6 +7587,8 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 if not stack:
                     break  # unattributed; a summary closer is reported by audit_body
                 opened, first = stack.pop()
+                if c == closes - 1 and opened < k and closer_streams(pipelines(i)):
+                    streamed.add(opened, k)
                 pipes = c == closes - 1 and segments[i][2] == "|"
                 if not pipes and dest not in ("envfile", "summary"):
                     continue  # not read: a closer into a file or the log stays linear (#520)
@@ -6053,6 +7611,7 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
         if unit.lang != "sh" or is_comment(unit.text):
             continue
         segments = statements_of(unit.text)
+        pipelines = closer_pipelines(unit.text, segments)
         for i, (_, _, separator) in enumerate(segments):
             if separator == "(":
                 parens.append(k)
@@ -6060,6 +7619,8 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
                 opened = parens.pop()
                 if opened == k:
                     continue
+                if i + 1 < len(segments) and closer_streams(pipelines(i + 1)):
+                    streamed.add(opened, k)
                 after = segments[i + 1][0] if i + 1 < len(segments) else ""
                 if SUMMARY_FILE.search(after) or SUMMARY_TEE.search(after):
                     into_summary.add(opened, k)
@@ -6070,6 +7631,7 @@ def redirected_groups(units: list[Logical]) -> tuple[set[int], set[int], set[int
     # A line inside such a group that sends its own stdout to stderr prints to
     # the log after all: the log rule keeps reading it -- also one with such
     # a print inside a command substitution (`x=$(echo "$V" >&2)`, #515).
+    redirected -= streamed.shell_lines()
     redirected = {i for i in redirected
                   if not (TO_STDERR.search(unquoted(units[i].text)) or to_std_stream(units[i].text)
                           or substituted_log_prints(units[i].text))}
@@ -6385,9 +7947,13 @@ class Checks:
 
     `writes` are a `source` entry's alone: an `echo` or `printf` that
     writes an env file, named by its own text from the command word on.
+
+    A body whose heredoc opener a line continuation splits (`opaque`,
+    `split_heredoc_openers`) holds no check: bash reads lines after it as
+    the heredoc's that the guard reads as code (#582).
     """
 
-    def __init__(self, units: list[Logical], script: bool = False) -> None:
+    def __init__(self, units: list[Logical], script: bool = False, opaque: bool = False) -> None:
         blocks = blocks_of(units)
         self.units = units
         self.blocks = blocks
@@ -6397,7 +7963,7 @@ class Checks:
         self._found: dict[str, dict[tuple[int, ...], int]] = {}
         self._ifs: dict[int, int] | None = None  # the `if` block each unit starts with (`starting_ifs`)
         code = [u.text for u in units if u.lang == "sh" and not is_comment(u.text)]
-        if not blocks.ok or any(CHECK_REBIND.search(text) or CHECK_REBIND.search(dequoted(text)) for text in code):
+        if opaque or not blocks.ok or any(CHECK_REBIND.search(text) or CHECK_REBIND.search(dequoted(text)) for text in code):
             return
         self.errexit = not script and not any(ERREXIT_OFF.search(dequoted(text)) for text in code)
         self.statements: list[Statement] = []
@@ -6884,9 +8450,77 @@ def _ansi_close(text: str) -> int:
     return -1
 
 
+def heredoc_substitution_runs(units: list[Logical]) -> list[tuple[list[int], str, bool]]:
+    """(units, text, unread) of each run of lines of a heredoc the shell expands that a `$(` or backtick goes on over (#582).
+
+    bash reads such a substitution to its close over the line ends, each a
+    statement's end in it (`$(`, then `echo "$V" >&2`, then `)`); the
+    guard reads a heredoc's lines one by one. The run's lines are joined at
+    `;`, each without its comment (`$(echo a # )`), read as shell from the
+    `$(` on (`context_scan`), up to the line that closes it or the heredoc's
+    last. Where the guard can't tell that close -- a `case` in it, whose
+    patterns end in `)`, or more than JOINED_LINES lines -- the run goes on to
+    the heredoc's last line and is `unread`: every line of it is read as a
+    sink, failing closed as the code's own reading does. So is one that nests
+    too deep over its lines, which refuses the line it opens on (#597).
+    """
+    out: list[tuple[list[int], str, bool]] = []
+    run: list[int] = []
+    text, stack, unread = "", (), False
+
+    def close() -> None:
+        nonlocal run
+        out.append((run, text, unread or cut_deep(text, units[run[0]].index, heredoc=True) != text))
+        run = []
+
+    for k, unit in enumerate(units):
+        heredoc = unit.lang == "sh-heredoc" and unit.expands
+        if run and (not heredoc or unit.origin != units[run[0]].origin):
+            close()
+        if not heredoc:
+            continue
+        if run:
+            run.append(k)
+            if unread:
+                continue
+            stack, cut = context_scan(unit.text, stack)
+            text += ";" + (unit.text if cut is None else unit.text[:cut])
+        else:
+            # The first substitution the line leaves open, read as shell
+            # from its `$(` or backtick on: a comment in it runs to the line
+            # end, a `)` in that included (`$(echo a # )`).
+            # Each is read to its own end only, so a line is read once.
+            for kind, start, end in substitutions(unit.text, heredoc=True):
+                begin = start - (2 if kind == "$" else 1)
+                if not context_scan(unit.text[begin:end + 1])[0]:
+                    continue
+                stack, cut = context_scan(unit.text[begin:])
+                if stack:
+                    run = [k]
+                    text = unit.text if cut is None else unit.text[:begin + cut]
+                    unread = False
+                    break
+            continue
+        if re.search(r"(?:^|[\s;&|(])case\s", text) or len(run) > JOINED_LINES:
+            unread = True
+        elif not stack:
+            close()
+    if run:
+        close()
+    return out
+
+
 def sink_units(units: list[Logical]) -> set[int]:
     """Indices of units that emit a command, write an env file or print to the log."""
     redirected, sinks, _, _ = redirected_groups(units)
+    for run, text, unread in heredoc_substitution_runs(units):
+        # A substitution over lines of a heredoc the shell expands (#582):
+        # where it prints to stderr or writes an env file -- or the guard
+        # can't tell where it ends -- each of its lines is a sink, read
+        # whole, as one line of it is below.
+        if unread or substituted_log_prints(text, heredoc=True) or any(
+                ENV_FILE.search(body) for body in substitution_bodies(text, heredoc=True)):
+            sinks.update(run)
     groups = ClosedGroups(units)
     for k, unit in enumerate(units):
         if unit.lang == "data" or is_comment_unit(unit):
@@ -6897,12 +8531,14 @@ def sink_units(units: list[Logical]) -> set[int]:
         if unit.lang == "sh":
             dest = destination(text)
             fed = closer_fed(text)
-            if fed and any(groups.group_reads(k, text[:max(fed)])):
+            if fed and any(any(groups.group_reads(k, head)) for head in fed_heads(text, fed)) \
+                    or fed_inside_substitution(text):
                 # A here-string or `< <(...)` fed to a group on its closer --
-                # opened on an earlier line too -- whose commands print to
-                # stderr or a standard stream, write an env file or the
-                # summary (`{ cat >&2; } <<< "$V" > f`, #517): read by the log
-                # rule, failing closed for every input of the line.
+                # opened on an earlier line too, or inside a substitution,
+                # #585 -- whose commands print to stderr or a standard
+                # stream, write an env file or the summary (`{ cat >&2; } <<<
+                # "$V" > f`, #517): read by the log rule, failing closed for
+                # every input of the line.
                 sinks.add(k)
             if dest == "envfile":
                 sinks.add(k)
@@ -6957,42 +8593,91 @@ def shell_refs(text: str, mask: re.Pattern = SHELL_MASKED,
     expands there (#515). A single-quoted string inside a `$(...)` or a
     backtick substitution on such a line is literal again; that isn't told
     apart, so its names are read as expanded (errs towards a finding).
+    A `${...}` ends at the `}` that closes it outside its quotes, as bash
+    reads it (`${x:-'}'}`, `_brace_end`), and its modifier is read for
+    names to there (#582) -- inside double quotes the word of a `-`, `+` or
+    `=` with its single quotes as characters, as bash expands it
+    (`"${x:-'$V'}"`, #582). Inside a backtick substitution bash takes `\\$`
+    for a `$` (`` `echo "\\$V"` ``): read as an expansion there (#582).
+    What a `${...}` nested more than EXPANSION_DEPTH deep holds isn't read:
+    the line is refused (`DeepCuts`, #597).
     """
+    if text.count("${") > EXPANSION_DEPTH:
+        text = noted_cut(text, without(text, deep_modifiers(text, heredoc)))
+    return _shell_refs(text, mask, heredoc, 0)
+
+
+def _shell_refs(text: str, mask: re.Pattern, heredoc: bool, depth: int) -> list[tuple[str, bool, bool]]:
+    """`shell_refs` itself, `depth` `${...}` deep."""
+    if depth > EXPANSION_DEPTH:
+        noted_cut(text, "")
+        return []
     text = SUMMARY_FILE.sub("", ENV_FILE.sub("", text))
     refs = []
+    for m, end, literal in expansions(text, mask, heredoc, 0, len(text), {}):
+        if m.re is not SHELL_REF:
+            refs.append((m.group(1), True, False))
+        elif m.group(2):
+            refs.append((m.group(2), False, bool(m.group(1))))
+            # `${x:-$y}`, `${x//pat/$y}`: the modifier expands too.
+            refs += _shell_refs(text[m.start(3):end - 1], mask, literal, depth + 1)
+        else:
+            refs.append((m.group(4), False, False))
+    return refs
+
+
+def expansions(text: str, mask: re.Pattern, heredoc: bool, start: int, stop: int,
+               ends: dict[int, int | None]) -> Iterator[tuple[re.Match, int, bool]]:
+    """(match, end, literal) of every outermost expansion of `text[start:stop]` outside single quotes (`shell_refs`).
+
+    The match is one of `mask` or of SHELL_REF; `literal`: a single quote in
+    the modifier is a character. `ends` keeps where each `${` ends
+    (`_brace_end`), for the levels read on the same text.
+    """
     quote = None
-    i = 0
-    last_close = text.rfind("}")
-    while i < len(text):
+    backtick = False
+    i = start
+    last_close = text.rfind("}", start, stop)
+    while i < stop:
         c = text[i]
+        if c == "\\" and backtick and text.startswith("$", i + 1):
+            i += 1
+            continue
         if c == "\\" and quote != "'":
             i += 2
             continue
+        if c == "`":
+            backtick = not backtick
         if c == "'" and quote is None and not heredoc:
-            end = text.find("'", i + 1)
-            i = len(text) if end < 0 else end + 1
+            end = text.find("'", i + 1, stop)
+            i = stop if end < 0 else end + 1
             continue
         if c == '"':
             quote = None if quote == '"' else '"'
         if c == "$":
-            masked = mask.match(text, i)
+            masked = mask.match(text, i, stop)
             if masked:
-                refs.append((masked.group(1), True, False))
+                yield masked, masked.end(), False
                 i = masked.end()
                 continue
             # A `${` nothing closes is no expansion, and isn't read to the end for it.
-            m = SHELL_REF.match(text, i) if i < last_close or not text.startswith("${", i) else None
+            m = SHELL_REF.match(text, i, stop) if i < last_close or not text.startswith("${", i) else None
             if m:
+                end, literal = m.end(), False
                 if m.group(2):
-                    refs.append((m.group(2), False, bool(m.group(1))))
-                    # `${x:-$y}`, `${x//pat/$y}`: the modifier expands too.
-                    refs += shell_refs(m.group(3), mask, heredoc)
-                else:
-                    refs.append((m.group(4), False, False))
-                i = m.end()
+                    # The modifier is read to the `}` that closes it outside
+                    # its quotes -- where none does, to the first `}`, as
+                    # before #582.
+                    close = ends[i] if i in ends else _brace_end(text, i, ends)
+                    if close is not None and close <= stop:
+                        end = max(end, close)
+                    # Inside double quotes a `'` in the word of a `-`, `+`
+                    # or `=` is a character: `"${x:-'$V'}"` expands `$V`.
+                    literal = heredoc or (quote == '"' and DEFAULT_WORD.match(m.group(3)) is not None)
+                yield m, end, literal
+                i = end
                 continue
         i += 1
-    return refs
 
 
 # A `${name...}`, or a `$` that starts none left open.
@@ -7788,6 +9473,583 @@ class Uses:
         return {entry for question, entries in self.freed if question not in self.refused for entry in entries}
 
 
+# `exit` or `return` defined as a function, switched off or open to aliases
+# (#586, `Holding.leaves`): then neither need leave.
+LEAVE_REBIND = re.compile(
+    r"""\bfunction\s+(?:exit|return)(?![^\s({])|(?<![^\s;&|{}()!`])(?:exit|return)\s*\(\s*\)"""
+    r"""|\b(?:expand_aliases|posix|POSIXLY_CORRECT)\b|\benable\b""")
+# The options of a declaration builtin that leave its assignment one of the
+# value as written (#586, `Holding.assigning`): not `-n` (a reference),
+# `-i` (arithmetic), `-p`/`-f`/`-F` (no assignment) or `+...`.
+DECLARE_OPTIONS = {"declare": "aAgrltux", "typeset": "aAgrltux", "local": "aArltux", "export": "", "readonly": ""}
+# How many blocks deep `Holding.sets` reads a compound (#586).
+HOLDING_DEPTH = 100
+
+
+def quote_in_expansion_pattern(text: str) -> bool:
+    """A `'` in a `${...}` inside double quotes (#586, independent review).
+
+    bash (not in POSIX mode) opens a single quote there after `#`, `%`, `/`,
+    `^` or `,` (`: "${u#'}"`), which `unquoted` reads as a literal: what
+    follows, over lines too, is quoted text to bash and code to the guard.
+    Read wherever such a quote doesn't close on its line or holds a `"`,
+    whatever the operator (fail closed); one that does is read as bash
+    reads it since #582 (`"${x#'$V'}"`, `"${x:?'}$V'}"`). The line is read
+    as bash nests it: a `$(...)`, `$((...))` or backtick inside a double
+    quote starts quoting anew (a `"` there opens one, a `'` quotes), and
+    `$'` starts an ANSI-C quote only after an odd run of unescaped `$`
+    (`$$'` is the PID and a plain quote); a backtick substitution ends at
+    its next backtick. The flat readings of earlier rounds count too.
+    """
+    if "'" not in text or "${" not in text:
+        return False
+    # Read as bash nests it, and flat as before (`$'` as ANSI-C everywhere,
+    # nowhere, or in the pattern only): any reading that finds one counts,
+    # so no misread of one reader passes the line (fail closed).
+    return _nested_quote_in_pattern(text) or any(
+        _flat_quote_in_pattern(text, plain, pattern) for plain, pattern in ((True, True), (False, False), (False, True)))
+
+
+def _flat_quote_in_pattern(text: str, plain_ansi: bool, pattern_ansi: bool) -> bool:
+    """`quote_in_expansion_pattern` without substitutions: `"` and `${` frames only."""
+    stack: list[str] = []
+    at = 0
+    while at < len(text):
+        c = text[at]
+        if c == "\\":
+            at += 2
+            continue
+        in_pattern = '"' in stack and stack[-1] == "{"
+        ansi = at > 0 and text[at - 1] == "$"
+        if c == "'" and not in_pattern and not (stack and stack[-1] == '"'):
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if plain_ansi and ansi and text[end] == "\\" else 1
+            if end >= len(text):
+                return False
+            at = end + 1
+            continue
+        if c == '"':
+            if stack and stack[-1] == '"':
+                stack.pop()
+            else:
+                stack.append('"')
+        elif text.startswith("${", at):
+            stack.append("{")
+            at += 1
+        elif c == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        elif c == "'" and in_pattern:
+            end = at + 1
+            while end < len(text) and text[end] != "'":
+                end += 2 if pattern_ansi and ansi and text[end] == "\\" else 1
+            if end >= len(text) or '"' in text[at + 1:end]:
+                return True
+            at = end
+        at += 1
+    return False
+
+
+def _nested_quote_in_pattern(text: str) -> bool:
+    """`quote_in_expansion_pattern` as bash nests the line."""
+    stack: list[str] = []  # `"` double quote, `{` expansion, `(` substitution or paren
+    dollars = 0  # unescaped `$` right before `at`
+    at = 0
+
+    def quote_end(start: int, ansi: bool) -> int:
+        """Where the single quote opened at `start` closes, len(text) if not on this line."""
+        end = start + 1
+        while end < len(text) and text[end] != "'":
+            end += 2 if ansi and text[end] == "\\" else 1
+        return min(end, len(text))
+
+    while at < len(text):
+        c = text[at]
+        ansi = dollars % 2 == 1
+        dollars = 0
+        if c == "\\":
+            at += 2
+            continue
+        # The frame quoting depends on: the innermost `"` or substitution.
+        frame = next((f for f in reversed(stack) if f != "{"), "")
+        in_pattern = frame == '"' and bool(stack) and stack[-1] == "{"
+        if c == "'":
+            if stack and stack[-1] == '"':
+                pass  # a character in double quotes
+            elif in_pattern:
+                # A quote bash closes in the expansion, holding nothing the
+                # guard reads otherwise (`"${s//$'\x01'/'&#'}"`), is read alike.
+                end = quote_end(at, ansi)
+                if end >= len(text) or '"' in text[at + 1:end]:
+                    return True
+                at = end
+            else:
+                end = quote_end(at, ansi)  # a quote bash and the guard read alike
+                if end >= len(text):
+                    return False
+                at = end
+        elif c == '"':
+            if stack and stack[-1] == '"':
+                stack.pop()
+            else:
+                stack.append('"')
+        elif c == "$":
+            if text.startswith("${", at):
+                stack.append("{")
+                at += 1
+            elif text.startswith("$(", at):
+                stack.append("(")
+                at += 1
+            else:
+                dollars = 1
+                while at + dollars < len(text) and text[at + dollars] == "$":
+                    dollars += 1
+                at += dollars
+                if dollars % 2 == 1 and dollars > 1 and at < len(text) and text[at] in "{(":
+                    # `$$${`: the PID, then an expansion or a substitution.
+                    stack.append("{" if text[at] == "{" else "(")
+                    dollars = 0
+                    at += 1
+                continue
+        elif c == "`":
+            # bash ends a backtick substitution at the next unescaped
+            # backtick, whatever quotes stand inside; its text is read again
+            # when it runs, so nothing in it quotes past it.
+            end = at + 1
+            while end < len(text) and text[end] != "`":
+                end += 2 if text[end] == "\\" else 1
+            if end >= len(text):
+                return False
+            at = end
+        elif c == "(" and frame == "(":
+            stack.append("(")
+        elif c == ")" and stack and stack[-1] == "(":
+            stack.pop()
+        elif c == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        at += 1
+    return False
+
+
+class Holding:
+    """Where an assignment to a name holds: what `Checker`'s constant rules and `file_target_names` read (#586).
+
+    `joins`: where a `$(` (or a quote) left open goes on over lines, so that
+    `blocks_of` attributes no block, the body is read once more with each
+    such run as one line (`joined_runs`): the run's later lines are blank
+    there, and a use on one of them is read where the run starts.
+    """
+
+    def __init__(self, units: list[Logical], blocks: Blocks, assigned: dict[str, list[tuple[int, str | None]]],
+                 joins: bool = False) -> None:
+        self.units = units
+        self.blocks = blocks
+        self.assigned = assigned
+        self.inner: dict[int, tuple[int, int]] = {}  # a run's later line: (the run's unit, its statement there)
+        if joins and not blocks.ok:
+            joined = joined_runs(units)
+            if joined is not None:
+                self.units, self.inner = joined
+                self.blocks = blocks_of(self.units)
+        self._assigning: dict[tuple[str, int], list[tuple[int, list[str | None], bool, bool]]] = {}
+        self._held: dict[tuple[str, int], bool] = {}
+        self._sets: dict[tuple[str, int, bool], bool] = {}
+        # The statements that always assign a name, in order, by the block each
+        # stands in directly (None: in none), and by the block around it each
+        # block that holds one, with the first it holds (`places`, #594).
+        self._places: dict[str, tuple[dict[int | None, list[tuple[int, int]]],
+                                      dict[int | None, dict[int, tuple[int, int]]]]] = {}
+        self._holds_from: dict[tuple[str, int | None, bool], tuple[int, int] | None] = {}
+        self._rebound: bool | None = None  # `exit` or `return` may not leave (`leaves`)
+        self._misquoted: bool | None = None  # bash opens a quote the guard doesn't (`quote_in_expansion_pattern`)
+        self._carried: dict[int, str] = {}
+        self._tree: tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]] | None = None
+
+    def carried(self, j: int) -> str:
+        """The list operator the shell line before unit j ends with, which the statement starting j continues."""
+        if j in self._carried:
+            return self._carried[j]
+        carried = ""
+        for p in range(j - 1, -1, -1):
+            previous = self.blocks.segments.get(p)
+            if previous is None or not any(seg[1].strip() or seg[2] for seg in previous):
+                continue  # not a shell statement line (heredoc text, comment, blank)
+            if len(previous) > 1 and not previous[-1][1].strip() and previous[-2][2] in ("&&", "||", "|"):
+                carried = previous[-2][2]  # `cmd &` ends its list: the next line runs anyway
+            elif (len(previous) > 2 and not previous[-1][1].strip() and previous[-2][2] == "&"
+                  and not previous[-2][0].strip() and previous[-3][2] == "|"):
+                carried = "|"  # `cmd |&`, which `statements_of` splits into `|` and `&`: a pipe
+            break
+        self._carried[j] = carried
+        return carried
+
+    def runs(self, j: int, i: int, carried: str | None = None) -> bool:
+        """Statement i of unit j runs whenever the one before it does, in the same shell: no `&&`, `||`, `|` or `&` around it."""
+        segments = self.blocks.segments[j]
+        before = segments[i - 1][2] if i else (self.carried(j) if carried is None else carried)
+        return before not in ("&&", "||", "|", "&") and segments[i][2] not in ("|", "&")
+
+    def assigning(self, name: str, j: int) -> list[tuple[int, list[str | None], bool, bool]]:
+        """(statement, right-hand sides, always, single) of each statement on unit j that assigns `name`, in order.
+
+        `always`: the statement is assignment words alone (`x=a`, `a=1
+        x=2`, `export x=a`), and it runs whenever the statements before it
+        in its blocks do and in the shell they run in (`_mask_statement`);
+        `single`: so, and the assignment to `name` is its one word. One in
+        a backtick substitution is listed with no right-hand side and
+        neither.
+        """
+        key = (name, j)
+        if key in self._assigning:
+            return self._assigning[key]
+        out: list[tuple[int, list[str | None], bool, bool]] = []
+        self._assigning[key] = out
+        segments = self.blocks.segments.get(j)
+        if segments is None:
+            return out
+        carried = self.carried(j)
+        # Where a backtick substitution stands on the line (`quote_joined`
+        # reads one over lines as one unit, #520): a statement in it runs in
+        # a subshell, so an assignment there masks nothing outside.
+        code = code_of(self.units[j].text)
+        inside = [a != b for a, b in zip(unquoted(code, "\x00", backticks=True), unquoted(code, "\x00"))] \
+            if "`" in code else []
+        at = 0
+        for i, (text, _, separator) in enumerate(segments):
+            start, at = at + len(text) - len(text.lstrip()), at + len(text) + len(separator)
+            if start < len(inside) and inside[start]:
+                if any(n == name for n, _ in assignments(Logical(j, text.strip(), "sh"))):
+                    out.append((i, [None], False, False))
+                continue
+            statement = text.strip()
+            while True:
+                words = statement.split(None, 1)
+                if not words or words[0] not in ("then", "else", "elif", "do", "if", "while", "until", "!", "{"):
+                    break
+                statement = words[1] if len(words) > 1 else ""
+            own = [rhs for n, rhs in assignments(Logical(j, statement, "sh")) if n == name]
+            if not own:
+                continue
+            whole = ASSIGNMENT.match(statement)
+            runs = self.runs(j, i, carried)
+            # Assignment words alone (`a=1 x=2`): each sets its name.
+            chain = [whole] if whole else []
+            while chain and (more := CHAINED.match(statement, chain[-1].end())) is not None:
+                chain.append(more)
+            single = bool(whole and whole.group(1) == name and whole.end() == len(statement))
+            words = bool(chain) and chain[-1].end() == len(statement) and any(c.group(1) == name for c in chain)
+            if re.search(r"(?<![\w$])" + re.escape(name) + r"(\[.*?\]\+?|\+)=", statement):
+                # `x+=a` keeps the value before it, `x[1]=a` sets no `$x`
+                # (any subscript, nested ones too: `x[1+a[0]]=b`).
+                words = single = False
+            declared = statement.split()[:1]
+            if declared == ["local"] and not any(block in self.blocks.functions for block in self.blocks.paths[j][i]):
+                runs = False  # `local` outside a function fails, and without `-e` the shell goes on
+            if declared and declared[0] in DECLARE_OPTIONS and any(
+                    option[:1] != "-" or len(option) < 2 or set(option[1:]) - set(DECLARE_OPTIONS[declared[0]])
+                    for option in re.findall(r"(?<=\s)[-+]\S*", statement[:chain[0].start(1)] if chain else statement)):
+                # An option that assigns otherwise (`-n`, `-i`) or not at all
+                # (`-p`, `-f`), or fails: the name may keep its value.
+                runs = False
+            out.append((i, own, runs and words, runs and single))
+        return out
+
+    def tree(self) -> tuple[dict[int, list[int]], dict[int, list[tuple[int, int]]], dict[int, tuple[int, ...]]]:
+        """The blocks each block holds, the statements each holds directly, in order, and the blocks around each block."""
+        if self._tree is None:
+            children: dict[int, list[int]] = {}
+            direct: dict[int, list[tuple[int, int]]] = {}
+            around: dict[int, tuple[int, ...]] = {}
+            for j in sorted(self.blocks.paths):
+                for i, path in enumerate(self.blocks.paths[j]):
+                    for depth, block in enumerate(path):
+                        if block not in around:
+                            around[block] = path[:depth]
+                            if depth:
+                                children.setdefault(path[depth - 1], []).append(block)
+                    if path:
+                        direct.setdefault(path[-1], []).append((j, i))
+            self._tree = children, direct, around
+        return self._tree
+
+    def statement(self, j: int, i: int) -> str:
+        """Statement i of unit j, unquoted, its leading reserved words dropped."""
+        words = self.blocks.segments[j][i][1].split()
+        while words and words[0] in ("then", "else", "elif", "do", "if", "while", "until", "!", "{"):
+            words.pop(0)
+        return " ".join(words)
+
+    def sets(self, name: str, block: int, nested: bool = False) -> bool:
+        """An `if` with an `else`, or a `case` with a `*` pattern, that sets `name` in every branch or arm (#586).
+
+        The compound runs whenever the statement before it does and in the
+        same shell (`runs` at its opener and its closer), and each branch
+        or arm -- each arm with a pattern, every one of them, one of which
+        is `*` -- holds, as a statement of its own (not in a group, a loop
+        or another block of it), an assignment that always runs
+        (`assigning`), an `exit` or a `return` that leaves there (`leaves`),
+        or such a compound. Any
+        other compound -- an `if` without `else`, a `case` without `*`, a
+        loop, which may run no pass, a group or a subshell -- sets nothing
+        for the lines after it, nor does one standing deeper than
+        HOLDING_DEPTH blocks (failing closed, in bounded recursion).
+        """
+        key = (name, block, nested)
+        if key in self._sets:
+            return self._sets[key]
+        self._sets[key] = False
+        kind = self.blocks.kinds[block]
+        _, _, around = self.tree()
+        # A function's body runs where the function is called (`f() if ...`).
+        if len(around[block]) > HOLDING_DEPTH or kind not in ("if", "case") or block in self.blocks.functions or block not in self.blocks.opened or block not in self.blocks.closed:
+            return False
+        if not self.runs(*self.blocks.opened[block]) or not self.runs(*self.blocks.closed[block]):
+            return False
+        children, direct, _ = self.tree()
+        parts = [b for b in children.get(block, []) if self.blocks.kinds[b] == ("branch" if kind == "if" else "arm")]
+        if not parts:
+            return False
+        if kind == "if":
+            opener = [self.blocks.segments[j][i][1].split()[:1] for j, i in (self.blocks.opened[b] for b in parts)]
+            if ["else"] not in opener:
+                return False
+        else:
+            patterns = {b: self.pattern(b) for b in parts}
+            parts = [b for b in parts if patterns[b] is not None]
+            if not any("*" in patterns[b] for b in parts):
+                return False
+        for b in parts:
+            own = direct.get(b, [])
+            if not (any(self.leaves(j, i) for j, i in own)
+                    or any(always and s == i and not (nested and self.scoped(j, i))
+                           for j, i in own for s, _, always, _ in self.assigning(name, j))
+                    or any(self.sets(name, c, nested) for c in children.get(b, []))):
+                return False
+        self._sets[key] = True
+        return True
+
+    def leaves(self, j: int, i: int) -> bool:
+        """Statement i of unit j is an `exit`, or a `return` in a function body, that always runs where it stands.
+
+        A `return` outside a function fails and the shell goes on (without
+        `-e`, or where `set +e` is in effect), so it leaves nothing there.
+        """
+        if self._rebound is None:
+            # `exit` or `return` defined anew, switched off or aliased (as
+            # CHECK_REBIND reads it for `Checks`): it may return.
+            self._rebound = any(LEAVE_REBIND.search(text) or LEAVE_REBIND.search(dequoted(text))
+                                for text in (u.text for u in self.units if u.lang == "sh" and not is_comment(u.text)))
+        word = self.statement(j, i).split()[:1]
+        return not self._rebound and self.runs(j, i) and (word == ["exit"] or word == ["return"] and any(
+            block in self.blocks.functions for block in self.blocks.paths[j][i]))
+
+    def pattern(self, arm: int) -> set[str] | None:
+        """The words of the pattern a `case` arm starts with, unquoted, None for the arm `;;` opens before `esac`.
+
+        A pattern the guard can't read -- quoted (its words blank), a
+        `$(...)`, an arm opened by `(` -- is an empty word: no `*`, and the
+        arm counts as one that must set the name.
+        """
+        _, direct, _ = self.tree()
+        for j, i in direct.get(arm, []):
+            text, bare, separator = self.blocks.segments[j][i]
+            words = bare.split()
+            if words[:1] == ["esac"]:
+                return None
+            if separator == ")":
+                # The pattern as written, after the `in` `bare` finds (the
+                # subject's quotes are blanks there): one with a quote, an
+                # escape or an expansion is read as no `*` at all, as `*"x"`,
+                # `'a|*'` or `\|*` aren't `*` to bash.
+                start = 0
+                if words[:1] == ["case"]:
+                    found = re.search(r"\sin(?=\s|$)", bare)
+                    if found is None or len(bare) != len(text):
+                        return {""}
+                    start = found.end()
+                raw = text[start:]
+                if any(c in raw for c in "'\"\\$`"):
+                    return {""}
+                return {w.strip() for w in raw.split("|")}
+            if words[:1] != ["case"] and (words or separator not in ("", ";", "&")):
+                break
+        return {""}
+
+    def held(self, name: str, k: int) -> bool:
+        """An assignment to `name` runs before every use of it on unit k, whenever that use runs (#586).
+
+        A name the step's `env:` doesn't set may hold any value where the body
+        hasn't set it yet: an earlier step's `$GITHUB_ENV` line sets it for
+        this step (`f=/dev/stderr`). So the constant rule and the file-target
+        trust need an assignment that holds where the name is used, not one
+        anywhere in the body: one before the use -- an earlier line, or an
+        earlier statement of the line --, that always runs (`assigning`: no
+        `cond && x=a`, `cond || x=a`, pipeline element, background job, a
+        prefix of a command or a backtick), in blocks that all enclose the
+        use (`Blocks`); or an `if` with an `else` or a `case` with a `*` arm
+        before the use, in blocks that all enclose it, that sets the name in
+        every branch (`sets`). So it holds:
+
+          * not after the use, in a loop either: a loop body's assignment
+            holds for its lines below it, not for those above it, which the
+            first pass reads before it runs;
+          * not from a branch, a case arm, a loop body, a group or a subshell
+            the use is outside of, but from a compound every branch of which
+            sets it;
+          * for a function body's lines where it stands before the
+            definition, in blocks around it: the body runs where it is
+            called, after its definition. One after the definition doesn't
+            hold for the body, even where every call follows it -- the guard
+            doesn't follow calls (fail closed); nor does one in a function
+            body for a use outside it.
+
+        A heredoc's lines are a use by the statement of their opening line
+        that holds a `<<`. Where the blocks can't be attributed nothing holds.
+        """
+        key = (name, k)
+        if key in self._held:
+            return self._held[key]
+        self._held[key] = False
+        if self._misquoted is None:
+            self._misquoted = any(quote_in_expansion_pattern(u.text) for u in self.units if u.lang == "sh")
+        if not self.blocks.ok or self._misquoted:
+            return False
+        unit = self.units[k]
+        heredoc = unit.lang == "sh-heredoc"
+        at = unit.origin if heredoc else k
+        if at in self.inner:
+            at, first = self.inner[at]
+        else:
+            first = -1
+        segments = self.blocks.segments.get(at)
+        if unit.lang not in ("sh", "sh-heredoc") or segments is None:
+            return False
+        if first >= 0:
+            # A run's later line: the run's own statement, or one after it
+            # closes on that line.
+            uses: list[int] = list(range(first, len(segments)))
+        if first < 0:
+            if heredoc:
+                uses = [i for i, seg in enumerate(segments) if "<<" in seg[1]]
+            else:
+                uses = [i for i, seg in enumerate(segments) if any(ref == name for ref, _, _ in shell_refs(seg[0]))]
+            uses = uses or list(range(len(segments)))
+        for i in uses:
+            # A trap's text runs later, an `eval`'s may define a function:
+            # a function's local around it may be gone by then.
+            deferred = self.statement(at, i).split()[:1] in (["trap"], ["eval"])
+            if not self.dominated(name, (at, i), deferred):
+                return False
+        self._held[key] = True
+        return True
+
+    def places(self, name: str) -> tuple[dict[int | None, list[tuple[int, int]]],
+                                         dict[int | None, dict[int, tuple[int, int]]]]:
+        """`_places` of `name`, read once."""
+        if name not in self._places:
+            direct: dict[int | None, list[tuple[int, int]]] = {}
+            within: dict[int | None, dict[int, tuple[int, int]]] = {}
+            # Each unit once: `assigning` lists all its assignments to the name.
+            assigned = {self.inner.get(j, (j,))[0] for j, _ in self.assigned.get(name, [])}
+            for event in sorted((j, s) for j in assigned for s, _, always, _ in self.assigning(name, j) if always):
+                path = self.blocks.paths[event[0]][event[1]]
+                direct.setdefault(path[-1] if path else None, []).append(event)
+                for d in range(len(path) - 1, -1, -1):
+                    held = within.setdefault(path[d - 1] if d else None, {})
+                    if path[d] in held:
+                        break  # so are the blocks around it
+                    held[path[d]] = event
+            self._places[name] = direct, within
+        return self._places[name]
+
+    def holds_from(self, name: str, block: int | None, nested: bool) -> tuple[int, int] | None:
+        """The first statement below which `name` is set for a use inside `block` (None: anywhere), by what stands directly in it.
+
+        That is an event, or the closer of an `if` or a `case` that `sets`
+        the name. `nested`: a function's local doesn't hold for the use. Read
+        once, not once per use, each of which walked back over the events in
+        blocks that hold nothing for it (#594).
+        """
+        key = (name, block, nested)
+        if key not in self._holds_from:
+            direct, within = self.places(name)
+            first = next((e for e in direct.get(block, []) if not (nested and self.scoped(*e))), None)
+            for inner, event in within.get(block, {}).items():
+                if self.blocks.kinds[inner] not in ("if", "case") or inner not in self.blocks.closed:
+                    continue
+                at = max(event, self.blocks.closed[inner])
+                if (first is None or at < first) and self.sets(name, inner, nested):
+                    first = at
+            self._holds_from[key] = first
+        return self._holds_from[key]
+
+    def dominated(self, name: str, use: tuple[int, int], deferred: bool = False) -> bool:
+        """An event before the statement `use` holds for it: its blocks all enclose the use, or the compound it is in does and `sets` the name.
+
+        Blocks nest, so an event's path and the use's share a prefix; the
+        one compound that can hold for the use is the block where they part
+        -- an outer one encloses the use, an inner one isn't enclosed by
+        the use's blocks. So each block around the use is asked for what
+        stands directly in it (`holds_from`), from the innermost out.
+        """
+        # A function's local ends when it returns: it doesn't hold in the
+        # body of a function defined in it, called later (#586).
+        nested = deferred
+        for block in (*reversed(self.blocks.paths[use[0]][use[1]]), None):
+            first = self.holds_from(name, block, nested)
+            if first is not None and first < use:
+                return True
+            nested = nested or block in self.blocks.functions
+        return False
+
+    def scoped(self, j: int, i: int) -> bool:
+        """Statement i of unit j declares a function's local: `local`, or `declare`/`typeset` without `-g`, in a function body."""
+        words = self.statement(j, i).split()
+        return bool(words) and words[0] in ("local", "declare", "typeset") \
+            and not any(w.startswith("-") and "g" in w for w in words[1:] if "=" not in w) \
+            and any(block in self.blocks.functions for block in self.blocks.paths[j][i])
+
+
+def joined_runs(units: list[Logical]) -> tuple[list[Logical], dict[int, tuple[int, int]]] | None:
+    """The units with each run of shell lines a quote or a `$(` goes on over joined into its first (`Holding`).
+
+    The run's later lines are blank, each mapped to (the run's first unit,
+    its statement there that the open quote or `$(` is in). None where a
+    run doesn't close, or holds a line that isn't shell code.
+    """
+    out = list(units)
+    inner: dict[int, tuple[int, int]] = {}
+    k = 0
+    while k < len(units):
+        unit = units[k]
+        if unit.lang != "sh" or is_comment(unit.text) or not open_contexts(unit.text):
+            k += 1
+            continue
+        stack = open_contexts(unit.text)
+        texts = [unit.text]
+        end = k
+        while stack:
+            end += 1
+            if end >= len(units) or units[end].lang != "sh":
+                return None
+            texts.append(units[end].text)
+            stack = open_contexts(units[end].text, stack)
+        joined = "\n".join(texts)
+        out[k] = Logical(unit.index, joined, "sh")
+        segments = statements_of(code_of(joined))
+        offset, at, first = len(unit.text), 0, len(segments) - 1
+        for i, (text, _, separator) in enumerate(segments):
+            at += len(text) + len(separator)
+            if at > offset:
+                first = i
+                break
+        for j in range(k + 1, end + 1):
+            out[j] = Logical(units[j].index, "", "sh")
+            inner[j] = (k, first)
+        k = end + 1
+    return out, inner
+
+
 class Checker:
     """Decides, for one run body, whether a name on a sink line is clean."""
 
@@ -7813,6 +10075,7 @@ class Checker:
         self.envfile_groups = self.groups[1]
         self.closed = ClosedGroups(self.units)  # reads the units it is asked for (`sunk_whole`)
         self._consumed: dict[int, list[tuple[int, int]]] | None = None
+        self._aliased: dict[int, list[tuple[int, str]]] | None = None
         self._heredoc_ids = list(range(len(self.units)))
         for j in range(1, len(self.units)):
             if self.units[j - 1].lang == self.units[j].lang:
@@ -7858,7 +10121,12 @@ class Checker:
                         and rebinds(u.text, SHELL_SHOWN_REBIND) for u in self.units)
         self.blocks = blocks_of(self.units)
         self._mask_paths: dict[tuple[str, int], tuple[int, ...] | None] = {}
-        self._events: dict[str, tuple[list[tuple[int, bool]], set[int]]] = {}
+        self.holding = Holding(self.units, self.blocks, self.assigned, joins=True)
+        self._events: dict[str, tuple[list[tuple[int, bool]], set[int], set[int]]] = {}
+        # Whether a name is built only from values clean for a sink -- the
+        # log, shell code (`eval`) or the summary --, by sink, name and depth,
+        # with the entries that applied on the way to it (`built`, #594, #642).
+        self._built: dict[tuple[str, str, int], tuple[bool, frozenset[Allowed]]] = {}
         # The function bodies each unit stands in, by their spans.
         self.function_lines: dict[int, set[int]] = {}
         for b in self.blocks.functions:
@@ -7991,6 +10259,26 @@ class Checker:
                                 (max(call.start, first) - first, min(call.end, last) - first))
         return self._consumed
 
+    def aliased(self) -> dict[int, list[tuple[int, str]]]:
+        """For each Python or Node unit, the (column, kind) of every stream it takes under another name (`stream_aliases`)."""
+        if self._aliased is None:
+            self._aliased = {}
+            heredocs: dict[int, list[int]] = {}
+            for k, unit in enumerate(self.units):
+                if unit.lang in ("py", "js"):
+                    heredocs.setdefault(self.heredoc_id(k), []).append(k)
+            for members in heredocs.values():
+                starts, text = [], []
+                at = 0
+                for k in members:
+                    starts.append(at)
+                    text.append(self.units[k].text)
+                    at += len(text[-1]) + 1
+                for offset, kind in stream_aliases("\n".join(text), self.units[members[0]].lang):
+                    i = bisect_right(starts, offset) - 1
+                    self._aliased.setdefault(members[i], []).append((offset - starts[i], kind))
+        return self._aliased
+
     def unknown_writer(self, k: int) -> bool:
         """A Python or Node line names a stream writer that no print call it is part of accounts for (#513).
 
@@ -7998,14 +10286,21 @@ class Checker:
         counts where the heredoc's stdout reaches a sink -- an env file, the
         summary or the log --, a print or `console` everywhere: passed on or
         reached by a subscript, it writes to a stream the guard can't tell.
+        So does a line that takes one of these streams, or `process` or `sys`
+        itself, under another name (`stream_aliases`, #588).
         """
         unit = self.units[k]
         if unit.lang not in ("py", "js") or is_comment(unit.text, unit.lang == "js") or self.helper_line(k):
             return False
         refs = [PY_PRINT_REF if unit.lang == "py" else JS_PRINT_REF]
-        if unit.dest in ("envfile", "summary") or unit.stdout_logged():
+        stdout = unit.dest in ("envfile", "summary") or unit.stdout_logged()
+        if stdout:
             refs.append(PY_STDOUT_REF if unit.lang == "py" else JS_STDOUT_REF)
         covered = self.consumed().get(k, [])
+        for at, kind in self.aliased().get(k, []):
+            if kind == "any" or kind == "stdout" and stdout \
+                    or kind == "stderr" and not any(a <= at < b for a, b in covered):
+                return True
         return any(not any(a <= m.start() < b for a, b in covered)
                    for ref in refs for m in ref.finditer(unit.text))
 
@@ -8190,50 +10485,9 @@ class Checker:
         a line after one is conditional too (after a pipe it runs in a
         subshell); one ending in `&` doesn't.
         """
-        segments = self.blocks.segments.get(j)
-        if segments is None:
-            return None
-        carried = ""
-        for p in range(j - 1, -1, -1):
-            previous = self.blocks.segments.get(p)
-            if previous is None or not any(seg[1].strip() or seg[2] for seg in previous):
-                continue  # not a shell statement line (heredoc text, comment, blank)
-            if len(previous) > 1 and not previous[-1][1].strip() and previous[-2][2] in ("&&", "||", "|"):
-                carried = previous[-2][2]  # `cmd &` ends its list: the next line runs anyway
-            elif (len(previous) > 2 and not previous[-1][1].strip() and previous[-2][2] == "&"
-                  and not previous[-2][0].strip() and previous[-3][2] == "|"):
-                carried = "|"  # `cmd |&`, which `statements_of` splits into `|` and `&`: a pipe
-            break
         found: tuple[int, ...] | None = None
-        # Where a backtick substitution stands on the line (`quote_joined`
-        # reads one over lines as one unit, #520): a statement in it runs in
-        # a subshell, so an assignment there masks nothing outside.
-        code = code_of(self.units[j].text)
-        inside = [a != b for a, b in zip(unquoted(code, "\x00", backticks=True), unquoted(code, "\x00"))] \
-            if "`" in code else []
-        at = 0
-        for i, (text, _, separator) in enumerate(segments):
-            start, at = at + len(text) - len(text.lstrip()), at + len(text) + len(separator)
-            if start < len(inside) and inside[start]:
-                if any(n == name for n, _ in assignments(Logical(j, text.strip(), "sh"))):
-                    found = None
-                continue
-            statement = text.strip()
-            while True:
-                words = statement.split(None, 1)
-                if not words or words[0] not in ("then", "else", "elif", "do", "if", "while", "until", "!", "{"):
-                    break
-                statement = words[1] if len(words) > 1 else ""
-            own = [rhs for n, rhs in assignments(Logical(j, statement, "sh")) if n == name]
-            if not own:
-                continue
-            found = None
-            whole = ASSIGNMENT.match(statement)
-            before = segments[i - 1][2] if i else carried
-            if (len(own) == 1 and self._is_mask(own[0]) and whole and whole.group(1) == name
-                    and whole.end() == len(statement) and before not in ("&&", "||", "|", "&")
-                    and separator not in ("|", "&")):
-                found = self.blocks.paths[j][i]
+        for i, own, _, single in self.holding.assigning(name, j):
+            found = self.blocks.paths[j][i] if single and len(own) == 1 and self._is_mask(own[0]) else None
         return found
 
     def masked_before(self, name: str, k: int) -> bool:
@@ -8259,7 +10513,7 @@ class Checker:
         segments = self.blocks.segments.get(at)
         if segments is None:
             return False
-        events, raw = self.events_of(name)
+        events, raw, called = self.events_of(name)
         if at in raw:
             return False  # an assignment on the print's own line: order unknown
         # The print is the statement that expands the name, each one if there
@@ -8270,22 +10524,25 @@ class Checker:
         statements = [i for i, seg in enumerate(segments)
                       if unit.lang == "sh" and any(ref == name for ref, _, _ in shell_refs(seg[0]))]
         paths = [self.blocks.paths[at][i] for i in statements or range(len(segments))]
-        return all(self.dominated(name, at, set(path), events, raw) for path in paths)
+        return all(self.dominated(name, at, set(path), events, raw, called) for path in paths)
 
-    def events_of(self, name: str) -> tuple[list[tuple[int, bool]], set[int]]:
-        """(unit, masked) for every assignment to `name`, and the units of the unmasked ones."""
+    def events_of(self, name: str) -> tuple[list[tuple[int, bool]], set[int], set[int]]:
+        """(unit, masked) for every assignment to `name`, in order, the units of the unmasked ones and the function bodies those stand in."""
         if name not in self._events:
             events = [(j, self._is_mask(rhs)) for j, rhs in self.assigned.get(name, [])]
-            self._events[name] = (events, {j for j, masked in events if not masked})
+            raw = {j for j, masked in events if not masked}
+            self._events[name] = (events, raw, {b for j in raw for b in self.function_lines.get(j, ())})
         return self._events[name]
 
-    def dominated(self, name: str, at: int, here: set[int], events: list[tuple[int, bool]], raw: set[int]) -> bool:
+    def dominated(self, name: str, at: int, here: set[int], events: list[tuple[int, bool]], raw: set[int],
+                  called: set[int]) -> bool:
         """A masked assignment to `name` dominates a print on unit `at` whose statement sits in `here`."""
-        if any(self.function_lines.get(j, set()) - here for j in raw):
+        if called - here:
             # A function body runs where it is called, so a raw assignment in
             # one the print is outside of can run between the mask and it.
             return False
-        for j, masked in reversed([event for event in events if event[0] < at]):
+        for n in range(bisect_left(events, (at,)) - 1, -1, -1):  # those before the print, nearest first
+            j, masked = events[n]
             if not masked:
                 return False
             path = self.mask_statement(name, j)
@@ -8321,24 +10578,48 @@ class Checker:
         return False
 
     def clean_shell(self, name: str, k: int, depth: int = 0) -> bool:
-        before = [(j, rhs) for j, rhs in self.assigned.get(name, []) if j < k]
         if self.refused_before(name, k):
             return True
-        if before and self.masked_before(name, k):
+        everywhere = self.assigned.get(name, [])  # in the order of the units
+        if everywhere and everywhere[0][0] < k and self.masked_before(name, k):
             return True
         if self.allowed(name, k, shell=True):
             return True
         if self.rebound:
             return False  # any name may be set at run time (#520)
-        everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
-        if not everywhere or depth > 5:
-            return False
-        # Constant, or built only from clean names: every assignment is a
-        # literal or a string whose expansions are all clean where it stands,
-        # and none is made in a subshell (it doesn't reach the print).
-        for j, rhs in everywhere:
+        if not everywhere or depth > 5 or not self.holding.held(name, k):
+            return False  # where it isn't set yet, it holds what an earlier step set (#586)
+        return self.built("log", name, depth)
+
+    def built(self, sink: str, name: str, depth: int) -> bool:
+        """`name` is constant, or built only from names clean for `sink`.
+
+        Every assignment is a literal or a string whose expansions are all
+        clean where it stands, and none is made in a subshell (it doesn't
+        reach the use): `_built_clean` for the log, `_built_constant` for
+        shell code and `_built_summary` for the summary. None of that depends
+        on the use, so it is read once per sink, name and depth, not once per
+        use (#594 for a print, #642 for an `eval` and a summary write); the
+        entries that applied on the way count for every use it answers
+        (`answered`, #576). `depth` rises with each name read, so no answer
+        waits for itself.
+        """
+        key = sink, name, depth
+        if key not in self._built:
+            read = {"log": self._built_clean, "eval": self._built_constant, "summary": self._built_summary}[sink]
+            before = frozenset(self.used)
+            self.used.clear()
+            clean = read(name, depth)
+            self._built[key] = clean, frozenset(self.used)
+            self.used.update(before)
+        clean, entries = self._built[key]
+        self.used.update(entries)
+        return clean
+
+    def _built_clean(self, name: str, depth: int) -> bool:
+        for j, rhs in self.assigned[name]:
             if rhs is None or "$(" in rhs or re.search(r"(?<!\\)`", rhs) or self.in_subshell(name, j):
                 return False
             for ref, masked, numeric in shell_refs(rhs):
@@ -8361,9 +10642,12 @@ class Checker:
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
-        if not everywhere or depth > 5:
-            return False
-        for j, rhs in everywhere:
+        if not everywhere or depth > 5 or not self.holding.held(name, k):
+            return False  # where it isn't set yet, it holds what an earlier step set (#586)
+        return self.built("eval", name, depth)
+
+    def _built_constant(self, name: str, depth: int) -> bool:
+        for j, rhs in self.assigned[name]:
             if rhs is None or "$(" in rhs or re.search(r"(?<!\\)`", rhs) or self.in_subshell(name, j):
                 return False
             for ref, masked, numeric in shell_refs(rhs, heredoc=True):
@@ -8401,7 +10685,8 @@ class Checker:
 
         Every assignment of it in the body -- not just the last one by line,
         which control flow can skip -- is `$(md_code "$x")`, a constant or
-        built only from such names; or it is on ALLOWED for the summary. No
+        built only from such names, and one of them holds where the name is
+        used (#586, `Holding.held`); or it is on ALLOWED for the summary. No
         refusal and no log mask counts: neither touches Markdown.
         """
         if self.allowed(name, k, shell=True, sink="summary"):
@@ -8411,9 +10696,12 @@ class Checker:
         everywhere = self.assigned.get(name, [])
         if name in self.body.env:
             return not everywhere and "$" not in self.body.env[name]
-        if not everywhere or depth > 5:
-            return False
-        for j, rhs in everywhere:
+        if not everywhere or depth > 5 or not self.holding.held(name, k):
+            return False  # where it isn't set yet, it holds what an earlier step set (#586)
+        return self.built("summary", name, depth)
+
+    def _built_summary(self, name: str, depth: int) -> bool:
+        for j, rhs in self.assigned[name]:
             if rhs is None or self.in_subshell(name, j):
                 return False
             rest = SHELL_MD_CODE.sub("", rhs) if self.shell_md else rhs
@@ -8843,7 +11131,12 @@ class Checker:
                     at = sub.start() if sub else found.end()
                 else:
                     spans[at, stop] = None
-        return " ; ".join(dict.fromkeys(text[a:b] for a, b in without_repeated_ends(text, [*spans])))
+        # A part inside a backtick substitution is read as bash reads it
+        # there, its `\\$`, `\\``` and `\\\\` unescaped (`` `echo "\\$V" >&2` ``, #582).
+        inside = backtick_bodies(text)
+        return " ; ".join(dict.fromkeys(
+            backtick_unescaped(text[a:b]) if any(s <= a < e for s, e in inside) else text[a:b]
+            for a, b in without_repeated_ends(text, [*spans])))
 
     def sunk_whole(self, k: int) -> bool:
         """A shell line `sink_units` makes a sink by more than its prints, so it counts whole where none is read (#566).
@@ -8854,15 +11147,33 @@ class Checker:
         unit = self.units[k]
         if unit.lang != "sh" or k in self.continued:
             return unit.lang == "sh"
+        return self.fed_sink(k)
+
+    def fed_sink(self, k: int) -> bool:
+        """A shell line feeds an input to a group on its closer whose commands print to stderr or a standard stream, or write an env file or the summary (#517).
+
+        Such a line counts whole, whatever other print it holds (#585): the
+        input's text is printed by the group's commands, not by a print of
+        the line, so a print beside it (`( cat >&2 ) <<< "$V" > f; echo
+        a`) must not narrow the line to that print's statement. So does one
+        whose substitution holds such a group (`fed_inside_substitution`).
+        """
+        unit = self.units[k]
+        if unit.lang != "sh":
+            return False
         fed = closer_fed(unit.text)
-        return bool(fed) and any(self.closed.group_reads(k, unit.text[:max(fed)]))
+        return bool(fed) and any(any(self.closed.group_reads(k, head)) for head in fed_heads(unit.text, fed)) \
+            or fed_inside_substitution(unit.text)
 
     def names_on(self, k: int) -> list[str]:
         unit = self.units[k]
         names = []
         if unit.lang in ("sh", "sh-heredoc"):
-            grouped = k in self.envfile_groups or self.sunk_whole(k)
-            texts = [(self.printed_segment(unit, grouped), unit.lang == "sh-heredoc")]
+            if self.fed_sink(k):
+                segment = unit.text
+            else:
+                segment = self.printed_segment(unit, k in self.envfile_groups or self.sunk_whole(k))
+            texts = [(segment, unit.lang == "sh-heredoc")]
             continued = self.continuation_of.get(k)
             printed = continued.printed(k, unit.text) if continued is not None and unit.lang == "sh" else None
             if printed is not None:
@@ -9008,26 +11319,95 @@ REDIRECT_OPERATOR = re.compile(r"&?[<>]+[&|]?")
 DUPLICATED_FD = re.compile(r"\s*(?:[0-9]+-?|-)")
 
 
+def ansi_c_opens(text: str, i: int) -> bool:
+    """Whether the `'` at `i` opens a `$'...'` string, in which a backslash escapes (`$'a\\'b'`, #582)."""
+    return text[i - 1:i] == "$" and text[i - 2:i - 1] != "\\"
+
+
 def _skip_balanced(text: str, i: int, opener: str, closer: str) -> int:
-    """Index just past the `closer` matching an `opener` before `i`, quotes inside skipped; the end if unclosed."""
-    depth, quote = 1, None
+    """Index just past the `closer` matching an `opener` before `i`, quotes inside skipped; the end if unclosed.
+
+    A `$(` inside double quotes there opens a substitution of its own, read
+    to its `)` with its own quotes (`$(: "$(: ")")")`, #582), and a
+    backslash escapes in a `$'...'` (`$(: $'\\')')`).
+    """
+    # One entry per open level: the quote open in it, and its openers open.
+    stack = [[None, 1]]
     while i < len(text):
-        c = text[i]
-        if c == "\\" and quote != "'":
+        c, top = text[i], stack[-1]
+        if c == "\\" and top[0] != "'":
             i += 2
             continue
-        if quote:
-            quote = None if c == quote else quote
+        if top[0] == '"' and text.startswith("$(", i):
+            stack.append([None, 1])
+            i += 2
+            continue
+        start, end = (opener, closer) if len(stack) == 1 else ("(", ")")
+        if top[0]:
+            top[0] = None if c == top[0][-1] else top[0]
         elif c in "'\"`":
-            quote = c
-        elif c == opener:
-            depth += 1
-        elif c == closer:
-            depth -= 1
-            if not depth:
-                return i + 1
+            top[0] = "$'" if c == "'" and ansi_c_opens(text, i) else c
+        elif c == start:
+            top[1] += 1
+        elif c == end:
+            top[1] -= 1
+            if not top[1]:
+                stack.pop()
+                if not stack:
+                    return i + 1
         i += 1
     return len(text)
+
+
+def _brace_end(text: str, i: int, ends: dict[int, int | None] | None = None) -> int | None:
+    """Index just past the `}` closing the `${` at `i`, as bash reads it (#582); None if nothing closes it.
+
+    A quote, a `$(...)`, a backtick substitution and a nested `${...}` are
+    skipped; a plain `{` opens nothing (`${x:-{}` ends at its first `}`),
+    and a `'` inside double quotes is a character. `ends` takes the end of
+    every nested `${` read on the way, so a line is read once for all of
+    them.
+    """
+    stack: list[int | None] = [i]  # a `${`'s start, or None for a `"`
+    k, n = i + 2, len(text)
+    while k < n:
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if stack[-1] is None:
+            if c == '"':
+                stack.pop()
+                k += 1
+                continue
+        elif c == "}":
+            start = stack.pop()
+            k += 1
+            if ends is not None:
+                ends[start] = k
+            if not stack:
+                return k
+            continue
+        elif c == "'":
+            end = text.find("'", k + 1)
+            k = n if end < 0 else end + 1
+            continue
+        elif c == '"':
+            stack.append(None)
+            k += 1
+            continue
+        if text.startswith("${", k):
+            stack.append(k)
+            k += 2
+        elif text.startswith("$(", k):
+            k = _skip_balanced(text, k + 2, "(", ")")
+        elif c == "`":
+            k = _backtick_end(text, k)
+        else:
+            k += 1
+    if ends is not None:
+        ends.update((start, None) for start in stack if start is not None)
+    return None
 
 
 def _expansion_end(text: str, i: int) -> int | None:
@@ -10019,7 +12399,9 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     body's own: a literal, or one of those directories with a literal rest.
     An assignment the guard reads as unknown (`read`, `for`, an append, an
     element), an array (`f=(...)`) or any other expansion leaves the name
-    out, failing closed. Since #520 the words that set a name are read with
+    out, failing closed, and so does one used on a shell line where no
+    assignment of it holds (#586, `Holding.held`: `echo "$V" > "$f"`, then
+    `f=g`). Since #520 the words that set a name are read with
     their quotes and backslashes removed (`\\unset`, `un""set`), a
     subscripted target counts for its name (`unset "RUNNER_TEMP[0]"`), an
     attribute that changes the value (`declare -l f=/DEV/STDERR`) leaves the
@@ -10029,7 +12411,8 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
     it in any word, `hash -p`, an `eval` of text naming it, or an
     assignment to `BASH_CMDS` or `PATH`.
     """
-    found = bindings(logical_lines(body.lines))
+    units = logical_lines(body.lines)
+    found = bindings(units)
     # A search path from the step's `env:` picks what `mktemp` runs too.
     found.mktemp = found.mktemp or "PATH" in body.env
     if found.unknown:
@@ -10043,7 +12426,22 @@ def file_target_names(body: Body) -> tuple[frozenset[str], frozenset[str]]:
             and ((MKTEMP.match(rhs) is not None and not found.mktemp)
                  or ("(" not in rhs and not unreadable_target(rhs, frozenset(), dirs, runner_files=False)))
             for rhs in values))
-    return names, dirs
+    if not names:
+        return names, dirs
+    # Where the body hasn't set it yet the name holds what an earlier step
+    # set (#586: `echo "$V" > "$f"`, then `f=g`): every shell line that
+    # expands it must stand where an assignment holds (`Holding.held`).
+    places: dict[str, list[tuple[int, str | None]]] = {}
+    for j, unit in enumerate(units):
+        for name, rhs in assignments(unit):
+            places.setdefault(name, []).append((j, rhs))
+    holding = Holding(units, blocks_of(units), places, joins=True)
+    uses: dict[str, list[int]] = {}
+    for k, unit in enumerate(units):
+        if unit.lang == "sh" and not is_comment(unit.text):
+            for name in {ref for ref, _, _ in shell_refs(unit.text)} & names:
+                uses.setdefault(name, []).append(k)
+    return frozenset(name for name in names if all(holding.held(name, k) for k in uses.get(name, []))), dirs
 
 
 def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Allowed, ...] = ALLOWED,
@@ -10086,19 +12484,40 @@ def audit_body(body: Body, siblings: list[Body] | None = None, entries: tuple[Al
     none of the readings' flags, so a line every reading holds is read once
     (#523).
 
+    Where a reading is given less than the text, as that nests too deep, the
+    line is refused (`DeepCuts`, #597).
+
     `used` gains the entries that suppress a finding: those that applied to
     one no reading reports (`Uses`, #576).
     """
     uses = Uses()
     memo = PRINTS_MEMO.set({}) if PRINTS_MEMO.get() is None else None
+    cuts = DeepCuts()
+    token = DEEP_CUTS.set(cuts)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(limit, stack_depth() + RECURSION_FRAMES))
     try:
         findings = _audit_body_readings(body, siblings, entries, uses)
     finally:
+        sys.setrecursionlimit(limit)
+        DEEP_CUTS.reset(token)
         if memo is not None:
             PRINTS_MEMO.reset(memo)
     if used is not None:
         used |= uses.suppressing()
-    return findings
+    return findings + [finding(
+        body.path, body.first_line + index, body.step,
+        f"`{DEEP_SUBSTITUTION_NAME}`: this line nests substitutions (`$(...)`, backticks, `<(...)`) more than "
+        f"{SUBSTITUTION_DEPTH} deep, or `${{...}}` more than {EXPANSION_DEPTH} deep, deeper than the guard reads. "
+        "Split it into statements of their own.") for index in cuts.reported(body.lines)]
+
+
+def stack_depth() -> int:
+    """The frames on the caller's stack, its own included."""
+    frame, depth = sys._getframe(1), 0
+    while frame is not None:
+        frame, depth = frame.f_back, depth + 1
+    return depth
 
 
 def _audit_body_readings(body: Body, siblings: list[Body] | None, entries: tuple[Allowed, ...],
@@ -10266,7 +12685,16 @@ def _read_checks(body: Body) -> Checks:
     for flag in (BASH_JOINS, QUOTE_JOINS, ANSI_MARKS, STRAY_SKIPPED, STRAY_EXTENDED, STRAY_NESTED):
         flag.set(True)
     STRAY_TIGHT.set(tight_lines(body.lines))
-    return Checks(tight_units(logical_lines(body.lines)), body.path.endswith(".sh"))
+    cuts = DeepCuts()
+    DEEP_CUTS.set(cuts)
+    units = logical_lines(body.lines)
+    # A heredoc opener a line continuation splits (`cat <\\`, then `<E`):
+    # bash reads the lines after it as the heredoc's, the guard as code, so
+    # the guard can't tell where the heredoc ends and no line of the body is
+    # a check, failing closed (#582). The opener is refused as `<heredoc opener>`.
+    checks = Checks(tight_units(units), body.path.endswith(".sh"), bool(split_heredoc_openers(units)))
+    # Nor is one where the readings weren't given all of the text (#597).
+    return Checks(tight_units(units), body.path.endswith(".sh"), True) if cuts else checks
 
 
 # Whether a body's lines hold a `source` check, by body and check text, while
@@ -10322,6 +12750,8 @@ def body_readings(lines: list[str]) -> list[list[Logical]]:
 def _body_readings(lines: list[str]) -> list[list[Logical]]:
     """`body_readings`: the readings of `_audit_body_readings` and `_audit_readings`, in their order."""
     out: list[list[Logical]] = []
+    cuts = DeepCuts()
+    DEEP_CUTS.set(cuts)
 
     def read(*flags: tuple[ContextVar, object]) -> None:
         tokens = [(flag, flag.set(value)) for flag, value in flags]
@@ -10355,7 +12785,8 @@ def _body_readings(lines: list[str]) -> list[list[Logical]]:
     tight = tight_lines(lines) if "<" in "\n".join(lines) else {}
     if tight and ("<<" in "\n".join(lines) or any("<<" in joined for joined, _ in tight.values())):
         read((STRAY_SKIPPED, True), (STRAY_EXTENDED, True), (STRAY_NESTED, True), (STRAY_TIGHT, tight))
-    return out
+    # Units that don't hold all of the text show no check (#597): a reading without any.
+    return out + [[]] if cuts else out
 
 
 def reads_on(lines: list[str]) -> bool:
@@ -10588,8 +13019,9 @@ def _audit_body(body: Body, siblings: list[Body] | None, entries: tuple[Allowed,
         if checker.unknown_writer(k) and not checker.covers(UNKNOWN_WRITER, k, shell=False):
             findings.append(finding(
                 body.path, line, body.step,
-                f"`{UNKNOWN_WRITER}`: this line of a Python or Node heredoc names a print, console or stdout "
-                "outside a print call the guard reads (print, sys.stdout.write, sys.stderr.write, "
+                f"`{UNKNOWN_WRITER}`: this line of a Python or Node heredoc names a print, console, stdout or stderr, "
+                "or takes process or sys under another name, outside a print call the guard reads "
+                "(print, sys.stdout.write, sys.stderr.write, "
                 "console.<method>, process.stdout.write, process.stderr.write), so it can't read what reaches "
                 "the log, an env file or the summary. Print through one of those calls."))
         if ENV_FILE_NAMED.search(unit.text) and not checker.covers(ENV_FILE_OPENED, k, shell=False):

@@ -13,22 +13,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-# Every pin the comment manager must see, as (file, depName, currentValue).
+# Every pin the comment manager must see, as (file, depName). The version is
+# left out on purpose: Renovate raises it, so a pinned value here goes stale
+# with the first bump and fails a test that guards the manager, not the pin.
 EXPECTED_ANNOTATIONS = sorted([
-    (".github/workflows/reusable-docs-freshness.yaml", "python", "3.14"),
-    (".github/workflows/reusable-mkdocs-build.yaml", "python", "3.14"),
-    (".github/workflows/reusable-mkdocs.yaml", "python", "3.14"),
-    (".github/workflows/reusable-nodejs-coverage.yaml", "node", "24"),
-    (".github/workflows/reusable-pr-lint.yaml", "python", "3.14"),
-    (".github/workflows/reusable-python-coverage.yaml", "python", "3.14"),
-    (".github/workflows/reusable-release-archive.yml", "go-task/task", "3.52.0"),
-    (".github/workflows/reusable-shellcheck.yaml", "koalaman/shellcheck", "0.11.0"),
-    (".github/workflows/reusable-spelling-vale.yaml", "vale-cli/vale", "3.15.2"),
-    (".github/workflows/reusable-tf-lint.yaml", "terraform-linters/tflint", "v0.44.1"),
-    ("docs/de/workflows/pr-lint.md", "python", "3.14"),
-    ("docs/de/workflows/release-archive.md", "go-task/task", "3.52.0"),
-    ("docs/en/workflows/pr-lint.md", "python", "3.14"),
-    ("docs/en/workflows/release-archive.md", "go-task/task", "3.52.0"),
+    (".github/workflows/reusable-docs-freshness.yaml", "python"),
+    (".github/workflows/reusable-mkdocs-build.yaml", "python"),
+    (".github/workflows/reusable-mkdocs.yaml", "python"),
+    (".github/workflows/reusable-nodejs-coverage.yaml", "node"),
+    (".github/workflows/reusable-pr-lint.yaml", "python"),
+    (".github/workflows/reusable-python-coverage.yaml", "python"),
+    (".github/workflows/reusable-release-archive.yml", "go-task/task"),
+    (".github/workflows/reusable-shellcheck.yaml", "koalaman/shellcheck"),
+    (".github/workflows/reusable-spelling-vale.yaml", "vale-cli/vale"),
+    (".github/workflows/reusable-tf-lint.yaml", "terraform-linters/tflint"),
+    ("docs/de/workflows/pr-lint.md", "python"),
+    ("docs/de/workflows/release-archive.md", "go-task/task"),
+    ("docs/en/workflows/pr-lint.md", "python"),
+    ("docs/en/workflows/release-archive.md", "go-task/task"),
 ])
 
 
@@ -66,8 +68,10 @@ def _annotation_hits():
 
 def test_every_annotated_pin_is_read():
     hits = _annotation_hits()
-    found = sorted((name, m["depName"], m["currentValue"]) for name, m in hits)
+    found = sorted((name, m["depName"]) for name, m in hits)
     assert found == EXPECTED_ANNOTATIONS
+    # The manager must still read a version, or Renovate has nothing to raise.
+    assert all(re.fullmatch(r"v?\d+(\.\d+)*", m["currentValue"]) for _, m in hits)
 
 
 def test_no_renovate_comment_goes_unread():
@@ -88,19 +92,64 @@ def test_a_pin_and_its_docs_row_carry_the_same_options():
     assert all(len(v) == 1 for v in options.values()), options
 
 
-def test_the_runner_matrix_labels_are_read():
+def _runner_lists(text):
+    # matchStringsStrategy recursive: each expression searches only inside
+    # the matches of the one before it; the last one extracts the labels.
     manager = _manager("github-runner-matrix")
-    outer, inner = (_py(p) for p in manager["matchStrings"])
+    assert manager["matchStringsStrategy"] == "recursive"
+    *narrowing, _ = (_py(p) for p in manager["matchStrings"])
+    ranges = [text]
+    for pattern in narrowing:
+        ranges = [m.group(0) for r in ranges for m in pattern.finditer(r)]
+    return ranges
+
+
+def test_the_runner_matrix_labels_are_read():
+    # Since #599 the tflint matrix is fromJSON(inputs.os), so the labels
+    # stand in the default of the `os` input, not in the matrix.
+    manager = _manager("github-runner-matrix")
+    inner = _py(manager["matchStrings"][-1])
     text = (WORKFLOWS / "reusable-tf-lint.yaml").read_text(encoding="utf-8")
-    lists = outer.findall(text)
-    assert len(lists) == 1
-    labels = [(m["depName"], m["currentValue"]) for m in inner.finditer(lists[0])]
-    assert sorted(labels) == [("macos", "26"), ("ubuntu", "26.04"), ("windows", "2025")]
+    lists = _runner_lists(text)
+    assert len(lists) == 1 and lists[0].startswith("default: '[")
+    hits = list(inner.finditer(lists[0]))
+    # Families only: Renovate raises the version, as with the annotations above.
+    assert sorted(m["depName"] for m in hits) == ["macos", "ubuntu", "windows"]
+    assert all(re.fullmatch(r"\d+(\.\d+)*", m["currentValue"]) for m in hits)
+
+
+def test_the_runner_matrix_manager_reads_a_literal_list_too():
+    # Another workflow may still carry a literal matrix list.
+    lists = _runner_lists("jobs:\n  x:\n    strategy:\n      matrix:\n"
+                          "        os: [ubuntu-24.04, windows-2022]\n")
+    assert lists == ["os: [ubuntu-24.04, windows-2022]"]
+
+
+def test_the_runner_matrix_manager_stays_in_the_os_input():
+    # The walk to `default:` must stop at the next input key, and a label
+    # in the description must not be read.
+    text = ("on:\n  workflow_call:\n    inputs:\n"
+            "      os:\n        description: |\n"
+            "          For example [\"ubuntu-24.04\"].\n"
+            "        type: string\n"
+            "      other:\n        type: string\n"
+            "        default: '[\"ubuntu-22.04\"]'\n")
+    assert _runner_lists(text) == []
+    # With a default of its own, that default alone is read: neither the
+    # description's label nor the next input's.
+    own = text.replace("        type: string\n      other:",
+                       "        type: string\n        default: '[\"macos-15\"]'\n      other:")
+    assert own != text
+    assert _runner_lists(own) == ["""default: '["macos-15"]"""]
 
 
 def test_no_workflow_runs_on_a_latest_label():
     found = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        # The labels of an `os` input default pick the runner as well.
+        for runner_list in _runner_lists(path.read_text(encoding="utf-8")):
+            if re.search(r"\b(ubuntu|macos|windows)-latest\b", runner_list):
+                found.append(f"{path.name}: {runner_list}")
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]
             # Only where a label picks the runner: the tflint job name keeps

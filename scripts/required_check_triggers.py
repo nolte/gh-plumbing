@@ -119,6 +119,24 @@ assert _audit_spec.loader is not None
 _audit_spec.loader.exec_module(branch_protection_audit)
 
 
+SETTINGS_PATH = ".github/settings.yml"
+
+# A declaration that doesn't parse ended the run with a traceback (#578).
+PARSE_REFUSED = (
+    "::error::{} does not parse as YAML, so the contexts it requires are "
+    "unknown. A guard that cannot read the declaration must fail loudly, not "
+    "end on a traceback."
+)
+
+# A declaration read with `or []` past a value of the wrong shape declared no
+# contexts, and the guard passed with nothing to check (#578).
+SHAPE_REFUSED = (
+    "::error::{} parses, but not as a settings mapping, so the contexts it "
+    "requires are unknown. A guard that cannot read the declaration must fail "
+    "loudly, not pass it as requiring nothing."
+)
+
+
 def finding(context: str, kind: str, source: str, message: str) -> dict:
     return {"context": context, "kind": kind, "source": source, "message": message}
 
@@ -128,6 +146,39 @@ def load_yaml(path: Path) -> dict:
         return {}
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
+
+
+def load_declaration(path: Path, label: str):
+    """A settings file as it parses: {} when absent or empty, else the document.
+
+    Not load_yaml(): it reads a document that isn't a mapping as {}, so a
+    settings file holding a list or a string declared nothing (#578). Ends
+    the run on a file that doesn't parse, under `label` (#578).
+    """
+    if not path.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # Not yaml.YAMLError alone, as in branch_protection_audit.read_yaml_file():
+    # the constructors raise ValueError (`!!int`), KeyError (`!!bool`) and
+    # RecursionError (deep nesting), and reading raises UnicodeDecodeError.
+    except Exception:
+        raise SystemExit(PARSE_REFUSED.format(label)) from None
+    return {} if data is None else data
+
+
+def check_declaration(doc, label: str) -> None:
+    """End the run unless every branch entry of `doc` reads as a declaration (#578).
+
+    Shape by branch_protection_audit.is_settings_mapping(), the predicate the
+    audit refuses a settings file with, so the two scripts cannot disagree
+    about what a declaration is: first the `branches` list itself, then each
+    entry it names.
+    """
+    is_mapping = branch_protection_audit.is_settings_mapping
+    if not is_mapping(doc, "") or not all(
+            is_mapping(doc, entry.get("name")) for entry in doc.get("branches") or []):
+        raise SystemExit(SHAPE_REFUSED.format(label))
 
 
 def triggers(workflow: dict) -> dict:
@@ -158,9 +209,15 @@ def required_contexts(settings: dict, commons: dict) -> list[tuple[str, str]]:
     Branch names come from both files, because a branch the commons protect is
     protected in the repository too when the settings extend them; the merge
     for each branch is delegated to `branch_protection_audit.declared_contexts`.
+    Ends the run on a file of the wrong shape, the commons only when the
+    settings extend them (#578).
     """
+    check_declaration(settings, SETTINGS_PATH)
     names: list[str] = []
-    docs = [settings] + ([commons] if settings.get("_extends") else [])
+    docs = [settings]
+    if settings.get("_extends"):
+        check_declaration(commons, branch_protection_audit.COMMONS_PATH)
+        docs.append(commons)
     for doc in docs:
         for entry in doc.get("branches") or []:
             if isinstance(entry, dict) and entry.get("name") and entry["name"] not in names:
@@ -450,11 +507,12 @@ def audit_status_producer(root: Path, branch: str, context: str, add) -> None:
 
 
 def audit(root: Path) -> list[dict]:
-    settings = load_yaml(root / ".github" / "settings.yml")
+    settings = load_declaration(root / SETTINGS_PATH, SETTINGS_PATH)
     # The commons are read from this checkout. In the repository that ships
     # them that is the copy `_extends` resolves to; in a consumer the file is
     # absent and only the consumer's own declaration is checked.
-    commons = load_yaml(root / branch_protection_audit.COMMONS_PATH)
+    commons = load_declaration(root / branch_protection_audit.COMMONS_PATH,
+                               branch_protection_audit.COMMONS_PATH)
 
     # One finding per (context, file, kind): a context required on several
     # branches is one defect, not one per branch. Distinct problems of the same

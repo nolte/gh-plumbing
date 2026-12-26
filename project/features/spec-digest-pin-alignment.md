@@ -3,7 +3,7 @@ id: F-6
 title: Align the spec corpus on digest pins for portfolio workflow references
 status: ready
 roadmap_item: R-4
-sprint: 2
+sprint: 4
 created: 2026-11-15
 ended: null
 verifies_sprint_value: null
@@ -79,6 +79,38 @@ consistency_check:
       target: claude-shared spec/claude/skill-agent-catalog/en.md:120
       resolution: proceed
       evidence: "skill-agent-catalog/en.md:120 cites reusable-mkdocs.yaml@v1.1.19 descriptively, not as a pin rule"
+    - kind: overlap
+      target: F-3
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: unpinned-action-check.md:4 (ready); no zizmor match in .github/workflows or in claude-shared at dc53bab, so acceptance-3 states an enforcement that F-3 has yet to ship"
+    - kind: overlap
+      target: F-4
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: post-publish-metadata-rule.md:4 (ready); both edit github-actions-best-practices/{en,de}.md, Open Questions now at en.md:201-207; no shared criterion"
+    - kind: drift
+      target: F-6 site list and acceptance-3 line anchors
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: Open Questions at github-actions-best-practices/en.md:203, :206 (cited as :191, :194); workflow-health/en.md:74, :137 (cited :72, :134); project-structure/en.md:53, :150 (cited :52, :143); operations.md:88-93 (cited :74-79); workflow-health-triage/SKILL.md:78, :135, :148 (cited :76, :132, :145)"
+    - kind: drift
+      target: claude-shared spec/project/workflow-health/en.md:74
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: workflow-health/en.md:74, :137; project-structure/en.md:53, :150; branching-model/en.md:70, :80 now accept a release tag or a digest whose trailing comment names the tag"
+    - kind: drift
+      target: claude-shared spec/project/branching-model/en.md:80
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: branching-model/en.md:80 (criterion accepts a tag); workflow-health/en.md:72, :90, :92; none listed in F-6"
+    - kind: drift
+      target: claude-shared skills/project-structure-apply/examples/01-fresh-python-app-scaffolding.md:62
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: examples/01-fresh-python-app-scaffolding.md:62 (callers pinned to a tag); references/operations.md:96; workflow-health-triage/examples/02-stale-pin-portfolio-gap.md:3, :34, :38, :44"
+    - kind: drift
+      target: F-6 test hook acceptance-1
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: the pattern misses release-automation/en.md:40, project-structure/en.md:53, :150, workflow-health/en.md:74, :137, branching-model/en.md:70"
+    - kind: prior-art
+      target: claude-shared spec/project/dockerfile-best-practices/en.md:46
+      resolution: proceed
+      evidence: "re-run of 2026-12-25, feature-consistency-reviewer@1b18acc: dockerfile-best-practices/en.md:46, :58 (both workflow examples digest-pinned)"
 ---
 
 ## Description
@@ -202,6 +234,51 @@ in `nolte/claude-shared`#743. Resolution: proceed.
 **Prior art: descriptive version citation.** Reported by the reviewer:
 `spec/claude/skill-agent-catalog/en.md:120` cites `reusable-mkdocs.yaml@v1.1.19`
 as a description, not a pin rule. No change needed. Resolution: proceed.
+
+**Re-run of 2026-12-25 (the feature moves into sprint 4).** Every listed site
+was re-read in `nolte/claude-shared` at `dc53bab`. No site is fixed, none is gone,
+and none moved under `plugins/`. No specification mentions `zizmor`.
+
+- **Overlap: F-3.** Established: F-3 and F-6 share no criterion, and no
+  `zizmor` step exists yet in `reusable-actionlint.yaml`. `acceptance-3` has the
+  Open Question state that `zizmor` enforces pinning. Resolution: proceed, on
+  this rationale: inside sprint 4 the check of F-3 reaches `develop` before the
+  specification change of F-6 merges, so the sentence is true when it lands, and
+  both ship no later than the release that carries F-3. The paragraph of
+  2026-11-15 on the ordering risk stands.
+- **Overlap: F-4.** Established: both features edit
+  `github-actions-best-practices/{en,de}.md` and share no criterion subject.
+  Resolution: proceed, on the rationale of 2026-11-15; the two changes merge one
+  after the other.
+- **Drift: stale anchors.** Established: the Open Questions cited as `:191` and
+  `:194` are at `:203` and `:206`; `workflow-health` moved to `:74` and `:137`,
+  `project-structure` to `:53` and `:150`, `operations.md` to `:88-93`, and
+  `workflow-health-triage/SKILL.md` to `:78`, `:135`, `:148`. `acceptance-3`
+  names the two Open Questions by line; read it as the question on the own-org
+  tag exemption and the question on scanner adoption. Resolution: proceed; the
+  criterion keeps its wording.
+- **Drift: the sites now accept a tag or a digest.** Established:
+  `workflow-health/en.md:74`, `project-structure/en.md:53`, and
+  `branching-model/en.md:70` accept a release tag or a digest whose comment names
+  the tag. The notes of 2026-11-15 describe the older wording. A bare tag still
+  passes, so the feature still applies; it removes the tag alternative instead of
+  introducing the digest form. `release-automation/en.md:40` is tag-only.
+- **Drift: sites the list doesn't name.** Established:
+  `branching-model/en.md:80`, `workflow-health/en.md:72`, `:90`, `:92`,
+  `project-structure-apply/examples/01-fresh-python-app-scaffolding.md:62`,
+  `references/operations.md:96`, and
+  `workflow-health-triage/examples/02-stale-pin-portfolio-gap.md:3`, `:34`,
+  `:38`, `:44`. `acceptance-1` and `acceptance-5` cover them. Resolution:
+  proceed.
+- **Drift: the test hook of `acceptance-1`.** Established: its pattern was
+  written for the older wording and misses six rules that still accept a tag.
+  Resolution: proceed; the hook gets a wider pattern, reviewed by hand, when the
+  feature starts.
+- **Prior art: `dockerfile-best-practices`.** Established: both workflow
+  examples at `:46` and `:58` are digest-pinned now, so the side finding of
+  2026-11-15 is closed.
+- Not checked in this run: the German mirror of
+  `github-actions-best-practices`.
 
 ## Risks
 
