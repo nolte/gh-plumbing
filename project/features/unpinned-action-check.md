@@ -76,20 +76,20 @@ the updated workflow documentation shows.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** A `uses:` pinned to a tag or branch turns the check red and names the file and line.
-- [ ] **acceptance-2** Digest-pinned references and local `./` references pass.
-- [ ] **acceptance-3** gh-plumbing's own workflows pass the check.
-- [ ] **acceptance-4** The `zizmor` step fails regardless of the `fail_level` and `actionlint_flags` inputs.
-- [ ] **acceptance-5** Every `nolte/gh-plumbing` usage example under `docs/` (EN and DE) and in this repository's `CLAUDE.md` shows a digest pin with a trailing tag comment; none recommends `@develop` or a bare tag.
+- [x] **acceptance-1** A `uses:` pinned to a tag or branch turns the check red and names the file and line.
+- [x] **acceptance-2** Digest-pinned references and local `./` references pass.
+- [x] **acceptance-3** gh-plumbing's own workflows pass the check.
+- [x] **acceptance-4** The `zizmor` step fails regardless of the `fail_level` and `actionlint_flags` inputs.
+- [x] **acceptance-5** Every `nolte/gh-plumbing` usage example under `docs/` (EN and DE) and in this repository's `CLAUDE.md` shows a digest pin with a trailing tag comment; none recommends `@develop` or a bare tag.
 - [ ] **acceptance-6** The change ships in a new major release whose release notes announce the breaking change for consumers.
 
 ## Test hooks
 
-- **acceptance-1**: fixture workflow with a tag-pinned `uses:`, check run red with file and line in the output; pending
-- **acceptance-2**: fixture with a digest pin and a `./` reference, check run green; pending
-- **acceptance-3**: `actionlint` job on gh-plumbing's own pull request green; pending
-- **acceptance-4**: fixture run with `fail_level: none`, `zizmor` step still red; pending
-- **acceptance-5**: `grep -rnE 'nolte/gh-plumbing/.+@(v?[0-9<]|develop|<tag>)' docs CLAUDE.md` returns nothing (24 files under `docs/` matched on 2026-11-15); pending
+- **acceptance-1**: `scripts/tests/test_reusable_actionlint.py::test_a_tag_branch_or_short_digest_fails_with_file_and_line` runs the shipped step against a fixture with a tag-pinned `uses:` and expects exit 1 with file and line; passing
+- **acceptance-2**: `scripts/tests/test_reusable_actionlint.py::test_digest_pins_and_local_references_pass` runs the shipped step against a fixture with a digest pin and a `./` reference and expects exit 0; passing
+- **acceptance-3**: `actionlint` job on gh-plumbing's own pull request #665 green, run 51965819178; passing
+- **acceptance-4**: `scripts/tests/test_reusable_actionlint.py::test_the_check_does_not_depend_on_the_inputs` reads the shipped workflow: neither input reaches the job's environment or the two steps, both steps run when `actionlint` failed, and nothing carries `continue-on-error`; passing
+- **acceptance-5**: `grep -rnE 'nolte/gh-plumbing/[^ ]+@' docs CLAUDE.md | grep -vE '@<full-commit-sha> # <release-tag>'` returns nothing, and every line that `grep -rnE '@(develop|master|v?[0-9X]+\.)' docs CLAUDE.md` prints warns against the form; passing
 - **acceptance-6**: manual review of the release tag and release notes; pending
 
 ## Consistency notes
@@ -176,6 +176,27 @@ duplication. What changed since:
   a pattern that excludes 40-character digests and a second search for
   `@develop` when the feature starts. The criterion keeps its wording.
 
+**Note of 2026-12-26 (the check and the examples landed).** #665 shipped the
+check and #666 the examples. Established on `fdcd0af`:
+
+- The hooks of `acceptance-1` and `acceptance-2` now name the tests that run the
+  shipped `run:` bodies against real `zizmor` on a fixture. The hook of
+  `acceptance-4` names a test that reads the shipped workflow and runs nothing:
+  no input reaches the two steps. The 53 tests of that file pass. No run of the
+  reusable itself is known to have gone red on a tag pin: this repository's
+  `sha_pinning_required` setting is on, and
+  `reusable-pre-commit.yaml:128-135` records that it refuses such a workflow.
+- The hook of `acceptance-5` has the pattern the re-run of 2026-12-25 asked for.
+  It returns nothing, and the nine lines of the second search were read one by
+  one: each warns against a branch or a bare tag. The criterion kept its wording.
+- The re-run of 2026-12-25 cites this file's hook at `:68`. That holds at
+  `1b18acc`, the commit it names; the re-run's own frontmatter entries moved the
+  hook to `:92`. Its example `reusable-actionlint.yaml:46` shows a digest that
+  starts with a digit, on a line the old pattern didn't search.
+- The open point of that re-run is settled: `zizmor` 1.33.1 checks job-level
+  reusable workflows and composite `action.yml` files in the repository. It runs
+  with `--offline`, so it doesn't fetch third-party actions; no test covers that.
+
 ## Risks
 
 - Accepted in requirements round 7: every consumer that bumps to the release
@@ -183,8 +204,10 @@ duplication. What changed since:
   is required, the Renovate bump PR itself is blocked.
 - nolte/vale-style extends the Renovate preset at `#v1.1.12`, without
   `pinDigests`, so it gets no automated re-pinning.
-- `zizmor`'s `unpinned-uses` policy configuration isn't yet verified against the
-  version that will be pinned (requirements, assumption).
+- Settled on 2026-12-26: the step runs `zizmor` 1.33.1 with `--no-config`, so the
+  default `unpinned-uses` policy applies; measured, it refuses a tag, a branch, a
+  short digest and a 41-character ref. A digest after a second `@` passes, a known gap
+  the workflow page documents.
 
 ## References
 
