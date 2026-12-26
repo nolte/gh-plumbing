@@ -80,7 +80,7 @@ The tag sits two commits after `last_commit`. Both are planning commits under
 **Release chain.** Chained: release-notes-curate (project-context block
 written to the `v3.1.0` draft on 2026-12-25; the re-run of 2026-12-26 found no
 difference), release-publish-trigger (run 51946140458, success). The run
-`release-cd-refresh-master.yml` 51946184067 then moved `master` onto the tag.
+`release-cd-refresh-master.yml` 51946184067 then merged the tag into `master`.
 
 **Blog triggers.** No unconsumed blog-trigger deferrals: `project/blog-triggers/`
 doesn't exist.
