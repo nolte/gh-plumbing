@@ -112,6 +112,46 @@ jobs:
 
 ---
 
+## Workflow-Lint
+
+`reusable-actionlint.yaml` führt zwei Prüfungen auf den Workflow-Dateien des aufrufenden Repositorys aus. [`actionlint`](https://github.com/rhysd/actionlint) meldet ungültige Workflow-Dateien. Die Digest-Prüfung lehnt danach jede externe `uses:`-Referenz ab, die nicht auf einen 40-stelligen Commit-Digest gepinnt ist. Sie läuft auch, wenn `actionlint` fehlgeschlagen ist, ein Lauf zeigt also die Befunde beider. Der Workflow braucht nur `contents: read`.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  actionlint:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-actionlint.yaml@<Commit-Digest> # <tag>
+```
+
+### Digest-Prüfung
+
+Die Prüfung liest die versionierten Dateien `.github/workflows/*.yml` und `*.yaml` in der Wurzel des Repositorys und jede versionierte Datei, die genau `action.yml` oder `action.yaml` heißt. Sie schlägt bei einem Tag, einem Branch oder einem gekürzten Digest fehl, bei Actions wie bei Reusable Workflows, und nennt Datei und Zeile. Für `actions/*`, `github/*` und `nolte/*` gibt es keine Ausnahme. Lokale `./`-Referenzen bestehen.
+
+Kein Input, keine `zizmor`-Konfiguration, kein Ignore-Kommentar und kein `.gitignore`-Eintrag nimmt eine Referenz aus. `fail_level` und `actionlint_flags` erreichen nur `actionlint`.
+
+Um einen Befund zu beheben, pinnst du den Commit, auf den der Tag zeigt, und nennst den Tag in einem Kommentar dahinter. Renovate liest den Kommentar und aktualisiert beides:
+
+```yaml
+# abgelehnt
+- uses: actions/checkout@<tag>
+# akzeptiert
+- uses: actions/checkout@<Commit-Digest> # <tag>
+```
+
+`git ls-remote https://github.com/actions/checkout '<tag>' '<tag>^{}'` gibt den Digest aus. Erscheinen zwei Zeilen, nimm die, die auf `^{}` endet.
+
+!!! warning "Was die Prüfung nicht abdeckt"
+    Die Prüfung liest keine Submodule und überspringt `docker://`-Referenzen. Sie schaut auch nicht in Actions von Dritten hinein: Eine Action, die du per Digest pinnst, kann selbst eine andere Action per Tag aufrufen. Eine Referenz mit zwei `@`-Zeichen, etwa `owner/action@<tag>@<Commit-Digest>`, besteht, weil `zizmor` nur den Text nach dem letzten liest. Ein Pull-Request kann außerdem den aufrufenden Workflow selbst ändern, zum Beispiel dessen Pin oder den ganzen Job.
+
+!!! info "Eine Datei, die die Prüfung nicht lesen kann, lässt den Job fehlschlagen"
+    Kann [`zizmor`](https://docs.zizmor.sh/) eine Workflow- oder Action-Datei nicht lesen, schlägt der Job mit `zizmor could not check the workflow and action files` fehl, statt die Datei zu überspringen. Benenne eine Datei namens `action.yml` oder `action.yaml`, die keine GitHub-Action ist, um oder verschiebe sie, und sorge dafür, dass jede Workflow-Datei gültiges YAML ist, das GitHub akzeptiert.
+
+!!! info "Was der Job braucht"
+    Der Job installiert `zizmor` in einer festen Version von PyPI und prüft die Prüfsumme. Er braucht Zugriff auf PyPI und einen x86_64-Linux-Runner, den der Workflow selbst wählt. Ein Ausfall von PyPI färbt den Job rot.
+
+---
+
 ## Shell-Lint
 
 `reusable-shellcheck.yaml` prüft Shell-Skripte mit [ShellCheck](https://www.shellcheck.net/). Der Workflow installiert ein festgelegtes ShellCheck-Release und prüft dessen Prüfsumme, bevor er es ausführt; die Version ändert sich also nur mit einem Release dieses Repositorys. Er prüft jede passende Datei, nicht nur die in einem Pull-Request geänderten, und meldet jeden Befund als Annotation: als Fehler, als Warnung oder, für die Stufen `info` und `style`, als Hinweis. Er braucht nur `contents: read` und schreibt nichts in den Pull-Request.

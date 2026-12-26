@@ -17,6 +17,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # left out on purpose: Renovate raises it, so a pinned value here goes stale
 # with the first bump and fails a test that guards the manager, not the pin.
 EXPECTED_ANNOTATIONS = sorted([
+    (".github/workflows/reusable-actionlint.yaml", "zizmor"),
     (".github/workflows/reusable-docs-freshness.yaml", "python"),
     (".github/workflows/reusable-mkdocs-build.yaml", "python"),
     (".github/workflows/reusable-mkdocs.yaml", "python"),

@@ -112,6 +112,46 @@ jobs:
 
 ---
 
+## Workflow lint
+
+`reusable-actionlint.yaml` runs two checks on the workflow files of the calling repository. [`actionlint`](https://github.com/rhysd/actionlint) reports invalid workflow files. The digest check then refuses every external `uses:` reference that isn't pinned to a 40-character commit digest. It runs even when `actionlint` failed, so one run shows the findings of both. The workflow needs `contents: read` only.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  actionlint:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-actionlint.yaml@<commit digest> # <tag>
+```
+
+### Digest check
+
+The check reads the tracked files `.github/workflows/*.yml` and `*.yaml` at the root of the repository, and every tracked file named exactly `action.yml` or `action.yaml`. It fails on a tag, a branch, or a shortened digest, for actions and reusable workflows alike, and names the file and line. `actions/*`, `github/*`, and `nolte/*` get no exemption. Local `./` references pass.
+
+No input, `zizmor` configuration, ignore comment, or `.gitignore` entry exempts a reference. `fail_level` and `actionlint_flags` reach `actionlint` only.
+
+To fix a finding, pin the commit the tag points to and name the tag in a trailing comment. Renovate reads the comment and updates both:
+
+```yaml
+# refused
+- uses: actions/checkout@<tag>
+# accepted
+- uses: actions/checkout@<commit digest> # <tag>
+```
+
+`git ls-remote https://github.com/actions/checkout '<tag>' '<tag>^{}'` prints the digest. If it prints two lines, take the one that ends in `^{}`.
+
+!!! warning "What the check doesn't cover"
+    The check doesn't read submodules and skips `docker://` references. It also doesn't look inside third-party actions: an action you pin by digest can itself call another action by tag. A reference with two `@` signs, such as `owner/action@<tag>@<commit digest>`, passes, because `zizmor` reads only the text after the last one. A pull request can also change the calling workflow itself, for example its pin or the whole job.
+
+!!! info "A file the check can't read fails the job"
+    If [`zizmor`](https://docs.zizmor.sh/) can't read a workflow or action file, the job fails with `zizmor could not check the workflow and action files` instead of skipping the file. Rename or move a file named `action.yml` or `action.yaml` that isn't a GitHub action, and make every workflow file valid YAML that GitHub accepts.
+
+!!! info "What the job needs"
+    The job installs `zizmor` from PyPI at a fixed version and verifies its checksum. It needs access to PyPI and an x86_64 Linux runner, which the workflow selects itself. A PyPI outage turns the job red.
+
+---
+
 ## Shell lint
 
 `reusable-shellcheck.yaml` lints shell scripts with [ShellCheck](https://www.shellcheck.net/). The workflow installs one fixed ShellCheck release and verifies its checksum before running it, so the version changes only with a release of this repository. It checks every matching file, not only the files a pull request changes, and reports each finding as an annotation: an error, a warning, or a notice for the `info` and `style` levels. It needs `contents: read` only and writes nothing to the pull request.
