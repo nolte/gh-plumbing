@@ -281,8 +281,10 @@ and none moved under `plugins/`. No specification mentions `zizmor`.
   `github-actions-best-practices`.
 
 **Delivery check of 2026-12-27.** The change merged in `nolte/claude-shared` as
-pull request 931, commit `e3a0643`. Every statement below was measured against
-that commit.
+pull request 931, commit `e3a0643`. The statements about `nolte/claude-shared`
+below were measured against that commit. The dry run used the skill text
+exported from it and ran against `nolte/gh-plumbing` `v3.1.0` on a scratch
+repository.
 
 - **`acceptance-1` and `acceptance-2`.** Established: the first grep of the
   hook returns two lines, the criterion at `release-automation/{en,de}.md:148`
@@ -304,7 +306,10 @@ that commit.
   and the Open Question on scanners says `zizmor` enforces pinning from the
   release that ships the check, and that no linter enforces the other criteria.
 - **`acceptance-4`.** Established: the `ci` run 52104724718 on `e3a0643` is
-  green, and the three specification tests pass locally with 211 tests.
+  green, and `tests/test_spec_translation_parity.py`,
+  `tests/test_bundled_spec_copies.py`, and `tests/test_spec_action_pins.py` pass
+  locally with 211 tests. The German rules were read by hand at the same lines
+  as the English ones.
 - **`acceptance-5`.** Established: every `nolte/gh-plumbing` workflow reference
   under `skills/`, `agents/`, and `plugins/` ends in a digest placeholder with a
   tag comment. In the dry run, the step resolved `v3.1.0` to
