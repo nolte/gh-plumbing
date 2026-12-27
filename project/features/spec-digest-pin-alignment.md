@@ -1,11 +1,11 @@
 ---
 id: F-6
 title: Align the spec corpus on digest pins for portfolio workflow references
-status: in_progress
+status: done
 roadmap_item: R-4
 sprint: 4
 created: 2026-11-15
-ended: null
+ended: 2026-12-27
 verifies_sprint_value: null
 consistency_check:
   performed_at: 2026-11-15
@@ -141,19 +141,19 @@ Known sites, re-read on 2026-11-15:
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** No spec rule or acceptance criterion under `spec/project/` in `nolte/claude-shared` accepts a bare tag or a branch for a workflow `uses:` reference to `nolte/gh-plumbing` or another own-organization action or reusable workflow.
-- [ ] **acceptance-2** Every amended site requires a full-length commit digest with a trailing comment naming the release tag for those `uses:` references.
-- [ ] **acceptance-3** The own-org tag exemption in `github-actions-best-practices` §A is gone, Open Question `:191` is closed, and Open Question `:194` states that pinning is enforced by `zizmor` in the shared `actionlint` reusable while the other criteria stay unenforced.
-- [ ] **acceptance-4** The DE translation of every amended spec is structurally in sync with the EN source.
-- [ ] **acceptance-5** No skill or agent in `nolte/claude-shared` scaffolds, recommends, or accepts a bare-tag or branch `uses:` reference to `nolte/*`; `project-structure-apply` no longer falls back to `@develop`.
+- [x] **acceptance-1** No spec rule or acceptance criterion under `spec/project/` in `nolte/claude-shared` accepts a bare tag or a branch for a workflow `uses:` reference to `nolte/gh-plumbing` or another own-organization action or reusable workflow.
+- [x] **acceptance-2** Every amended site requires a full-length commit digest with a trailing comment naming the release tag for those `uses:` references.
+- [x] **acceptance-3** The own-org tag exemption in `github-actions-best-practices` §A is gone, Open Question `:191` is closed, and Open Question `:194` states that pinning is enforced by `zizmor` in the shared `actionlint` reusable while the other criteria stay unenforced.
+- [x] **acceptance-4** The DE translation of every amended spec is structurally in sync with the EN source.
+- [x] **acceptance-5** No skill or agent in `nolte/claude-shared` scaffolds, recommends, or accepts a bare-tag or branch `uses:` reference to `nolte/*`; `project-structure-apply` no longer falls back to `@develop`.
 
 ## Test hooks
 
-- **acceptance-1**: `grep -rnE "nolte/gh-plumbing/[^ ]+@(<tag>|v[0-9]|develop)|pinned to a (release )?tag" spec/project` in `nolte/claude-shared`, every remaining hit reviewed as non-`uses:` or descriptive; pending
-- **acceptance-2**: manual review of each listed site; pending
-- **acceptance-3**: manual review of `github-actions-best-practices/en.md` §A and Open Questions; pending
-- **acceptance-4**: `spec` skill drift check in `nolte/claude-shared`; pending
-- **acceptance-5**: grep over `skills/` and `agents/` for the same pattern, plus a dry run of `project-structure-apply` on a scratch repository; pending
+- **acceptance-1**: in `nolte/claude-shared` at `e3a0643`, `git grep -nE "nolte/[A-Za-z0-9._-]+(/[^ @]*)?@" -- spec/project` and `git grep -nE "@(<tag>|v[0-9]|develop|main|master)\b|pinned to a (release )?tag|release tag or|bare tag" -- 'spec/project/*/en.md'`, every hit reviewed as a digest form, a prohibition, or a reference outside workflow `uses:`; passing
+- **acceptance-2**: manual review of the amended rules and criteria in `branching-model`, `github-actions-best-practices`, `project-structure`, `release-automation`, and `workflow-health`, each reads "a full-length commit digest with a trailing comment naming the release tag"; passing
+- **acceptance-3**: manual review of `github-actions-best-practices/en.md` §A and its Open Questions at `e3a0643`; passing
+- **acceptance-4**: `tests/test_spec_translation_parity.py` in the `test` job of `nolte/claude-shared`, green on `e3a0643` in run 52104724718; passing
+- **acceptance-5**: `git grep -nohE "nolte/gh-plumbing/[^ ]+@.*" -- skills agents plugins` at `e3a0643` shows digest forms only, plus a dry run of the release-workflow step of `project-structure-apply` on a scratch repository, checked with `zizmor` 1.33.1 under the flags of `reusable-actionlint.yaml`; passing
 
 ## Consistency notes
 
@@ -279,6 +279,51 @@ and none moved under `plugins/`. No specification mentions `zizmor`.
   2026-11-15 is closed.
 - Not checked in this run: the German mirror of
   `github-actions-best-practices`.
+
+**Delivery check of 2026-12-27.** The change merged in `nolte/claude-shared` as
+pull request 931, commit `e3a0643`. The statements about `nolte/claude-shared`
+below were measured against that commit. The dry run used the skill text
+exported from it and ran against `nolte/gh-plumbing` `v3.1.0` on a scratch
+repository.
+
+- **`acceptance-1` and `acceptance-2`.** Established: the first grep of the
+  hook returns two lines, the criterion at `release-automation/{en,de}.md:148`
+  in the digest form. The second returns 17 lines. Of those, the rules and
+  criteria at `branching-model/en.md:70`, `:80`,
+  `github-actions-best-practices/en.md:45`, `:145`, `project-structure/en.md:53`,
+  `:150`, `release-automation/en.md:149`, and `workflow-health/en.md:74`, `:137`
+  require the digest with the tag comment, and `workflow-health/en.md:72`
+  forbids a branch. `release-automation/en.md:40`, read by hand, requires the
+  same form. The other seven hits aren't own-organization workflow references:
+  the Renovate preset at `project-structure/en.md:30`, `:144`, two third-party
+  actions that `backstage-catalog-generation/en.md:182` and
+  `dockerfile-best-practices/en.md:41` describe, and the words "release tag or"
+  in `dependency-audit/en.md:33`, `error-tracking/en.md:49`, and
+  `link-validation/en.md:72`. The pattern the hook carried until today returns
+  only the two Renovate lines.
+- **`acceptance-3`.** Established: `github-actions-best-practices/en.md` has no
+  match for an exemption, the Open Question on the own-organization tag is gone,
+  and the Open Question on scanners says `zizmor` enforces pinning from the
+  release that ships the check, and that no linter enforces the other criteria.
+- **`acceptance-4`.** Established: the `ci` run 52104724718 on `e3a0643` is
+  green, and `tests/test_spec_translation_parity.py`,
+  `tests/test_bundled_spec_copies.py`, and `tests/test_spec_action_pins.py` pass
+  locally with 211 tests. The German rules were read by hand at the same lines
+  as the English ones.
+- **`acceptance-5`.** Established: every `nolte/gh-plumbing` workflow reference
+  under `skills/`, `agents/`, and `plugins/` ends in a digest placeholder with a
+  tag comment. In the dry run, the step resolved `v3.1.0` to
+  `32b92a0aee7e4cb3da152e496bacb95402f911d7` and wrote four callers.
+  `zizmor --offline --no-config --no-ignores --strict-collection` reports no
+  `unpinned-uses` finding on them and one after a caller is changed to
+  `@v3.1.0`. The skill names no branch fallback for these callers.
+- **Outside this feature, found in the dry run.** The four reusable workflows
+  declare a required `token` secret at `v3.1.0`, and the skill text names no
+  secret, so the scaffolded callers don't start. The task collection step of the
+  same skill still falls back to a commit of the `develop` branch of
+  `nolte/taskfiles`; that reference isn't a workflow `uses:`.
+- **Still open.** The ordering risk below holds until `nolte/claude-shared`
+  publishes a release that contains `e3a0643`.
 
 ## Risks
 
