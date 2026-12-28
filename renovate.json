@@ -73,15 +73,6 @@
         "koalaman/shellcheck"
       ],
       "automerge": false
-    },
-    {
-      "description": "Bump the Vale binary and the nolte/vale-style rules together. Both change which alerts the spelling check and the release-notes gate raise, and the Vale bump needs a human anyway (checksum line, .tool-versions), so one review covers both. The preset keeps vale-cli/vale off automerge.",
-      "matchPackageNames": [
-        "vale-cli/vale",
-        "nolte/vale-style"
-      ],
-      "groupName": "vale",
-      "groupSlug": "vale"
     }
   ]
 }
