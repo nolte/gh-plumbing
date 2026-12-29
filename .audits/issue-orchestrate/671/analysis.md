@@ -104,5 +104,13 @@ Grant the App `Workflows: Read and write` and narrow the minted token per job. C
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| B1: the installation may not hold `issues: write` / `actions: read`, so the narrowed mint would fail | diff review @ c58a66b | open until measured: the mint step of this PR's own Automerge run decides; operator stated the App is updated | read the "Mint App installation token" step outcome of the PR's Automerge run | #671 |
+| N4: "only this workflow's token carries it" overstated | diff review @ c58a66b | fixed directly (040917a) | grep the four doc files | |
+| N3: guard missed `uses:` with trailing slash or blanks | diff review @ c58a66b | fixed directly (040917a) | `pytest scripts/tests/test_app_token_permissions.py` | |
+| N2: one fixed set over-grants the audit and mkdocs jobs | diff review @ c58a66b | out of scope as planned; named in Risk / rollout notes | | |
+| R1/R2: older pins and any same-repository PR holding the key can mint a token with `workflows` | diff review @ c58a66b | named in Risk / rollout notes | | |
 
 ## Dispatch log
+
+2026-12-29 P1+P2 dispatched to nolte-engineering:fullstack-developer — P1 applied, P2 delivered as a patch held for the operator's permission check; applied after the operator updated the App
+2026-12-29 P3 dispatched to nolte-shared:audience-doc-author — four doc files plus terraform/portfolio-app/README.md
