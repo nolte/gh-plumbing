@@ -83,6 +83,12 @@ jobs:
         # Phase 0 (variable + secret) before this workflow can
         # succeed on a fully-restricted master.
         continue-on-error: true
+        # No permission-* input, on purpose (#671): this job pushes releases
+        # that carry workflow files, which GitHub accepts only from a token
+        # holding the App's `workflows` permission. Without such an input the
+        # token gets every permission the installation holds, so the mint works
+        # whether or not the App has been granted `workflows` yet; asking for a
+        # permission it lacks would fail the mint.
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ inputs.app-id }}
@@ -686,6 +692,20 @@ jobs:
             if [ -n "${PULL_REQUEST:-}" ] && [ -n "${UNREAD:-}" ]; then
               note=" Part of the target's protection could not be read with this token, so a requirement there may be the cause instead."
             fi
+            # GitHub states this cause itself (#671): a push that creates or
+            # updates a file under .github/workflows/ needs a token holding
+            # the App permission `workflows`. So it replaces whatever the
+            # strategy step's reading suggested above, the pull-request
+            # requirement included, and is not hedged as likely. REJECTION is
+            # remote text and only matched against this fixed literal, in
+            # GitHub's own spelling. Another obstacle may still show up once
+            # this one is gone, so the remedy does not promise success.
+            case "${REJECTION:-}" in
+              *"without \`workflows\` permission"*)
+                reason="GitHub refused the write because this workflow's token lacks the \`workflows\` permission, which it requires for a write that creates or updates a file under \`.github/workflows/\`"
+                remedy="Grant the App behind this workflow's token the \`Workflows: Read and write\` repository permission, accept it on the App's installation (docs/en/portfolio-app/setup.md in nolte/gh-plumbing) and re-run the job. \`GITHUB_TOKEN\` can never hold this permission: a caller without \`app-id\` needs the App, and with \`app-id\` set the mint step must have succeeded, since the job otherwise falls back to \`secrets.token\`. Or stop refreshing this branch and point consumers at the release tag instead (issue #671, ADR-001). GitHub may not name every obstacle in one response, so the re-run may report another."
+                note="" ;;
+            esac
           fi
           response="${REJECTION:-(none)}"
           # A write that reported failure may have landed, so its message and

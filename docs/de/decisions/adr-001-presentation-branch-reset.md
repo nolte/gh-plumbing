@@ -1,6 +1,6 @@
 # ADR-001: Die Schreibstrategie für den Präsentationsbranch aus dem Ziel ableiten
 
-**Status:** Überarbeitet (2026-09-14, 2026-12-09, 2026-12-11) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540)
+**Status:** Überarbeitet (2026-09-14, 2026-12-09, 2026-12-11, 2026-12-29) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540), [#671](https://github.com/nolte/gh-plumbing/issues/671)
 
 !!! warning "Was diese Überarbeitung ändert"
     Die ursprüngliche Entscheidung — immer mit `force-with-lease` zurücksetzen —
@@ -52,6 +52,28 @@
     aber Force-Pushes erlauben. Vorher lief der Merge als unbestätigt, und das
     Zurücksetzen wurde verweigert.
 
+!!! warning "Was die Überarbeitung zu #671 ändert (2026-12-29)"
+    Ein propagiertes Release kann Workflow-Dateien enthalten, und dieser
+    Eintrag hält jetzt fest, was das voraussetzt. Der Fast-Forward, das Anlegen
+    des Branches und das Zurücksetzen sind Pushes. GitHub lehnt einen Push, der
+    eine Datei unter `.github/workflows/` anlegt oder ändert, von einem
+    App-Token ohne die `workflows`-Berechtigung ab. Die Portfolio-App hält
+    deshalb `Workflows: Read and write`, siehe das
+    [Setup](../portfolio-app/setup.md), und nur das Token dieses Workflows
+    trägt sie. `GITHUB_TOKEN` kann sie nie halten. Gemessen an
+    `nolte/claude-goose`, Run 51968675142, `v0.1.0` mit dem Reusable auf
+    `v3.0.0`: Das Release enthielt sechs Workflow-Dateien, und GitHub
+    antwortete mit `GH013`. Die Antwort lautete
+    ``refusing to allow a GitHub App to create or update workflow `.github/workflows/automerge.yml` without `workflows` permission``.
+    Das Ziel bewegte sich nicht. Der Lauf nannte eine
+    `pull_request`-Regel als wahrscheinliche Ursache. Die Diagnose nennt jetzt
+    die fehlende Berechtigung, wenn GitHubs Antwort sie nennt. Die
+    `/merges`-API bewegte Workflow-Dateien ohne die Berechtigung, im Run
+    51946184067 dieses Repositories für `v3.1.0`. Zwei Dinge sind nicht
+    belegt: ob `/merges` generell ausgenommen ist, und ob der Ruleset-Bypass
+    für `nolte/claude-goose` genügt, sobald die App die Berechtigung hält. Ein
+    erneuter Lauf von Run 51968675142 klärt das zweite.
+
 ## Kontext
 
 Nach einem Release aktualisiert `reusable-release-cd-refresh-master.yml` den
@@ -101,8 +123,10 @@ GitHub nimmt darunter einen direkten Schreibzugriff von einem Actor auf ihrer
 Bypass-Liste an, und diese Liste liest der Workflow nicht. Also versucht er den
 Fast-Forward oder die Rückfallebene unten, und GitHub entscheidet. Ein
 gescheiterter Schreibzugriff lässt den Lauf mit einer Diagnose scheitern. Sie
-nennt die Pflicht als wahrscheinliche Ursache und die Abhilfe, falls sie die
-Ursache ist: den Actor des Tokens auf die Bypass-Liste setzen, die Pflicht
+nennt die Pflicht als wahrscheinliche Ursache, es sei denn, GitHubs Antwort
+nennt eine fehlende `workflows`-Berechtigung: Dann nennt die Diagnose
+stattdessen diese ([#671](https://github.com/nolte/gh-plumbing/issues/671)). Dazu
+nennt sie die Abhilfe, falls die Pflicht die Ursache ist: den Actor des Tokens auf die Bypass-Liste setzen, die Pflicht
 lockern oder den Branch nicht mehr aktualisieren. Außerdem zitiert sie die
 Antwort, denn ein Merge-Konflikt, ein bewegtes Ziel oder ein Netzwerkfehler
 lässt den Schreibzugriff ebenso scheitern. Hat der Workflow keine solche Pflicht
@@ -236,6 +260,16 @@ Ruleset Linear History, scheitert der Lauf und nennt die wahrscheinliche Ursache
 und was der Aufrufer dagegen tun kann. Ein Ziel, das zurück auf die
 Release-History gebracht wird, kommt wieder per Fast-Forward voran, sofern keine
 Anforderung direkte Schreibzugriffe darauf verbietet.
+
+Ein Release, das eine Datei unter `.github/workflows/` anlegt oder ändert,
+bewegt sich per Push nur mit einem Token, das die `workflows`-Berechtigung der
+App hält ([#671](https://github.com/nolte/gh-plumbing/issues/671)). Ein Aufrufer, der
+nur `GITHUB_TOKEN` übergibt, kann ein solches Release nicht pushen: Dieses Token
+kann die Berechtigung nie halten. Die App hält sie seit dem 2026-12-29, und
+jedes andere Reusable, das das App-Token mintet, fordert einen festen Satz ohne
+sie an, siehe das [Setup](../portfolio-app/setup.md). Der Merge-Pfad bewegte
+Workflow-Dateien in einem gemessenen Lauf ohne die Berechtigung. Ob das generell
+gilt, ist nicht belegt.
 
 Ein per Merge aktualisiertes Ziel bleibt divergiert: Der Merge-Commit erreicht
 `develop` nie, also nimmt jedes spätere Release wieder den Merge-Pfad. Den

@@ -1,6 +1,6 @@
 # ADR-001: Choose the presentation-branch write strategy from the target
 
-**Status:** Revised (2026-09-14, 2026-12-09, 2026-12-11) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540)
+**Status:** Revised (2026-09-14, 2026-12-09, 2026-12-11, 2026-12-29) · **Issues:** [#384](https://github.com/nolte/gh-plumbing/issues/384), [#414](https://github.com/nolte/gh-plumbing/issues/414), [#524](https://github.com/nolte/gh-plumbing/issues/524), [#525](https://github.com/nolte/gh-plumbing/issues/525), [#540](https://github.com/nolte/gh-plumbing/issues/540), [#671](https://github.com/nolte/gh-plumbing/issues/671)
 
 !!! warning "What this revision changes"
     The original decision—always reset with a force-with-lease push—held
@@ -47,6 +47,26 @@
     classic protection. Such a target now merges where its rules permit merge
     commits, and resets where they forbid merges but permit force pushes.
     Before, the merge ran as unverified, and the reset was refused.
+
+!!! warning "What the #671 revision changes (2026-12-29)"
+    A propagated release may carry workflow files, and this record now says
+    what that needs. The fast-forward, the creation of the branch and the
+    reset are pushes. GitHub refuses a push that creates or updates a file
+    under `.github/workflows/` from an App token without the `workflows`
+    permission. The portfolio App therefore holds `Workflows: Read and write`,
+    see the [setup](../portfolio-app/setup.md), and only this workflow's token
+    carries it. `GITHUB_TOKEN` can never hold it. Measured on
+    `nolte/claude-goose`, run 51968675142, `v0.1.0` with the reusable at
+    `v3.0.0`: the release carried six workflow files, and GitHub answered
+    `GH013`. The response read
+    ``refusing to allow a GitHub App to create or update workflow `.github/workflows/automerge.yml` without `workflows` permission``.
+    The target didn't move. The run named a `pull_request` rule as the likely
+    cause. The diagnosis now names the missing permission when GitHub's
+    response does. The `/merges` API moved workflow files without the
+    permission, in this repository's run 51946184067 for `v3.1.0`. Two things
+    aren't established: whether `/merges` is exempt in general, and whether
+    the ruleset bypass suffices for `nolte/claude-goose` once the App holds
+    the permission. A re-run of run 51968675142 settles the second.
 
 ## Context
 
@@ -96,7 +116,9 @@ A pull-request requirement doesn't skip the write. Such a requirement is a
 accepts a direct write under it from an actor on its bypass list, and the
 workflow doesn't read that list. So it attempts the fast-forward, or the
 fallback below, and GitHub decides. A failed write fails the run with a
-diagnosis. It names the requirement as the likely cause. If it's the cause,
+diagnosis. It names the requirement as the likely cause, unless GitHub's
+response names a missing `workflows` permission: then the diagnosis names that
+instead ([#671](https://github.com/nolte/gh-plumbing/issues/671)). If the requirement is the cause,
 add the token's actor to the bypass list, relax the requirement, or stop
 refreshing the branch. The diagnosis also quotes the response, because a merge
 conflict, a moved target or a network error fails the write as well. When the
@@ -218,6 +240,16 @@ require no linear history, and never resets. When GitHub rejects that merge, or
 a ruleset requires linear history, the run fails and names the likely cause and
 what the caller can do about it. A target brought back onto the release history
 fast-forwards again, unless a requirement forbids direct writes to it.
+
+A release that adds or changes a file under `.github/workflows/` moves by push
+only with a token that holds the App's `workflows` permission
+([#671](https://github.com/nolte/gh-plumbing/issues/671)). A caller that passes only
+`GITHUB_TOKEN` can't push such a release: that token can never hold the
+permission. The App holds it since 2026-12-29, and every other reusable that
+mints the App token requests a fixed set without it, see the
+[setup](../portfolio-app/setup.md). The merge path moved workflow files without
+the permission in one measured run. Whether that holds in general isn't
+established.
 
 A target refreshed by a merge stays diverged: the merge commit never reaches
 `develop`, so every later release takes the merge path again. Refusing the
