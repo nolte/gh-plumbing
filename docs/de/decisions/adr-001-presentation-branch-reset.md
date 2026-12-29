@@ -59,8 +59,8 @@
     eine Datei unter `.github/workflows/` anlegt oder ändert, von einem
     App-Token ohne die `workflows`-Berechtigung ab. Die Portfolio-App hält
     deshalb `Workflows: Read and write`, siehe das
-    [Setup](../portfolio-app/setup.md), und nur das Token dieses Workflows
-    trägt sie. `GITHUB_TOKEN` kann sie nie halten. Gemessen an
+    [Setup](../portfolio-app/setup.md), und unter den Reusables dieses
+    Releases fordert nur das Token dieses Workflows sie an. `GITHUB_TOKEN` kann sie nie halten. Gemessen an
     `nolte/claude-goose`, Run 51968675142, `v0.1.0` mit dem Reusable auf
     `v3.0.0`: Das Release enthielt sechs Workflow-Dateien, und GitHub
     antwortete mit `GH013`. Die Antwort lautete

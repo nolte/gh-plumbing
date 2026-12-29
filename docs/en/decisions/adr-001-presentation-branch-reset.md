@@ -54,8 +54,8 @@
     reset are pushes. GitHub refuses a push that creates or updates a file
     under `.github/workflows/` from an App token without the `workflows`
     permission. The portfolio App therefore holds `Workflows: Read and write`,
-    see the [setup](../portfolio-app/setup.md), and only this workflow's token
-    carries it. `GITHUB_TOKEN` can never hold it. Measured on
+    see the [setup](../portfolio-app/setup.md), and among the reusable workflows of
+    this release only this workflow's token requests it. `GITHUB_TOKEN` can never hold it. Measured on
     `nolte/claude-goose`, run 51968675142, `v0.1.0` with the reusable at
     `v3.0.0`: the release carried six workflow files, and GitHub answered
     `GH013`. The response read

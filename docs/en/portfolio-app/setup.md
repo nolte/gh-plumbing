@@ -60,7 +60,7 @@ permissions**:
 | `Pull requests` | `Read and write` | `pascalgn/automerge-action` reads and merges PRs |
 | `Issues` | `Read and write` | Automatically close issues referenced via `Closes #N` / `Fixes #N` / `Resolves #N` in the PR body when the App squash-merges. GitHub only honours these closing references when the merging actor has `Issues: write`; without this scope the references parse correctly into `closingIssuesReferences` but the close never fires (observed end-to-end on #357 / #358). |
 | `Actions` | `Read-only` | `release-publish` reads `gh run list` for the post-publish cascade sanity check |
-| `Workflows` | `Read and write` | `release-cd-refresh-master` moves a release onto the presentation branch with `git push`. GitHub refuses a push that creates or updates a file under `.github/workflows/` from an App token without this permission ([#671](https://github.com/nolte/gh-plumbing/issues/671)). `GITHUB_TOKEN` can never hold it. Only that job's token carries the permission, see [which job receives which permission](#which-job-receives-which-permission). |
+| `Workflows` | `Read and write` | `release-cd-refresh-master` moves a release onto the presentation branch with `git push`. GitHub refuses a push that creates or updates a file under `.github/workflows/` from an App token without this permission ([#671](https://github.com/nolte/gh-plumbing/issues/671)). `GITHUB_TOKEN` can never hold it. Among the reusable workflows of this release, only that job's token requests the permission, see [which job receives which permission](#which-job-receives-which-permission). |
 | `Metadata` | `Read-only` | Mandatory baseline (GitHub sets this automatically and won't let you disable it) |
 
 Leave **every other Repository permission** on `No access`, in

@@ -34,7 +34,7 @@ def mint_sites(directory: pathlib.Path) -> list[tuple[str, str, dict]]:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for job_id, job in (doc.get("jobs") or {}).items():
             for index, step in enumerate(job.get("steps") or []):
-                if str(step.get("uses", "")).split("@")[0].lower() == ACTION:
+                if str(step.get("uses", "")).split("@")[0].strip().rstrip("/").lower() == ACTION:
                     name = step.get("name") or f"{job_id}, step {index + 1}"
                     # Input names are case-insensitive to the runner.
                     sites.append((path.name, name, {k.lower(): v for k, v in (step.get("with") or {}).items()}))
