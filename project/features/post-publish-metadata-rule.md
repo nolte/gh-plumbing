@@ -1,7 +1,7 @@
 ---
 id: F-4
 title: Best-practices rule against post-publish release rewrites
-status: ready
+status: in_progress
 roadmap_item: R-4
 sprint: 4
 created: 2026-11-15
