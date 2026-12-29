@@ -23,6 +23,7 @@ the workflow file, so the wiring between the steps is the file's own.
 
 from __future__ import annotations
 
+import html
 import pathlib
 import re
 import shutil
@@ -695,6 +696,77 @@ def test_a_rejected_create_is_diagnosed(job, repos):
     [line] = commands(r["refuse"])
     assert f"the push that creates the target failed. {RERUN}" in line
     assert "merge conflict" not in line, "a create push cannot conflict"
+
+
+# What git printed for the refused push in nolte/claude-goose run 51968675142
+# (#671), target branch renamed to master.
+WORKFLOWS_REFUSAL = """\
+remote: error: GH013: Repository rule violations found for refs/heads/master.
+remote: Review all repository rules at https://github.com/nolte/claude-goose/rules?ref=refs%2Fheads%2Fmaster
+remote:
+remote: - refusing to allow a GitHub App to create or update workflow `.github/workflows/automerge.yml` without \
+`workflows` permission
+remote:
+To https://github.com/nolte/claude-goose
+ ! [remote rejected] cb4cf07040e50b4632617c9fd5cc76ee43b38596 -> master (push declined due to repository rule violations)
+error: failed to push some refs to 'https://github.com/nolte/claude-goose'"""
+
+
+def refusal_texts(r) -> tuple[str, str]:
+    """The refusal's one error line and its step summary, the summary as rendered text."""
+    assert r["refresh"].returncode == 0 and commands(r["refresh"]) == [], "no raw git failure ends the run"
+    assert r["refuse"].returncode == 1
+    [line] = commands(r["refuse"])
+    return line, html.unescape(r["summary"])
+
+
+@pytest.mark.parametrize("env, target, what", [
+    # The claude-goose case: a readable pull_request ruleset rule.
+    ({"STUB_RULES": PR_RULE}, "ancestor", "the fast-forward push"),
+    ({"STUB_PROT": REVIEWS, "STUB_PROT_EXIT": "0"}, "ancestor", "the fast-forward push"),
+    ({"STUB_RULES": PR_RULE, "STUB_PROT": REVIEWS, "STUB_PROT_EXIT": "0"}, "ancestor", "the fast-forward push"),
+    # No requirement read: classic, the rules, both or nothing unread.
+    ({}, "ancestor", "the fast-forward push"),
+    ({"STUB_BRANCH": '{"protected":false}', "STUB_RULES_EXIT": "1"}, "ancestor", "the fast-forward push"),
+    ({"STUB_RULES_EXIT": "1"}, "ancestor", "the fast-forward push"),
+    ({"STUB_BRANCH": '{"protected":false}'}, "ancestor", "the fast-forward push"),
+    ({"STUB_RULES": PR_RULE}, "missing", "the push that creates the target"),
+    ({"STUB_RULES": PR_RULE, "STUB_PROT": LINEAR_FORCE, "STUB_PROT_EXIT": "0"}, "diverged", "the reset push"),
+])
+def test_a_refusal_for_the_workflows_permission_names_it_as_the_cause(job, repos, env, target, what):
+    # #671: the response states the cause, so it outranks whatever the
+    # strategy step read or could not read.
+    if target == "missing":
+        git(repos["origin"], "update-ref", "-d", "refs/heads/master")
+    elif target == "diverged":
+        repos["diverge"]()
+    r = job({**env, "STUB_PUSH_FAIL": WORKFLOWS_REFUSAL})
+    line, summary = refusal_texts(r)
+    assert line.startswith(f"::error::Could not confirm the refresh of 'master' to v1.0.0: {what} failed. {RERUN}"
+                           "GitHub refused the write because this workflow's token lacks the `workflows` permission")
+    assert line.endswith("Response: " + WORKFLOWS_REFUSAL.replace("\n", " | ")), "the response is still quoted"
+    for text in (line, summary):
+        assert "lacks the `workflows` permission" in text
+        assert "`Workflows: Read and write`" in text and "docs/en/portfolio-app/setup.md" in text
+        assert "`GITHUB_TOKEN` can never hold this permission" in text
+        assert "stop refreshing this branch and point consumers at the release tag" in text
+        assert "may not name every obstacle" in text
+        for other in ("pull_request", "pull request", "bypass", "likely cause", "could not be read"):
+            assert other not in text
+
+
+@pytest.mark.parametrize("response", [
+    # The same refusal without the phrase, and near misses of it.
+    "refusing to allow a GitHub App to create or update workflow `.github/workflows/automerge.yml`",
+    "without workflows permission",
+    "without `contents` permission",
+])
+def test_a_refusal_without_the_workflows_phrase_keeps_the_pull_request_reason(job, response):
+    line, summary = refusal_texts(job({"STUB_RULES": PR_RULE, "STUB_PUSH_FAIL": response}))
+    for text in (line, summary):
+        assert "The likely cause is the target's `pull_request` ruleset rule" in text
+        assert "Part of the target's protection could not be read with this token" in text
+        assert "lacks the `workflows` permission" not in text and "Workflows: Read and write" not in text
 
 
 def test_a_merge_conflict_under_a_pull_request_rule_is_not_blamed_on_the_rule(job, repos):

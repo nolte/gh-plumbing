@@ -60,18 +60,83 @@ permissions**:
 | `Pull requests` | `Read and write` | `pascalgn/automerge-action` reads and merges PRs |
 | `Issues` | `Read and write` | Automatically close issues referenced via `Closes #N` / `Fixes #N` / `Resolves #N` in the PR body when the App squash-merges. GitHub only honours these closing references when the merging actor has `Issues: write`; without this scope the references parse correctly into `closingIssuesReferences` but the close never fires (observed end-to-end on #357 / #358). |
 | `Actions` | `Read-only` | `release-publish` reads `gh run list` for the post-publish cascade sanity check |
+| `Workflows` | `Read and write` | `release-cd-refresh-master` moves a release onto the presentation branch with `git push`. GitHub refuses a push that creates or updates a file under `.github/workflows/` from an App token without this permission ([#671](https://github.com/nolte/gh-plumbing/issues/671)). `GITHUB_TOKEN` can never hold it. Among the reusable workflows of this release, only that job's token requests the permission, see [which job receives which permission](#which-job-receives-which-permission). |
 | `Metadata` | `Read-only` | Mandatory baseline (GitHub sets this automatically and won't let you disable it) |
 
 Leave **every other Repository permission** on `No access`, in
-particular the two that look related but aren't:
+particular the one that looks related but isn't:
 
 | Permission | Setting | Reason to skip |
 |---|---|---|
 | `Administration` | `No access` | The Probot Settings App owns repository configuration. Granting this here adds attack surface for no gain. |
-| `Workflows` | `No access` | Would let the App rewrite `.github/workflows/*.yaml`. The use case in this repository merges branches and releases, not workflow files. Add later only if a future reusable needs it. |
 
 Leave **all Organization permissions** and **all Account permissions**
 on `No access`. The App's work is repository-scoped.
+
+### Which job receives which permission
+
+A release can add or change workflow files. `reusable-release-cd-refresh-master.yml`
+moves such a release onto the presentation branch with `git push`: it
+creates the branch, fast-forwards it or resets it. GitHub accepts that
+push only from a token that holds `Workflows: Read and write`.
+
+!!! note "Measured on `nolte/claude-goose`"
+    Run 51968675142 propagated `v0.1.0` with the reusable at `v3.0.0`.
+    The release carried six workflow files. GitHub answered the push
+    with `GH013` and this line, and the target didn't move:
+
+    ```text
+    refusing to allow a GitHub App to create or update workflow `.github/workflows/automerge.yml` without `workflows` permission
+    ```
+
+    The `/merges` API moved workflow files without the permission, in
+    this repository's run 51946184067 for `v3.1.0`. Whether `/merges`
+    is exempt in general isn't established.
+
+Every other reusable that mints the App token asks for a fixed set, so
+the `workflows` permission reaches only the propagation job. These five
+request exactly `contents: write`, `pull-requests: write`,
+`issues: write` and `actions: read`:
+
+- `reusable-automerge.yaml`
+- `reusable-release-drafter.yml`
+- `reusable-release-publish.yml`
+- `reusable-mkdocs.yaml`
+- `reusable-branch-protection-audit.yaml`
+
+That has three consequences:
+
+1. **The App must hold all four permissions.** If one is missing, the
+   mint fails. The first four jobs then fall back to `secrets.token`
+   and run without the App identity. The audit job fails outright.
+2. **An older pin isn't narrowed.** A consumer pinned to a release from
+   before [#671](https://github.com/nolte/gh-plumbing/issues/671) mints
+   a token with every permission the App holds, `workflows` included.
+   That lasts until the consumer bumps its pin.
+3. **The propagation's mint has no fixed set, on purpose.** Its token
+   gets every permission the installation holds. The mint therefore
+   works before and after the App receives `workflows`.
+
+### Adding `Workflows` to an App that's already registered
+
+An App registered before
+[#671](https://github.com/nolte/gh-plumbing/issues/671) has `Workflows`
+on `No access`. Change it in two steps:
+
+1. In the App's settings, open **Permissions & events**, set
+   **Repository permissions → Workflows** to `Read and write` and save.
+2. Accept the permission request on the App's installation. Until
+   then, the installation keeps the old permissions and the tokens it
+   issues lack `workflows`.
+
+Do both before a consumer relies on the propagation of a release that
+carries workflow files. Without the permission the push fails, and the
+run's diagnosis names the missing `workflows` permission as the cause.
+
+Whether the permission is enough for `nolte/claude-goose` isn't
+established: its target also carries a ruleset, and nobody has measured
+whether the App's bypass there suffices. A re-run of run 51968675142
+settles it.
 
 ### Identifying and authorizing users
 
@@ -256,7 +321,7 @@ If a cascade still fails to fire, check:
 | Routine annual rotation | Generate a new private key on the App page, update `PORTFOLIO_APP_PRIVATE_KEY` in every consumer (or at organisation level once if organisation-scoped), delete the old key from the App. |
 | Suspected key leak | Revoke the leaked key immediately from the App settings, generate a new one, distribute the same day. App ID stays unchanged. |
 | App-ID rotation | Never needed because App IDs are immutable. |
-| Permission scope change | Edit the App's permissions; existing installation tokens with old permissions continue to work for their time-to-live (≤ 1 h), then renew with new scope. |
+| Permission scope change | Edit the App's permissions and accept the request on the installation; existing installation tokens with old permissions continue to work for their time-to-live (≤ 1 h), then renew with new scope. |
 
 ---
 

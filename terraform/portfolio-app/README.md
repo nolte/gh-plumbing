@@ -93,8 +93,11 @@ Before `terraform apply`:
 1. The portfolio App carries the permissions listed in
    `docs/en/portfolio-app/setup.md` §Permissions the app requires:
    `Contents: Read and write`, `Pull requests: Read and write`,
-   `Issues: Read and write`, `Actions: Read-only`, plus the implicit
-   `Metadata: Read-only` baseline. `Issues: Read and write` is what
+   `Issues: Read and write`, `Actions: Read-only`,
+   `Workflows: Read and write`, plus the implicit
+   `Metadata: Read-only` baseline. `Workflows: Read and write` lets the
+   release propagation push a release that carries workflow files
+   (#671). `Issues: Read and write` is what
    lets an App-driven squash-merge automatically close issues referenced
    via `Closes #N` in the PR body; without it the merge succeeds but the
    issue stays `OPEN`. The Terraform module doesn't manage App

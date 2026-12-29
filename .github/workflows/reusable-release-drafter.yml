@@ -87,6 +87,12 @@ jobs:
         with:
           app-id: ${{ inputs.app-id }}
           private-key: ${{ secrets.app-private-key }}
+          # Pinned to the set the App held before #671, so its `workflows`
+          # permission never reaches this job.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-actions: read
 
       # Capture the release-skill-layer project-context block from the current
       # open draft, if any, before release-drafter regenerates the body.
