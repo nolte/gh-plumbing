@@ -102,6 +102,10 @@ P1 → P2, P3
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| Duplicate and `<<` keys pass the guard | diff review @ 960869b | fixed directly | `categories: []` before `branches:`: guard exit 0, both bundles exit 1 | |
+| Keys v8.0.0 drops widen a condition to every pull request | diff review @ 960869b | fixed directly | `exclude-labels` for `labels` in pre-exclude: `* No changes` | |
+| Guard prints file text unmasked | security review @ 960869b | fixed directly | label with a newline | |
+| Three nits (top-level keys, one message, two untested keys) | diff review @ 1723df9 | dismissed | no effect on a valid file; the docstring states the limit | |
 
 ## Dispatch log
 2026-12-30 P1 dispatched to nolte-engineering:fullstack-developer — done, `68f0f5e`
