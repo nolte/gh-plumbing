@@ -1,12 +1,12 @@
 ---
 id: F-10
 title: Lexer core of the masking guard
-status: draft
+status: ready
 roadmap_item: R-6
-sprint: null
+sprint: 5
 created: 2026-12-30
 ended: null
-verifies_sprint_value: null
+verifies_sprint_value: acceptance-3
 consistency_check:
   performed_at: 2026-12-30
   agent_version: feature-consistency-reviewer@4495adf

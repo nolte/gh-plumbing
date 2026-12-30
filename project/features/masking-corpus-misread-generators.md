@@ -1,9 +1,9 @@
 ---
 id: F-9
 title: Corpus generators for the known `nested_walk` misreads
-status: draft
+status: ready
 roadmap_item: R-6
-sprint: null
+sprint: 5
 created: 2026-12-30
 ended: null
 verifies_sprint_value: null
