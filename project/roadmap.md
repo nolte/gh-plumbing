@@ -129,7 +129,7 @@ id: R-6
 title: One shared shell lexer for the workflow-command masking guard
 detail: fine
 outcomes: [O-4]
-target_sprint: 3
+target_sprint: 5
 mvp: false
 status: active
 ```
@@ -146,8 +146,9 @@ and acceptance criteria: #641.
 
 Features:
 
-- [ ] Step 0: differential harness for two guards, no guard change
-- [ ] Step 0: plan gaps closed (reader assignment, pinned baseline, check of `nested_walk` against bash)
+- [x] Step 0: differential harness for two guards, no guard change
+- [x] Step 0: plan gaps closed (reader assignment, pinned baseline, check of `nested_walk` against bash)
+- [ ] Before step 1: corpus generators for the known `nested_walk` misreads, no guard change
 - [ ] Step 1: lexer core `lex` and `Lexed`, the `nested_walk` family as views
 - [ ] Step 2: `open_at_end`, `ansi_escapes_blanked` and `_ansi_close` on the lexer
 - [ ] Step 3: the `context_walk` family on the lexer

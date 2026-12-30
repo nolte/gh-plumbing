@@ -1,9 +1,9 @@
 ---
 id: F-9
 title: Corpus generators for the known `nested_walk` misreads
-status: draft
+status: ready
 roadmap_item: R-6
-sprint: null
+sprint: 5
 created: 2026-12-30
 ended: null
 verifies_sprint_value: null
@@ -51,6 +51,10 @@ consistency_check:
       target: spec/project/feature/en.md
       resolution: proceed
       evidence: "feature/en.md:64 (atomic criteria) against acceptance-6 (three statements in one read of the plan); :66 (user-visible) against acceptance-5"
+    - kind: drift
+      target: project/plans/masking-guard-shared-lexer.md
+      resolution: proceed
+      evidence: "re-run of 2026-12-30, feature-consistency-reviewer@41d43b6: acceptance-3 ('the reference for steps 1 to 11') against plan:455 (each step adds the forms it reads differently to the corpus) and masking_corpus.py:435-442 (one random stream per seed)"
 ---
 
 ## Description
@@ -81,7 +85,7 @@ commit every later step compares against anew.
 
 - [ ] **acceptance-1** For each of the five P1 seeds (548, 5501, 5502, 5731, 5901) at 20000 bodies, the corpus contains at least one substitution of each of five forms: `case` as its first command after an assignment, with an `esac` behind it; the same without an `esac`; `case` as its first command after a redirect; `case` as its first command whose `in` is followed directly by `esac)`; and a double-quoted backtick with `\"` inside.
 - [ ] **acceptance-2** `python3 scripts/tests/masking_differential.py ends` over the five P1 seeds lists at least one generated text of each of the five forms among its differing ends.
-- [ ] **acceptance-3** The plan's table under "Substitution ends against bash" carries the counts of that run (bodies, unique texts, substitutions, differing ends per class) in a column of its own, as the reference for steps 1 to 11, beside the counts of 2026-12-25, which stay.
+- [ ] **acceptance-3** The plan's table under "Substitution ends against bash" carries the counts of that run (bodies, unique texts, substitutions, differing ends per class) in a column of its own, as the reference for step 1 and for every later step until one changes the corpus, beside the counts of 2026-12-25, which stay.
 - [ ] **acceptance-4** The corpus run reports no accepted body that prints the value without a known gap and no body without an end, for seed 548 at 2000 bodies and for each of the five P1 seeds at 20000. A false accept the new forms uncover has an entry in `GAPS` named for its issue.
 - [ ] **acceptance-5** `scripts/workflow_command_masking.py` equals its content at the comparison baseline the plan names (acceptance-7).
 - [ ] **acceptance-6** The plan states question 4 as decided in each of five sections (Can an existing reader be promoted?; Substitution ends against bash; Step 0; Step 3; Open questions): `nested_walk` stays the base of the lexer, the generators for the known misreads come before step 1, and their fix stays in step 3, not before step 2. No sentence of the plan still says that the corpus generates none of these forms.
@@ -190,6 +194,19 @@ in one read of the plan, as F-8 acceptance-2 did, and acceptance-5 is a scope
 boundary, not a behaviour. The hooks use a colon and a semicolon where the spec
 shows em dashes, as F-7 and F-8 do, because Vale refuses the dashes.
 Resolution: proceed.
+
+**2026-12-30, re-run of the check (`feature-consistency-reviewer@41d43b6`).** The
+feature moves into sprint 5, and the wording that the notes above mark as not
+reviewed again is now reviewed. No new overlap or duplication. The roadmap has
+an entry for this feature since the same change, so the note above that says it
+has none describes the state before.
+
+**Drift: the new counts don't last until step 11.** Established: each step of
+the plan adds the forms it reads differently to the corpus (plan, line 455),
+and a new generator changes every body of every seed
+(`masking_corpus.py:435-442`). acceptance-3 now calls the column the reference
+for step 1 and for later steps until one changes the corpus. Resolution:
+proceed.
 
 ## Risks
 
