@@ -285,14 +285,17 @@ def setup_order_findings(document: object) -> list[str]:
     if not isinstance(document, dict):
         return []
     # A composite action can't tell what its caller checked out before, so a
-    # setup-trivy step in one counts as coming after a checkout.
+    # setup-trivy step in one counts as coming after a checkout. The other way
+    # round, a step that runs a local action counts as a checkout: that action
+    # may run one, and is itself only there after one.
     scopes = [(name, job.get("steps"), False) for name, job in (document.get("jobs") or {}).items()]
     scopes.append(("(composite)", (document.get("runs") or {}).get("steps"), True))
     findings = []
     for scope, scope_steps, checked_out in scopes:
         for number, entry in enumerate(scope_steps or [], 1):
-            action = cache_guard.normalise(str(entry.get("uses", "")).partition("@")[0])
-            if action == "actions/checkout":
+            uses = str(entry.get("uses", ""))
+            action = cache_guard.normalise(uses.partition("@")[0])
+            if action == "actions/checkout" or uses.startswith("./"):
                 checked_out = True
             elif action == "aquasecurity/setup-trivy" and checked_out:
                 findings.append(f"{scope}, step {number}: setup-trivy after a checkout")
@@ -309,7 +312,8 @@ def test_no_workflow_installs_trivy_after_a_checkout():
     # Guard against a vacuous pass: a moved directory would check nothing.
     assert WORKFLOWS / "reusable-trivy.yaml" in texts
     assert REPO_ROOT / "actions" / "setup-vale" / "action.yml" in texts
-    found = {path.name: setup_order_findings(yaml.safe_load(text)) for path, text in texts.items()}
+    # The whole path as key: every composite action has the same file name.
+    found = {str(path.relative_to(REPO_ROOT)): setup_order_findings(yaml.safe_load(text)) for path, text in texts.items()}
     assert {name: findings for name, findings in found.items() if findings} == {}
 
 
@@ -331,6 +335,7 @@ def test_the_guard_accepts_the_setup_before_the_checkout(skip):
 @pytest.mark.parametrize("bad_steps", [
     [CHECKOUT_STEP, SETUP_STEP],
     [SETUP_STEP, CHECKOUT_STEP, SETUP_STEP],
+    [{"uses": "./actions/get-sources"}, SETUP_STEP],
     [CHECKOUT_STEP, {"uses": "AquaSecurity//Setup-Trivy@v0.3.1"}],
     [{"uses": "aquasecurity/trivy-action@v0.36.0"}],
     [scan_step()],
