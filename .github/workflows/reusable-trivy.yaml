@@ -2,6 +2,16 @@ name: Reusable — Trivy Security Scan
 
 on:
   workflow_call:
+    inputs:
+      fail-on-findings:
+        description: |
+          Fail the job when the tree holds a critical finding: a vulnerability
+          of severity CRITICAL with a fixed version available, or a critical
+          secret. Off by default, so findings only reach the Security tab. The
+          repository's `.trivyignore` exempts a finding.
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -43,8 +53,9 @@ jobs:
       # its branch lives in this repository, so it is skipped too. Skipped only
       # there; on push and other same-repository pull requests it runs as
       # before. On a skipped pull request the scan above still runs, but its
-      # findings don't reach the Security tab. The job doesn't fail on
-      # findings either way -- the scan sets no `exit-code`, and it never has.
+      # findings don't reach the Security tab. Neither the scan nor the upload
+      # fails the job on findings; only the last step does, when the caller
+      # sets `fail-on-findings`.
       - name: Upload Trivy scan results to GitHub Security tab
         if: >-
           github.event_name != 'pull_request' ||
@@ -53,3 +64,51 @@ jobs:
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: 'trivy-results.sarif'
+
+      # A second scan, not an `exit-code` on the first: for SARIF the action
+      # drops the `severity` setting, so the first scan would fail on findings
+      # of every severity (#682). It runs after the upload, so a red job has
+      # still delivered its results, and on fork and Dependabot pull requests
+      # too, where the upload is skipped.
+      - name: Fail on fixable critical findings
+        if: ${{ inputs.fail-on-findings }}
+        run: |
+          set -euo pipefail
+
+          # Trivy scans every text file in the tree for secrets, its own report
+          # included, and that quotes advisory texts. It is uploaded by now.
+          rm -f trivy-results.sarif
+
+          # trivy-action left `trivy` on PATH and its database in the
+          # workspace; `--skip-db-update` makes this scan judge by the same one.
+          # Trivy exits 1 on its own errors, hence 10 for findings. `--output`
+          # keeps a caller's trivy.yaml from sending the report elsewhere.
+          report="${RUNNER_TEMP}/trivy-report"
+          log="${RUNNER_TEMP}/trivy.log"
+          status=0
+          trivy fs --cache-dir "${GITHUB_WORKSPACE}/.cache/trivy" --skip-db-update \
+            --severity CRITICAL --ignore-unfixed --exit-code 10 --format table --output "$report" \
+            . > "$log" 2>&1 || status=$?
+
+          # File names and code lines are repository content. Tabs and carriage
+          # returns become spaces, other control characters and `##[` are
+          # defused and every line starts with a literal, so none of it can
+          # start a workflow command.
+          jq -Rr '"trivy: " + (gsub("\\s"; " ") | gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?["))' "$log"
+          # Without a report nothing was scanned, whatever the exit code says.
+          [[ -f "$report" ]] || status=failed
+          case "$status" in
+            0|10) jq -Rr '"trivy: " + (gsub("\\s"; " ") | gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?["))' "$report" ;;
+          esac
+
+          case "$status" in
+            0) echo "No fixable critical finding." ;;
+            10)
+              echo "::error title=Trivy::Critical findings; the job log lists them. Update the dependency or remove and revoke the secret; .trivyignore exempts a finding that can't be fixed yet."
+              exit 1
+              ;;
+            *)
+              echo "::error title=Trivy::Trivy could not scan the repository, so critical findings are unknown; see its message in the job log."
+              exit 1
+              ;;
+          esac
