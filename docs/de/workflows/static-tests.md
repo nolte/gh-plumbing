@@ -16,7 +16,7 @@ on:
 
 jobs:
   static:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<full-commit-sha> # <release-tag>
 ```
 
 !!! tip "Erforderlicher Status-Check"
@@ -46,7 +46,7 @@ jobs:
     permissions:
       contents: read
       statuses: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-fork-guard.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-fork-guard.yaml@<full-commit-sha> # <release-tag>
 ```
 
 Der Workflow meldet sein Ergebnis als Commit-Status `fork-guard`, und diesen Status verlangst du als Kontext. Der Check schlägt fehl, wenn der Pull-Request aus einem Fork stammt und einen geschützten Pfad hinzufügt, ändert, entfernt oder umbenennt. Standardmäßig sind das `.github/*`, `scripts/*`, `actions/*`, das Taskfile und `taskfiles/*`, `.pre-commit-config.yaml`, jede `requirements*.txt`, die Konfigurationsdateien von pytest und coverage sowie `mkdocs.yml`. Mit `protected-paths` ersetzt du die Liste. Jede Zeile ist ein Bash-Muster, und `*` passt auch auf `/`. Ein Pull-Request aus einem Branch desselben Repositorys besteht den Check. Um eine berechtigte Fork-Änderung an einem geschützten Pfad zu übernehmen, pusht ein Maintainer sie erneut auf einen Branch des Repositorys.
@@ -94,7 +94,7 @@ Das Token gehört zu einer eigenen Docker ID, die nur die CI nutzt (ein Bot-Kont
 ```yaml title=".github/workflows/build-static-tests.yaml"
 jobs:
   static:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<full-commit-sha> # <release-tag>
     with:
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
@@ -112,6 +112,46 @@ jobs:
 
 ---
 
+## Workflow-Lint
+
+`reusable-actionlint.yaml` führt zwei Prüfungen auf den Workflow-Dateien des aufrufenden Repositorys aus. [`actionlint`](https://github.com/rhysd/actionlint) meldet ungültige Workflow-Dateien. Die Digest-Prüfung lehnt danach jede externe `uses:`-Referenz ab, die nicht auf einen 40-stelligen Commit-Digest gepinnt ist. Sie läuft auch, wenn `actionlint` fehlgeschlagen ist, ein Lauf zeigt also die Befunde beider. Der Workflow braucht nur `contents: read`.
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  actionlint:
+    permissions:
+      contents: read
+    uses: nolte/gh-plumbing/.github/workflows/reusable-actionlint.yaml@<full-commit-sha> # <release-tag>
+```
+
+### Digest-Prüfung
+
+Die Prüfung liest die versionierten Dateien `.github/workflows/*.yml` und `*.yaml` in der Wurzel des Repositorys und jede versionierte Datei, die genau `action.yml` oder `action.yaml` heißt. Sie schlägt bei einem Tag, einem Branch oder einem gekürzten Digest fehl, bei Actions wie bei Reusable Workflows, und nennt Datei und Zeile. Für `actions/*`, `github/*` und `nolte/*` gibt es keine Ausnahme. Lokale `./`-Referenzen bestehen.
+
+Kein Input, keine `zizmor`-Konfiguration, kein Ignore-Kommentar und kein `.gitignore`-Eintrag nimmt eine Referenz aus. `fail_level` und `actionlint_flags` erreichen nur `actionlint`.
+
+Um einen Befund zu beheben, pinnst du den Commit, auf den der Tag zeigt, und nennst den Tag in einem Kommentar dahinter. Renovate liest den Kommentar und aktualisiert beides:
+
+```yaml
+# abgelehnt
+- uses: actions/checkout@<release-tag>
+# akzeptiert
+- uses: actions/checkout@<full-commit-sha> # <release-tag>
+```
+
+`git ls-remote https://github.com/actions/checkout '<release-tag>' '<release-tag>^{}'` gibt den Digest aus. Erscheinen zwei Zeilen, nimm die, die auf `^{}` endet.
+
+!!! warning "Was die Prüfung nicht abdeckt"
+    Die Prüfung liest keine Submodule und überspringt `docker://`-Referenzen. Sie schaut auch nicht in Actions von Dritten hinein: Eine Action, die du per Digest pinnst, kann selbst eine andere Action per Tag aufrufen. Eine Referenz mit zwei `@`-Zeichen, etwa `owner/action@<release-tag>@<full-commit-sha>`, besteht, weil `zizmor` nur den Text nach dem letzten liest. Ein Pull-Request kann außerdem den aufrufenden Workflow selbst ändern, zum Beispiel dessen Pin oder den ganzen Job.
+
+!!! info "Eine Datei, die die Prüfung nicht lesen kann, lässt den Job fehlschlagen"
+    Kann [`zizmor`](https://docs.zizmor.sh/) eine Workflow- oder Action-Datei nicht lesen, schlägt der Job mit `zizmor could not check the workflow and action files` fehl, statt die Datei zu überspringen. Benenne eine Datei namens `action.yml` oder `action.yaml`, die keine GitHub-Action ist, um oder verschiebe sie, und sorge dafür, dass jede Workflow-Datei gültiges YAML ist, das GitHub akzeptiert.
+
+!!! info "Was der Job braucht"
+    Der Job installiert `zizmor` in einer festen Version von PyPI und prüft die Prüfsumme. Er braucht Zugriff auf PyPI und einen x86_64-Linux-Runner, den der Workflow selbst wählt. Ein Ausfall von PyPI färbt den Job rot.
+
+---
+
 ## Shell-Lint
 
 `reusable-shellcheck.yaml` prüft Shell-Skripte mit [ShellCheck](https://www.shellcheck.net/). Der Workflow installiert ein festgelegtes ShellCheck-Release und prüft dessen Prüfsumme, bevor er es ausführt; die Version ändert sich also nur mit einem Release dieses Repositorys. Er prüft jede passende Datei, nicht nur die in einem Pull-Request geänderten, und meldet jeden Befund als Annotation: als Fehler, als Warnung oder, für die Stufen `info` und `style`, als Hinweis. Er braucht nur `contents: read` und schreibt nichts in den Pull-Request.
@@ -121,7 +161,7 @@ jobs:
   shellcheck:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<full-commit-sha> # <release-tag>
 ```
 
 | Input | Standard | Zweck |
@@ -142,12 +182,12 @@ jobs:
   shellcheck:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-shellcheck.yaml@<full-commit-sha> # <release-tag>
   publish:
     needs: shellcheck
     permissions:
       contents: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-release-publish.yml@<full-commit-sha> # <release-tag>
 ```
 
 !!! info "Skripte in Workflow-Dateien"
@@ -171,7 +211,7 @@ jobs:
   terraform-checks:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-terraform-checks.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-terraform-checks.yaml@<full-commit-sha> # <release-tag>
     with:
       working_directory: terraform/my-module
 ```
@@ -199,7 +239,7 @@ jobs:
   tflint:
     permissions:
       contents: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-tf-lint.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-tf-lint.yaml@<full-commit-sha> # <release-tag>
     secrets:
       token: ${{ secrets.GITHUB_TOKEN }}
 ```

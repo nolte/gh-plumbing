@@ -28,7 +28,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-    uses: nolte/gh-plumbing/.github/workflows/reusable-pr-lint.yaml@<tag-or-commit-sha>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-pr-lint.yaml@<full-commit-sha> # <release-tag>
     with:
       spec-anchor: false
 ```

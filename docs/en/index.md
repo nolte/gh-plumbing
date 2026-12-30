@@ -63,7 +63,7 @@
     ```yaml
     jobs:
       static:
-        uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<tag>
+        uses: nolte/gh-plumbing/.github/workflows/reusable-pre-commit.yaml@<full-commit-sha> # <release-tag>
     ```
 
 === "Probot `_extends`"
@@ -82,6 +82,6 @@
     ```
 
 !!! tip "Pinning strategy"
-    - **Reusable workflows:** `@develop` for latest, `@vX.Y.Z` for reproducibility, `@master` for the latest published release.
+    - **Reusable workflows:** pin the 40-character commit digest of a release with its tag in a trailing comment, `@<full-commit-sha> # <release-tag>`. Don't reference a branch or a bare tag.
     - **Probot `_extends`:** no pin possible—always resolves from the default branch (`develop`). See [Probot → Settings → Versioning](probot/settings.md#versioning-drift-and-the-_extends-contract).
     - **Renovate preset:** append `#vX.Y.Z` (note: `#`, not `@`) to pin to a release tag.

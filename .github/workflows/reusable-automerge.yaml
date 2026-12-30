@@ -53,6 +53,12 @@ jobs:
         with:
           app-id: ${{ inputs.app-id }}
           private-key: ${{ secrets.app-private-key }}
+          # Pinned to the set the App held before #671, so its `workflows`
+          # permission never reaches this job.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-actions: read
 
       - name: automerge
         uses: pascalgn/automerge-action@7961b8b5eec56cc088c140b56d864285eabd3f67 # v0.16.4

@@ -16,7 +16,7 @@ Keiner der beiden Workflows persistiert das Checkout-Token (`persist-credentials
 ```yaml title=".github/workflows/coverage.yaml"
 jobs:
   coverage:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-python-coverage.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-python-coverage.yaml@<full-commit-sha> # <release-tag>
     with:
       coverage-source: my_package
       fail-under: 80
@@ -32,7 +32,7 @@ jobs:
 ```yaml title=".github/workflows/coverage.yaml"
 jobs:
   coverage:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-nodejs-coverage.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-nodejs-coverage.yaml@<full-commit-sha> # <release-tag>
     with:
       fail-under: 80
 ```

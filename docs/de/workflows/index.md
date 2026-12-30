@@ -3,14 +3,21 @@
 Wiederverwendbare GitHub-Actions-Workflows liegen unter `.github/workflows/reusable-*.y{a}ml`. Konsumenten referenzieren sie über:
 
 ```yaml
-uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<tag>
+uses: nolte/gh-plumbing/.github/workflows/reusable-<name>.yaml@<full-commit-sha> # <release-tag>
 ```
 
-!!! warning "`<tag>` durch einen Release-Tag ersetzen, niemals `@develop`"
+!!! warning "Den Commit-Digest eines Releases pinnen, niemals `@develop` oder einen bloßen Tag"
 
-    `<tag>` ist bewusst ein Platzhalter. Wähle eine Version auf der
-    [Releases-Seite](https://github.com/nolte/gh-plumbing/releases), zum
-    Beispiel `@v1.1.26`, und lass Renovate die Bumps vorschlagen.
+    `<full-commit-sha>` und `<release-tag>` sind bewusst Platzhalter. Wähle eine
+    Version auf der [Releases-Seite](https://github.com/nolte/gh-plumbing/releases),
+    schreibe den 40-stelligen Commit-Digest ihres Tags hinter das `@` und behalte
+    den Tag im Kommentar dahinter, damit Renovate die Bumps vorschlagen kann.
+    `git ls-remote https://github.com/nolte/gh-plumbing '<release-tag>^{}' '<release-tag>'`
+    gibt den Digest aus; erscheinen zwei Zeilen, nimm die, die auf `^{}` endet.
+
+    Ein Tag lässt sich nach deinem Review auf anderen Code verschieben, ein
+    Digest nicht. `reusable-actionlint.yaml` lehnt jede Referenz ohne Digest ab,
+    siehe [Statische Tests](static-tests.md#workflow-lint).
 
     Diese Seiten zeigten früher `@develop`. Konsumenten, die der Dokumentation
     folgten, waren also *deshalb* ungepinnt. Eine Branch-Referenz löst auf das

@@ -17,7 +17,7 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 <!--td-workflows-start-->
 | Workflow                                      | description                                                                                                                                                      |
 |-----------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| ```reusable-actionlint.yaml```               | Lint every workflow file with [actionlint](https://github.com/rhysd/actionlint), the shell in its `run:` blocks included, so an invalid workflow fails the pull request instead of sitting broken on the default branch. |
+| ```reusable-actionlint.yaml```               | Lint every workflow file with [actionlint](https://github.com/rhysd/actionlint), the shell in its `run:` blocks included, so an invalid workflow fails the pull request instead of sitting broken on the default branch. Also refuse every external `uses:` reference that isn't pinned to a 40-character commit digest. |
 | ```reusable-ansible-galaxy-push.yaml```      | Publish an Ansible role to [Ansible Galaxy](https://galaxy.ansible.com/) via [robertdebock/galaxy-action](https://github.com/robertdebock/galaxy-action).        |
 | ```reusable-ansible-molecule.yaml```         | Run a [Molecule](https://molecule.readthedocs.io/) test scenario via [gofrolist/molecule-action](https://github.com/gofrolist/molecule-action).                  |
 | ```reusable-automerge.yaml```                | Auto-merge pull requests via [pascalgn/automerge-action](https://github.com/pascalgn/automerge-action).                                                          |
@@ -99,14 +99,14 @@ A repository needs its own file only to pin another Vale than the one the action
 
 ```text
 # Comment lines start with a hash.
-VALE_VERSION=3.33.1
-VALE_SHA256=72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1  vale_3.33.1_Linux_64-bit.tar.gz
+VALE_VERSION=3.33.2
+VALE_SHA256=ef04b950da574cc8eda6bc51293e49efae84026a6a8df7928a7f8ca0333af706  vale_3.33.2_Linux_64-bit.tar.gz
 ```
 
 The `VALE_SHA256` value is the `Linux_64-bit` line of `vale_<version>_checksums.txt` from the [Vale release](https://github.com/vale-cli/vale/releases), copied verbatim with its two spaces. The action refuses a line that names another version than `VALE_VERSION`. Read the checksum from the release itself, then compare it with the hash of the downloaded asset:
 
 ```sh
-v=3.33.1
+v=3.33.2
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_checksums.txt"
 grep Linux_64-bit "vale_${v}_checksums.txt"
 curl -fsSLO "https://github.com/vale-cli/vale/releases/download/v${v}/vale_${v}_Linux_64-bit.tar.gz"

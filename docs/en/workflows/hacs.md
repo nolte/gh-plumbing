@@ -16,7 +16,7 @@ on:
 
 jobs:
   hacs-validate:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-hacs-validate.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-hacs-validate.yaml@<full-commit-sha> # <release-tag>
 ```
 
 !!! tip "Custom repository vs. default store"

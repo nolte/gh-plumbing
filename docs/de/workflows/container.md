@@ -25,7 +25,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: nolte/gh-plumbing/.github/workflows/reusable-docker-publish.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-docker-publish.yaml@<full-commit-sha> # <release-tag>
     with:
       image_name: my-service
       context: "."

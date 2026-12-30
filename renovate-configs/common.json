@@ -85,6 +85,37 @@
       "groupSlug": "npm-non-major"
     },
     {
+      "description": "Group the minor and patch updates of the tool pins in a .tool-versions file into one pull request. matchFileNames rather than matchManagers, so the group takes the pins the asdf manager reads and the pins a consumer's own regex manager reads from the same file (go-task/task, jqlang/jq) alike. Eight portfolio repositories carry such a file, and three of them each kept a local group for it under a different name. Three language runtimes stay out by depName, the ones the portfolio pins (python, node, golang): a runtime minor such as Python 3.15 to 3.16 changes what the code runs on and is its own decision. The match is on exactly these three names, so another runtime (ruby, java) or a regex manager that reports a runtime under another depName joins the group until the consumer excludes it. A major update stays its own pull request. The Terraform CLI and Vale leave this group through the two groups below. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchFileNames": ["**/.tool-versions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDepNames": ["!python", "!node", "!golang"],
+      "groupName": "tool versions (non-major)",
+      "groupSlug": "tool-versions-non-major"
+    },
+    {
+      "description": "Group the minor and patch updates of Terraform providers into one pull request: the required_providers entries and the provider blocks the terraform manager reads, with the .terraform.lock.hcl entries Renovate rewrites alongside. One plan run verifies the providers of a root module together. Modules stay out, because a module bump changes the resources a plan creates. A major update stays its own pull request. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchManagers": ["terraform"],
+      "matchDepTypes": ["provider", "required_provider"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "terraform providers (non-major)",
+      "groupSlug": "terraform-providers-non-major"
+    },
+    {
+      "description": "Keep every Terraform CLI pin in lockstep. A repository typically names the CLI version more than once: required_version in a terraform block, read by the terraform manager, the terraform line of .tool-versions, read by the asdf manager, a .terraform-version file, and a version a regex manager reads from a workflow. Each proposes its own update, and merging one leaves the others behind, the same drift the pre-commit group below closes for PyPI. One group puts them on one branch; this rule stands after the .tool-versions group so the .tool-versions line joins this group instead. matchDatasources keeps the hashicorp/terraform container image out: an image bump stays its own pull request, as for every image. Minor and patch share renovate/terraform, a major goes to renovate/major-terraform. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchDatasources": ["github-releases"],
+      "matchPackageNames": ["hashicorp/terraform"],
+      "groupName": "terraform",
+      "groupSlug": "terraform"
+    },
+    {
+      "description": "Group every update of the Vale toolchain into one pull request, majors included: the Vale binary (vale-cli/vale), the nolte/vale-style rules, and the Microsoft and RedHat style packages where a consumer's own regex manager reads their release URL from .vale.ini. All of them change which alerts the spelling check raises, so one review of one lint run covers them, and the Vale bump needs a human anyway (see the vale-cli/vale rule below). Ten portfolio repositories pin nolte/vale-style and five the binary, and each update arrived as its own pull request. separateMajorMinor: false keeps a major on this branch; redhat-documentation/vale-at-red-hat tags every release as a major (v688), so Renovate's default would put each of its updates on renovate/major-vale. matchDatasources limits the group to release pins, the form every one of these managers uses: a Vale hook in .pre-commit-config.yaml stays in the pre-commit hooks group and an action reference stays in the github-actions groups. This rule stands after the .tool-versions group so a Vale pin a regex manager reads from that file joins this group. Because vale-cli/vale stays off automerge, the group doesn't merge automatically while it contains the binary. Portfolio default -- a consumer opts out by setting groupName: null and groupSlug: null for the same match in its own renovate.json.",
+      "matchDatasources": ["github-releases"],
+      "matchPackageNames": ["vale-cli/vale", "nolte/vale-style", "vale-cli/Microsoft", "redhat-documentation/vale-at-red-hat"],
+      "groupName": "vale",
+      "groupSlug": "vale",
+      "separateMajorMinor": false
+    },
+    {
       "description": "Keep every nolte/gh-plumbing update out of every group and off automerge, whichever manager proposes it: workflow uses: references and preset references alike, hence no matchManagers. spec/project/workflow-health/ (nolte/claude-shared) treats each gh-plumbing bump as a candidate that needs its own human acknowledgement, the portfolio-wide rollback signal for a reusable-workflow change, so a pin, digest or version update must not hide among third-party action updates. This rule must stay after every group rule above, because a later rule's null resets the group. automerge: false is the preset default only: a consumer's own packageRules are evaluated after this preset and can override it, which the workflow-health spec forbids for gh-plumbing.",
       "matchPackageNames": ["nolte/gh-plumbing"],
       "groupName": null,

@@ -61,18 +61,91 @@ vergeben:
 | `Pull requests` | `Read and write` | `pascalgn/automerge-action` liest und merged PRs |
 | `Issues` | `Read and write` | Auto-Close von Issues, die im PR-Body via `Closes #N` / `Fixes #N` / `Resolves #N` referenziert sind, wenn die App den Squash-Merge ausführt. GitHub schließt referenzierte Issues nur, wenn der mergende Actor `Issues: write` hat — fehlt diese Permission, parst GitHub die Autolinks zwar in `closingIssuesReferences`, aber der Close-Flip feuert nicht (Live-Beobachtung an #357 / #358). |
 | `Actions` | `Read-only` | `release-publish` liest `gh run list` für den Post-Publish-Cascade-Check |
+| `Workflows` | `Read and write` | `release-cd-refresh-master` bringt ein Release per `git push` auf den Präsentationsbranch. GitHub lehnt einen Push, der eine Datei unter `.github/workflows/` anlegt oder ändert, von einem App-Token ohne diese Permission ab ([#671](https://github.com/nolte/gh-plumbing/issues/671)). `GITHUB_TOKEN` kann sie nie halten. Unter den Reusables dieses Releases fordert nur das Token dieses Jobs die Permission an, siehe [Welcher Job welche Permission erhält](#welcher-job-welche-permission-erhalt). |
 | `Metadata` | `Read-only` | Pflicht-Basis (setzt GitHub automatisch und lässt sich nicht abwählen) |
 
 **Jede andere Repository-Permission** bleibt auf `No access`,
-insbesondere die zwei, die verwandt klingen, aber keine sind:
+insbesondere die eine, die verwandt klingt, aber es nicht ist:
 
 | Permission | Setting | Wieso NICHT |
 |---|---|---|
 | `Administration` | `No access` | Die Probot Settings App verwaltet Repo-Konfiguration. Diese Permission hier zu setzen erhöht nur die Angriffsfläche, ohne Nutzen. |
-| `Workflows` | `No access` | Würde der App erlauben, `.github/workflows/*.yaml` zu überschreiben. Unsere Use-Case merged Branches und Releases, keine Workflow-Dateien. Später aktivieren, falls jemals nötig. |
 
 **Alle Organization permissions** und **alle Account permissions**
 bleiben auf `No access` — die Arbeit der App ist repo-scoped.
+
+### Welcher Job welche Permission erhält
+
+Ein Release kann Workflow-Dateien hinzufügen oder ändern.
+`reusable-release-cd-refresh-master.yml` bringt ein solches Release per
+`git push` auf den Präsentationsbranch: Er legt den Branch an, bewegt
+ihn per Fast-Forward oder setzt ihn zurück. GitHub nimmt diesen Push nur
+von einem Token an, das `Workflows: Read and write` hält.
+
+!!! note "Gemessen an `nolte/claude-goose`"
+    Run 51968675142 propagierte `v0.1.0` mit dem Reusable auf `v3.0.0`.
+    Das Release enthielt sechs Workflow-Dateien. GitHub beantwortete
+    den Push mit `GH013` und dieser Zeile, und das Ziel bewegte sich
+    nicht:
+
+    ```text
+    refusing to allow a GitHub App to create or update workflow `.github/workflows/automerge.yml` without `workflows` permission
+    ```
+
+    Die `/merges`-API bewegte Workflow-Dateien ohne die Permission, im
+    Run 51946184067 dieses Repositories für `v3.1.0`. Ob `/merges`
+    generell ausgenommen ist, ist nicht belegt.
+
+Jedes andere Reusable, das das App-Token mintet, fordert einen festen
+Satz an. Die `workflows`-Permission erreicht so nur den
+Propagations-Job. Diese fünf fordern exakt `contents: write`,
+`pull-requests: write`, `issues: write` und `actions: read` an:
+
+- `reusable-automerge.yaml`
+- `reusable-release-drafter.yml`
+- `reusable-release-publish.yml`
+- `reusable-mkdocs.yaml`
+- `reusable-branch-protection-audit.yaml`
+
+Daraus folgen drei Dinge:
+
+1. **Die App muss alle vier Permissions halten.** Fehlt eine, scheitert
+   der Mint. Die ersten vier Jobs fallen dann auf `secrets.token`
+   zurück und laufen ohne die App-Identität. Der Audit-Job scheitert
+   ganz.
+2. **Ein älterer Pin wird nicht eingeschränkt.** Ein Konsument, der auf
+   ein Release vor
+   [#671](https://github.com/nolte/gh-plumbing/issues/671) gepinnt ist,
+   mintet ein Token mit jeder Permission, die die App hält,
+   einschließlich `workflows`. Das gilt, bis der Konsument seinen Pin
+   anhebt.
+3. **Der Mint der Propagation hat absichtlich keinen festen Satz.** Sein
+   Token erhält jede Permission, die die Installation hält. Der Mint
+   funktioniert daher, bevor und nachdem die App `workflows` erhält.
+
+### `Workflows` bei einer bereits registrierten App nachtragen
+
+Eine App, die vor
+[#671](https://github.com/nolte/gh-plumbing/issues/671) registriert
+wurde, hat `Workflows` auf `No access`. Die Änderung braucht zwei
+Schritte:
+
+1. In den App-Settings **Permissions & events** öffnen,
+   **Repository permissions → Workflows** auf `Read and write` setzen
+   und speichern.
+2. Die Permission-Anfrage auf der Installation der App annehmen. Bis
+   dahin behält die Installation die alten Permissions, und den Tokens,
+   die sie ausstellt, fehlt `workflows`.
+
+Beides erledigen, bevor sich ein Konsument auf die Propagation eines
+Releases mit Workflow-Dateien verlässt. Ohne die Permission scheitert
+der Push, und die Diagnose des Runs nennt die fehlende
+`workflows`-Permission als Ursache.
+
+Ob die Permission für `nolte/claude-goose` genügt, ist nicht belegt:
+Dessen Ziel trägt zusätzlich ein Ruleset, und niemand hat gemessen, ob
+der Bypass der App dort ausreicht. Ein erneuter Lauf von Run
+51968675142 klärt es.
 
 ### Identifying and authorizing users
 
@@ -170,7 +243,7 @@ on:
 
 jobs:
   automerge:
-    uses: nolte/gh-plumbing/.github/workflows/reusable-automerge.yaml@<tag>
+    uses: nolte/gh-plumbing/.github/workflows/reusable-automerge.yaml@<full-commit-sha> # <release-tag>
     with:
       app-id: ${{ vars.PORTFOLIO_APP_ID }}
     secrets:
@@ -262,7 +335,7 @@ Wenn ein Cascade immer noch nicht triggert, prüfen:
 | Reguläre jährliche Rotation | Neuen Private Key auf der App-Seite generieren, `PORTFOLIO_APP_PRIVATE_KEY` in jedem Konsumenten aktualisieren (oder einmal auf Org-Level, falls org-scoped), den alten Key auf der App-Seite löschen. |
 | Vermuteter Key-Leak | Geleakten Key sofort in den App-Settings widerrufen, neuen Key generieren, am selben Tag verteilen. App-ID bleibt unverändert. |
 | App-ID-Rotation | Niemals nötig — App-IDs sind unveränderlich. |
-| Permission-Scope-Änderung | App-Permissions editieren; bestehende Installation-Tokens mit alten Permissions laufen für ihre Gültigkeitsdauer (TTL, ≤ 1 h) weiter, dann werden sie mit neuem Scope erneuert. |
+| Permission-Scope-Änderung | App-Permissions editieren und die Anfrage auf der Installation annehmen; bestehende Installation-Tokens mit alten Permissions laufen für ihre Gültigkeitsdauer (TTL, ≤ 1 h) weiter, dann werden sie mit neuem Scope erneuert. |
 
 ---
 
