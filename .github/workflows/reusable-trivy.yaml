@@ -9,7 +9,7 @@ on:
           of severity CRITICAL with a fixed version available, or a critical
           secret. Off by default, so findings only reach the Security tab. The
           repository's `.trivyignore` exempts a finding, and its `trivy.yaml`
-          can exclude files and directories from the scan.
+          can narrow what the scan reports.
         required: false
         type: boolean
         default: false

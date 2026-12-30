@@ -233,7 +233,7 @@ First update the dependency, or remove and revoke the secret. To accept a findin
 The job log shows the ID; for a secret it's the name in parentheses, such as `aws-access-key-id`. An entry covers the whole repository, so the ID of a secret exempts every secret of that type. The entry also removes the finding from the upload to the Security tab.
 
 !!! warning "Review changes to `.trivyignore` and `trivy.yaml`"
-    A pull request can add its own `.trivyignore` entry and turn the check green. It can also narrow the scan through a `trivy.yaml` in the root of the repository, for example with `scan.skip-files`. Review changes to both files.
+    A pull request can add its own `.trivyignore` entry and turn the check green. It can also narrow the scan through a `trivy.yaml` in the root of the repository, for example with `scan.skip-files`, `ignore-policy` or `vulnerability.ignore-status`. The workflow fixes only the scanners, the package types and the severity against that file. Review changes to both files.
 
 !!! info "The check can turn red without a code change"
     Every run downloads the current vulnerability database. A newly published critical vulnerability can fail a job that passed the day before. If the second scan can't finish, the job fails with `Trivy could not scan the repository` instead of passing. If the first scan fails, the job stops there with Trivy's own message, whatever the input says.

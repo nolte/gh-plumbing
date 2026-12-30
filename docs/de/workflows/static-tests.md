@@ -233,7 +233,7 @@ Aktualisiere zuerst die Abhängigkeit, oder entferne und widerrufe das Secret. U
 Das Job-Log zeigt die ID; bei einem Secret ist es der Name in Klammern, etwa `aws-access-key-id`. Ein Eintrag gilt für das ganze Repository, die ID eines Secrets nimmt also jedes Secret dieses Typs aus. Der Eintrag entfernt den Befund auch aus dem Upload in den Security-Tab.
 
 !!! warning "Änderungen an `.trivyignore` und `trivy.yaml` prüfen"
-    Ein Pull-Request kann seinen eigenen Eintrag in `.trivyignore` mitbringen und den Check damit grün färben. Er kann den Scan auch über eine `trivy.yaml` in der Wurzel des Repositorys einschränken, zum Beispiel mit `scan.skip-files`. Prüfe Änderungen an beiden Dateien im Review.
+    Ein Pull-Request kann seinen eigenen Eintrag in `.trivyignore` mitbringen und den Check damit grün färben. Er kann den Scan auch über eine `trivy.yaml` in der Wurzel des Repositorys einschränken, zum Beispiel mit `scan.skip-files`, `ignore-policy` oder `vulnerability.ignore-status`. Gegen diese Datei legt der Workflow nur die Scanner, die Pakettypen und den Schweregrad fest. Prüfe Änderungen an beiden Dateien im Review.
 
 !!! info "Der Check kann ohne Codeänderung rot werden"
     Jeder Lauf lädt die aktuelle Schwachstellendatenbank herunter. Eine neu veröffentlichte kritische Schwachstelle kann einen Job fehlschlagen lassen, der am Vortag noch bestanden hat. Kann der zweite Scan nicht zu Ende laufen, schlägt der Job mit `Trivy could not scan the repository` fehl, statt zu bestehen. Schlägt der erste Scan fehl, endet der Job dort mit der Meldung von Trivy selbst, gleich was der Input sagt.
