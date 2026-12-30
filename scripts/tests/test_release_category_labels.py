@@ -72,8 +72,6 @@ def test_a_clean_configuration_passes(run):
     "{labels: [fix, documentation]}",
     "[{labels: [fix]}, {label: documentation}]",
     "[{labels: [fix]}, {labels: [documentation]}]",
-    "{labels: [fix], exclude-label: documentation}",
-    "{labels: [fix], exclude-labels: [documentation]}",
 ])
 def test_an_area_label_in_a_condition_is_refused(run, kind, when):
     status, err = run(category(when, kind))
@@ -125,6 +123,85 @@ def test_a_deprecated_category_key_is_refused(run, key, value):
     status, err = run(f"categories:\n  - title: Bugs\n    {key}: {value}\n")
     assert status == 1
     assert f"deprecated key `{key}`" in err
+
+
+@pytest.mark.parametrize("text", [
+    f"{CLEAN}categories: []\n",
+    "categories:\n  - title: Bugs\n    when: {labels: [fix], labels: [bug]}\n",
+])
+def test_a_repeated_key_is_refused(run, text):
+    status, err = run(text)
+    assert status == 1
+    assert "a key is set twice" in err
+
+
+@pytest.mark.parametrize("text", [
+    "categories:\n  - title: Bugs\n    <<: {when: {labels: [fix]}}\n",
+    category("{<<: {labels: [fix]}}"),
+])
+def test_a_merge_key_is_refused(run, text):
+    status, err = run(text)
+    assert status == 1
+    assert "`<<` merge keys" in err
+
+
+@pytest.mark.parametrize("kind", ["changelog", "pre-exclude"])
+@pytest.mark.parametrize("key, value", [
+    ("exclude-label", "fix"), ("exclude-labels", "[fix]"), ("exclude-labels-mode", "any"),
+    ("change-type", "commit"), ("change-types", "[commit]"), ("lables", "[fix]"),
+])
+def test_a_condition_key_v8_0_0_drops_is_refused(run, kind, key, value):
+    # With a label next to it, so that only the unknown key is at fault.
+    status, err = run(category(f"{{labels: [bug], {key}: {value}}}", kind))
+    assert status == 1
+    assert f"key `{key}` is unknown" in err
+
+
+@pytest.mark.parametrize("text, key", [
+    ("categories:\n  - type: version-resolver\n    semver-increment: major\n    whne: {label: x}\n", "whne"),
+    (category("{conventional: {tpye: fix}}"), "tpye"),
+])
+def test_a_typo_next_to_or_below_the_condition_is_refused(run, text, key):
+    status, err = run(text)
+    assert status == 1
+    assert f"key `{key}` is unknown" in err
+
+
+@pytest.mark.parametrize("when", ["{}", "[{}]", "{labels: []}", "{labels-mode: all}", "[{labels: [fix]}, {}]"])
+def test_an_empty_condition_is_refused(run, when):
+    status, err = run(category(when))
+    assert status == 1
+    assert "empty `when` condition" in err
+
+
+@pytest.mark.parametrize("text", [
+    "categories: [{type: pre-exclude}]\n", "categories: [{type: pre-include}]\n", category("[]"),
+])
+def test_a_category_that_matches_everything_is_refused(run, text):
+    status, err = run(text)
+    assert status == 1
+    assert "no `when` condition" in err
+
+
+@pytest.mark.parametrize("when", [
+    "{conventional: true}", "{conventional: {type: fix, scopes: [ci], breaking: false}}",
+    "{paths: [src/**], paths-mode: all}", "{path: src/a, label: fix, labels-mode: only}",
+])
+def test_every_condition_key_v8_0_0_knows_passes(run, when):
+    assert run(category(when)) == (0, "")
+
+
+@pytest.mark.parametrize("text", [
+    'categories:\n  - title: "x\\n::error::forged\\r##[error]forged"\n    when: {label: cicd}\n',
+    category('{label: "*\\n::error::forged ##[error]forged"}'),
+    'a: "x\\n::error::forged"\n##[error]forged: [\n',
+    '"\\n::error::forged ##[error]": [\n',
+])
+def test_file_text_cannot_forge_a_workflow_command(run, text):
+    status, err = run(text)
+    assert status == 1
+    assert "##[" not in err
+    assert not [line for line in err.splitlines() if line.lstrip().startswith("::")]
 
 
 def test_extends_is_refused(run):

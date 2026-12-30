@@ -13,7 +13,7 @@
 # it: v6 doesn't know the `$CHANGE_*` variables and prints them into the notes
 # as written. Such a caller moves its pin to a v8 reusable first.
 #
-# Consumers run different v8 releases. Use only keys that the oldest of them
+# Consumers can run different v8 releases. Use only keys that the oldest of them
 # knows: v8.0.0 drops an unknown key without a warning, and it compares labels
 # literally where v8.1.0 also reads `*` and `/regex/`.
 
