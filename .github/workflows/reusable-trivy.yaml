@@ -8,7 +8,8 @@ on:
           Fail the job when the tree holds a critical finding: a vulnerability
           of severity CRITICAL with a fixed version available, or a critical
           secret. Off by default, so findings only reach the Security tab. The
-          repository's `.trivyignore` exempts a finding.
+          repository's `.trivyignore` exempts a finding, and its `trivy.yaml`
+          can exclude files and directories from the scan.
         required: false
         type: boolean
         default: false
@@ -75,20 +76,36 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Trivy scans every text file in the tree for secrets, its own report
-          # included, and that quotes advisory texts. It is uploaded by now.
-          rm -f trivy-results.sarif
-
-          # trivy-action left `trivy` on PATH and its database in the
-          # workspace; `--skip-db-update` makes this scan judge by the same one.
-          # Trivy exits 1 on its own errors, hence 10 for findings. `--output`
-          # keeps a caller's trivy.yaml from sending the report elsewhere.
           report="${RUNNER_TEMP}/trivy-report"
           log="${RUNNER_TEMP}/trivy.log"
+
+          scan() {
+            # Both scans would take a committed `.cache/trivy` as the database.
+            # Git lists nothing below a symlink, hence the second test.
+            local tracked
+            tracked="$(git ls-files -- .cache/trivy)" || return 1
+            if [[ -n "$tracked" || -L .cache ]]; then return 11; fi
+
+            # Trivy scans every text file for secrets, its own report included,
+            # and that quotes advisory texts. It is uploaded by now. Then undo
+            # what the steps above did to the caller's files: setup-trivy
+            # deletes a top-level `trivy/`, and a committed symlink named like
+            # the report made the first scan overwrite its target. LFS files
+            # stay pointers, as in the checkout.
+            rm -f trivy-results.sarif || return 1
+            GIT_LFS_SKIP_SMUDGE=1 git restore . || return 1
+
+            # trivy-action left `trivy` on PATH and its database in the
+            # workspace; `--skip-db-update` makes this scan judge by the same
+            # one. Trivy exits 1 on its own errors, hence 10 for findings. The
+            # flags override a caller's trivy.yaml, which could otherwise drop
+            # a scanner or send the report elsewhere.
+            trivy fs --cache-dir "${GITHUB_WORKSPACE}/.cache/trivy" --skip-db-update \
+              --scanners vuln,secret --pkg-types os,library --severity CRITICAL --ignore-unfixed \
+              --exit-code 10 --format table --output "$report" .
+          }
           status=0
-          trivy fs --cache-dir "${GITHUB_WORKSPACE}/.cache/trivy" --skip-db-update \
-            --severity CRITICAL --ignore-unfixed --exit-code 10 --format table --output "$report" \
-            . > "$log" 2>&1 || status=$?
+          scan > "$log" 2>&1 || status=$?
 
           # File names and code lines are repository content. Tabs and carriage
           # returns become spaces, other control characters and `##[` are
@@ -96,7 +113,7 @@ jobs:
           # start a workflow command.
           jq -Rr '"trivy: " + (gsub("\\s"; " ") | gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?["))' "$log"
           # Without a report nothing was scanned, whatever the exit code says.
-          [[ -f "$report" ]] || status=failed
+          if [[ "$status" == 0 || "$status" == 10 ]] && [[ ! -f "$report" ]]; then status=failed; fi
           case "$status" in
             0|10) jq -Rr '"trivy: " + (gsub("\\s"; " ") | gsub("[[:cntrl:]]"; "?") | gsub("##\\["; "#?["))' "$report" ;;
           esac
@@ -105,6 +122,10 @@ jobs:
             0) echo "No fixable critical finding." ;;
             10)
               echo "::error title=Trivy::Critical findings; the job log lists them. Update the dependency or remove and revoke the secret; .trivyignore exempts a finding that can't be fixed yet."
+              exit 1
+              ;;
+            11)
+              echo "::error title=Trivy::Trivy could not scan the repository against a trusted database, because .cache/trivy is committed or .cache is a symlink. Remove it from Git."
               exit 1
               ;;
             *)

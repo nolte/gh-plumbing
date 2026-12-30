@@ -4,15 +4,16 @@ The step behind the input promises that a fixable critical finding fails the
 job, that a scan Trivy couldn't finish fails it with another message instead of
 passing, and that nothing changes for a caller who doesn't set the input.
 
-Each test runs the step's real `run:` body under bash in a throwaway
-directory. Trivy is a stub on PATH that records its arguments and answers with
+Each test runs the step's real `run:` body under bash in a throwaway git
+repository. Trivy is a stub on PATH that records its arguments and answers with
 a canned report, log and exit code, so the tests judge the step, not the
-scanner; `jq` is the real tool.
+scanner; `git` and `jq` are the real tools.
 """
 
 from __future__ import annotations
 
 import pathlib
+import shutil
 import subprocess
 
 import pytest
@@ -29,6 +30,7 @@ NOT_SCANNED = "::error title=Trivy::Trivy could not scan the repository"
 STUB = """#!/usr/bin/env bash
 printf '%s\\0' "$@" > "$STUB_ARGS"
 ls -A > "$STUB_ARGS.tree"
+cat package-lock.json > "$STUB_ARGS.lock"
 printf '%b' "$STUB_LOG" >&2
 while (( $# )); do
   if [[ "$1" == --output && "$STUB_REPORT" != none ]]; then printf '%b' "$STUB_REPORT" > "$2"; fi
@@ -52,6 +54,16 @@ def step(name: str) -> dict:
     return found[0]
 
 
+def git(work: pathlib.Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   cwd=work, check=True, capture_output=True)
+
+
+def commit(work: pathlib.Path) -> None:
+    git(work, "add", "-A", "-f")
+    git(work, "commit", "-q", "--no-gpg-sign", "-m", "x")
+
+
 @pytest.fixture
 def run(tmp_path):
     work, temp, bin_dir = (tmp_path / d for d in ("work space", "temp", "bin"))
@@ -60,20 +72,29 @@ def run(tmp_path):
     stub = bin_dir / "trivy"
     stub.write_text(STUB, encoding="utf-8")
     stub.chmod(0o755)
+    (work / "package-lock.json").write_text("lock", encoding="utf-8")
+    git(work, "init", "-q")
+    commit(work)
     (work / "trivy-results.sarif").write_text("{}", encoding="utf-8")
     args = tmp_path / "args"
 
     def _run(status: int, report: str = "report line\\n", log: str = "log line\\n"):
-        env = {"PATH": f"{bin_dir}:/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C.UTF-8",
+        for old in tmp_path.glob("args*"):
+            old.unlink()
+        env = {"HOME": str(tmp_path), "PATH": f"{bin_dir}:/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C.UTF-8",
                "RUNNER_TEMP": str(temp), "GITHUB_WORKSPACE": str(work), "STUB_ARGS": str(args),
                "STUB_REPORT": report, "STUB_LOG": log, "STUB_STATUS": str(status)}
         proc = subprocess.run(["bash", "-e", "-c", step(GATE)["run"]], cwd=work, env=env,
                               capture_output=True, text=True, check=False)
+        proc.scanned = args.exists()
+        if not proc.scanned:
+            return proc
+        proc.lock = (tmp_path / "args.lock").read_text(encoding="utf-8")
         proc.args_seen = args.read_text(encoding="utf-8").split("\0")[:-1]
         proc.tree = (tmp_path / "args.tree").read_text(encoding="utf-8").split()
         return proc
 
-    _run.work, _run.temp = work, temp
+    _run.work, _run.temp, _run.bin = work, temp, bin_dir
     return _run
 
 
@@ -112,6 +133,7 @@ def test_the_scan_is_the_promised_one(run):
     proc = run(0)
     assert proc.args_seen == [
         "fs", "--cache-dir", f"{run.work}/.cache/trivy", "--skip-db-update",
+        "--scanners", "vuln,secret", "--pkg-types", "os,library",
         "--severity", "CRITICAL", "--ignore-unfixed", "--exit-code", "10", "--format", "table",
         "--output", f"{run.temp}/trivy-report", "."]
 
@@ -119,6 +141,55 @@ def test_the_scan_is_the_promised_one(run):
 def test_the_uploaded_report_is_not_scanned(run):
     assert (run.work / "trivy-results.sarif").exists()
     assert "trivy-results.sarif" not in run(0).tree
+
+
+def test_a_deleted_trivy_directory_is_scanned_again(run):
+    (run.work / "trivy").mkdir()
+    (run.work / "trivy" / "package-lock.json").write_text("{}", encoding="utf-8")
+    commit(run.work)
+    shutil.rmtree(run.work / "trivy")  # as setup-trivy does
+    assert "trivy" in run(0).tree
+    assert (run.work / "trivy" / "package-lock.json").exists()
+
+
+def test_a_file_overwritten_through_a_report_symlink_is_restored(run):
+    report = run.work / "trivy-results.sarif"
+    report.unlink()
+    report.symlink_to("package-lock.json")
+    commit(run.work)
+    report.write_text("sarif", encoding="utf-8")  # as the first scan does
+    assert (run.work / "package-lock.json").read_text(encoding="utf-8") == "sarif"
+    assert run(0).lock == "lock"
+
+
+@pytest.mark.parametrize("linked", [None, ".cache", ".cache/trivy"])
+def test_a_committed_database_is_refused(run, linked):
+    database = run.work / ("elsewhere" if linked else ".cache/trivy") / "trivy" / "db"
+    database.mkdir(parents=True)
+    (database / "metadata.json").write_text("{}", encoding="utf-8")
+    if linked:
+        link = run.work / linked
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(run.work / "elsewhere")
+    commit(run.work)
+    proc = run(0)
+    assert proc.returncode == 1 and not proc.scanned
+    assert proc.stdout.splitlines()[-1].startswith(NOT_SCANNED)
+    assert ".cache/trivy is committed" in proc.stdout
+
+
+@pytest.mark.parametrize("broken", ["ls-files", "restore"])
+def test_a_failing_git_fails_the_step(run, broken):
+    stub = run.bin / "git"
+    stub.write_text(f"""#!/usr/bin/env bash
+if [[ "$1" == {broken} ]]; then echo "fatal: ##[error]x" >&2; exit 10; fi
+exec /usr/bin/git "$@"
+""", encoding="utf-8")
+    stub.chmod(0o755)
+    proc = run(0)
+    assert proc.returncode == 1 and not proc.scanned
+    assert proc.stdout.splitlines()[0] == "trivy: fatal: #?[error]x"
+    assert proc.stdout.splitlines()[-1].startswith(NOT_SCANNED)
 
 
 @pytest.mark.parametrize("status, channel", [(0, "report"), (10, "report"), (0, "log"), (1, "log")])
@@ -148,7 +219,10 @@ def test_the_gate_comes_last_and_only_the_input_decides():
     assert gate["if"] == "${{ inputs.fail-on-findings }}"
     assert set(gate) == {"name", "if", "run"}
     assert "${{" not in gate["run"]
-    assert "continue-on-error" not in workflow()["jobs"]["build"]
+    # Nothing around the step may switch it off or point it at another tree.
+    job = workflow()["jobs"]["build"]
+    assert not {"if", "continue-on-error", "defaults", "container"} & set(job)
+    assert not {"defaults", "env"} & set(workflow())
 
 
 def test_scan_and_upload_do_not_depend_on_the_input():
@@ -165,4 +239,6 @@ def test_scan_and_upload_do_not_depend_on_the_input():
 
 
 def test_this_repository_opts_in():
-    assert workflow("build-static-tests.yaml")["jobs"]["security"]["with"] == {"fail-on-findings": True}
+    caller = workflow("build-static-tests.yaml")["jobs"]["security"]
+    assert caller["with"] == {"fail-on-findings": True}
+    assert "if" not in caller
