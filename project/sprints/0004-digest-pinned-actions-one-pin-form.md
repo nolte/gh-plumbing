@@ -5,7 +5,7 @@ started: 2026-12-26
 ended: null
 value_statement: A consumer maintainer's pull request fails with file and line when a workflow references an external action without a commit digest, and the portfolio's specs and docs show the one pin shape that passes.
 artifact_ref: null
-last_commit: 836e77fb42749f1979fada536eb7fdf8f7cfc169
+last_commit: b85f40ada6b22790f312a3b47c25062ec0644fc1
 roadmap_items: [R-4]
 features: [F-3, F-4, F-6]
 ---
@@ -42,7 +42,7 @@ branch turns the check red and names the file and line.
 ## Features
 
 - [F-3](../features/unpinned-action-check.md): Refuse non-digest-pinned actions in the shared `actionlint` check, status: in_progress
-- [F-4](../features/post-publish-metadata-rule.md): Best-practices rule against post-publish release rewrites, status: in_progress
+- [F-4](../features/post-publish-metadata-rule.md): Best-practices rule against post-publish release rewrites, status: done
 - [F-6](../features/spec-digest-pin-alignment.md): Align the spec corpus on digest pins for portfolio workflow references, status: done
 
 ## Out of scope
