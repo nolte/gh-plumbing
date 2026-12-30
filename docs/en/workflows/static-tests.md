@@ -195,6 +195,51 @@ jobs:
 
 ---
 
+## Security scan
+
+`reusable-trivy.yaml` scans the files of the calling repository with [Trivy](https://trivy.dev/) for vulnerable dependencies and committed secrets, and uploads the result to the Security tab. By default a finding never fails the job. If you require the `security / Build` check in that state, it proves only that the scan ran, not that it found nothing.
+
+With `fail-on-findings: true` the job fails on critical findings:
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  security:
+    permissions:
+      contents: read
+      security-events: write # upload to the Security tab
+      actions: read # needed by the upload in a private repository
+    uses: nolte/gh-plumbing/.github/workflows/reusable-trivy.yaml@<full-commit-sha> # <release-tag>
+    with:
+      fail-on-findings: true
+```
+
+| Input | Default | Purpose |
+| --- | --- | --- |
+| `fail-on-findings` | `false` | Fail the job on a vulnerability of severity `CRITICAL` that has a fixed version, or on a critical secret such as an AWS access key. The job log lists these findings. |
+
+A second scan after the upload decides, so a red job has still delivered its results. Lower severities don't fail the job, although the Security tab shows them. A vulnerability without a fixed version doesn't fail it either, and the Security tab doesn't list it.
+
+On pull requests from forks and from Dependabot the token is read-only, so the workflow skips the upload. With `fail-on-findings: true` the check still judges them, and the job log is the only place that shows their findings.
+
+### Accept a finding
+
+First update the dependency, or remove and revoke the secret. To accept a finding on purpose, add its ID to a `.trivyignore` file in the root of the repository, one ID per line, with the reason in a comment:
+
+```text title=".trivyignore"
+# <reason>
+<CVE-ID>
+```
+
+The job log shows the ID; for a secret it's the name in parentheses, such as `aws-access-key-id`. An entry covers the whole repository, so the ID of a secret exempts every secret of that type. The entry also removes the finding from the upload to the Security tab.
+
+!!! warning "Review changes to `.trivyignore` and `trivy.yaml`"
+    A pull request can add its own `.trivyignore` entry and turn the check green. It can also narrow the scan through a `trivy.yaml` in the root of the repository, for example with `scan.skip-files`, `ignore-policy` or `vulnerability.ignore-status`. The workflow fixes only the scanners, the package types and the severity against that file. Review changes to both files.
+
+!!! info "The check can turn red without a code change"
+    Every run downloads the current vulnerability database. A newly published critical vulnerability can fail a job that passed the day before. If the second scan can't finish, the job fails with `Trivy could not scan the repository` instead of passing. If the first scan fails, the job stops there with Trivy's own message, whatever the input says.
+
+---
+
 ## Terraform checks
 
 `reusable-terraform-checks.yaml` runs the checks built into Terraform on one module. It installs a fixed Terraform release with [hashicorp/setup-terraform](https://github.com/hashicorp/setup-terraform) and runs four steps in the module's directory, each of which fails the job on its own:
