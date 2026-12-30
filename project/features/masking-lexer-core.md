@@ -95,7 +95,7 @@ the plan, called the plan's baseline commit here.
 - [ ] **acceptance-1** `lex(text, entry)` returns a `Lexed` for every string, its runs cover the text exactly once and its spans nest properly, over a fuzz of a shell alphabet, over every prefix of every corpus text of seed 548 at 2000 bodies, and over every whole text of the five P1 seeds at 20000 bodies.
 - [ ] **acceptance-2** For every unique text of the five P1 seeds at 20000 bodies and of this repository's bodies, and for a fixed list of texts with `$$'` (`$$'a\'b'` among them), `nested_walk`, `nested_arithmetic_walk`, `nested_quote_walk` and `ansi_quotes_marked` return exactly what they return at the plan's baseline commit, in each call form the guard uses: with a carried stack, the heredoc entry included, with `mark`, with `counted`, with `checkpoint` and `upto` through `walk_prefix`, and with `escaped` and `spaces`, both readings of `$$'` among them.
 - [ ] **acceptance-3** Against the guard at the plan's baseline commit, the verdict differential shows no differing finding and no differing used `ALLOWED` entry on the P1 seeds, with and without the `after` entry; the audit of this repository reports 0 findings and 0 stale entries and each body uses the same entries; and the interpreter-detection grid shows no difference.
-- [ ] **acceptance-4** The prefix invariant (`lex(text[:i], entry).exit` equals `lex(text, entry).stack_at(i)` at every token boundary, with `stack_at(i)` giving the contexts as read up to `i`) and the text-only invariant (the same result under every combination of the reading flags, and a substitution body read alone equals the parent's spans inside it where no backtick is on its stack and its own opener isn't a `$((` re-read as a subshell) each hold and are each pinned by a test; the look-aheads of the steps of several characters and the comment in a backtick are tested by name, and a test pins what the content of a `((` re-read as a subshell was read as. The plan states both invariants in this form.
+- [ ] **acceptance-4** The prefix invariant (`lex(text[:i], entry).exit` equals `lex(text, entry).stack_at(i)` at every token boundary, with `stack_at(i)` giving the contexts as read up to `i`) and the text-only invariant (the same result under every combination of the reading flags, and a substitution body read alone equals the parent's spans inside it where no backtick is on its stack and its own opener isn't a `$((`) each hold and are each pinned by a test; the look-aheads of the steps of several characters and the comment in a backtick are tested by name, and a test pins what the content of a `((` re-read as a subshell was read as. The plan states both invariants in this form.
 - [ ] **acceptance-5** The step counter of `lex` stays within a constant times the length of the text on the adversarial families of the module docstring at two sizes, wall-clock tests in the style of the existing `_linear_time` tests hold the same families, and none of the docstring's time-bound examples runs more than 1.5 times slower than at the plan's baseline commit.
 - [ ] **acceptance-6** `lex` and `Lexed` are used only by `nested_walk`, `nested_arithmetic_walk`, `nested_quote_walk` and `ansi_quotes_marked`; no other function of the guard differs from its text at the plan's baseline commit.
 
@@ -104,7 +104,7 @@ the plan, called the plan's baseline commit here.
 - **acceptance-1**: fuzz and partition tests for `lex` in `scripts/tests/`, prefixes of seed 548 included; a hand run of the partition check over the five P1 seeds, result in the pull request; pending
 - **acceptance-2**: hand run of `python3 scripts/tests/masking_differential.py p1 --old <baseline>`, after `READERS` gained `ansi_quotes_marked` and `STACKS` the heredoc entry, result table in the pull request; a test in `scripts/tests/` that holds what the four functions return for the `$$'` texts, its expected values taken from the baseline guard; pending
 - **acceptance-3**: hand runs of `masking_differential.py p2`, `p3` and `p4` with `--old <baseline>`, result tables in the pull request; pending
-- **acceptance-4**: prefix, text-only, look-ahead and `((` tests for `lex` in `scripts/tests/`; pending
+- **acceptance-4**: prefix, text-only, look-ahead and `((` tests for `lex` in `scripts/tests/`; manual read of the plan's invariants 3 and 4 against this criterion; pending
 - **acceptance-5**: step-counter and `_linear_time` tests for `lex` in `scripts/tests/`; a hand run that loads the guard at the baseline and at head and times each time-bound example of the docstring on both, table in the pull request; pending
 - **acceptance-6**: a test in `scripts/tests/` that reads the guard's syntax tree for uses of `lex` and `Lexed`; `git diff <baseline> -- scripts/workflow_command_masking.py` read by hand for the second half; pending
 
@@ -176,7 +176,9 @@ of `nested_walk` at `4495adf` over every prefix: in `$((echo a[1]) )` it opens a
 subscript at `a[`, because it reads `$((` as arithmetic until the single `)`
 (guard, 4718–4731). In the body `(echo a[1])` alone it opens none. No backtick is
 involved, so acceptance-4 as reviewed contradicted acceptance-2, which keeps
-today's reading. acceptance-4 now excepts this opener, and the plan's invariant
+today's reading. In true arithmetic the walk also differs: `$((a[` opens an
+arithmetic subscript, `a[` alone an array subscript. acceptance-4 now excepts
+every `$((` opener, and the plan's invariant
 4 (line 267) needs the same exception. Resolution: proceed.
 
 **Drift: the prefix invariant and the final kind of a `((`.** Established: the
