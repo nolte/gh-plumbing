@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse area labels in the release-drafter categories and version-resolver.
+"""Refuse area labels in the release-drafter categories, and ways around that.
 
 release-drafter lists a pull request under every category one of its labels
 matches. boring-cyborg derives *area* labels from the touched paths, so they
@@ -9,103 +9,188 @@ category label therefore renders a pull request twice: #413 removed
 `documentation` left behind, filing every `fix` that touched `docs/` under
 both Bug Fixes and Maintenance.
 
-Predicate: no label in any `categories[*].labels` or
-`version-resolver.<level>.labels` of commons-release-drafter.yml is a key of
-`labelPRBasedOnFilePath` in commons-boring-cyborg.yml. The selector is the
-whole path-label map, so an area label added to boring-cyborg later is covered
-without anyone listing it here.
+Predicate, for commons-release-drafter-v8.yml:
 
-commons-release-drafter-v8.yml extends that file for callers on release-drafter
-v8 and replaces only the keys whose syntax differs there. A key it sets
-replaces the inherited one as a whole, so `categories` or `version-resolver`
-in it would take the v8 callers past the predicate above. Second predicate:
-when that file exists, it sets none of `categories`, `version-resolver`,
-`autolabeler` and `exclude-labels`, and its `_extends` is exactly
-`/.github/commons-release-drafter.yml`; commons-release-drafter.yml stays the
-only place that decides which labels select a category, and the v8 callers
-can't be pointed past it.
+  * no `changelog` or `version-resolver` category names a key of
+    `labelPRBasedOnFilePath` in commons-boring-cyborg.yml in its `when`. The
+    selector is the whole path-label map, so an area label added to
+    boring-cyborg later is covered without anyone listing it here.
+  * no category's `when` holds a label pattern (`*` or `/regex/flags`).
+    release-drafter v8.1.0 would match area labels with it, and v8.0.0
+    compares it literally, so consumers of this one file would get different
+    notes.
+  * categories and their conditions hold only keys v8.0.0 knows. It drops any
+    other key, a typo included, without a warning, and a condition left empty
+    matches every pull request. So an empty condition is refused as well, and
+    a `pre-exclude` or `pre-include` without `when`. A `changelog` or
+    `version-resolver` category without `when` is the fallback and passes.
+  * none of the keys release-drafter v8 deprecates is set. They select
+    categories as well, and v8 announces their removal.
+  * `_extends` isn't set: it would bring in content nobody checks here.
+  * no second commons-release-drafter* file exists (#629): a consumer pointed
+    at it would run past this check.
+
+Exempt from the area-label rule: `pre-exclude` and `pre-include`. They decide
+whether a pull request is listed at all, never under how many headings, so
+leaving out an area is a legitimate use.
+
+Not covered: a `paths` condition, which can tie a category to an area without
+naming a label.
+
+A missing or malformed file is a finding, never a pass. That includes a
+repeated key, which makes release-drafter refuse the file, and a `<<` merge
+key, which it doesn't expand; PyYAML alone would accept both.
 """
 
+import re
 import sys
 from pathlib import Path
 
 import yaml
 
-DRAFTER = Path(".github/commons-release-drafter.yml")
-DRAFTER_V8 = Path(".github/commons-release-drafter-v8.yml")
-INHERITED_ONLY = ("categories", "version-resolver", "autolabeler", "exclude-labels")
-V8_EXTENDS = f"/{DRAFTER.as_posix()}"
+DRAFTER = Path(".github/commons-release-drafter-v8.yml")
 CYBORG = Path(".github/commons-boring-cyborg.yml")
+DRAFTER_GLOB = "commons-release-drafter*"
+
+# parseCategories() in release-drafter's packages/core/src/config, v8.0.0 and
+# v8.1.0: every field it warns about, with the key that succeeds it.
+DEPRECATED = {
+    "exclude-labels": "a `type: pre-exclude` category",
+    "exclude-paths": "a `type: pre-exclude` category",
+    "include-labels": "a `type: pre-include` category",
+    "include-paths": "a `type: pre-include` category",
+    "version-resolver": "`type: version-resolver` categories with `semver-increment`",
+}
+DEPRECATED_IN_CATEGORY = ("label", "labels")
+
+# config.schema.ts of v8.0.0, the oldest release a consumer runs.
+CATEGORY_KEYS = {"title", "type", "when", "exclusive", "collapse-after", "semver-increment"}
+PREDICATES = ("conventional", "label", "labels", "path", "paths")
+CONDITION_KEYS = {*PREDICATES, "labels-mode", "paths-mode"}
+CONVENTIONAL_KEYS = {"type", "types", "scope", "scopes", "breaking"}
+PRE_FILTERS = ("pre-exclude", "pre-include")
+
+# label-matcher.ts and string-to-regex.ts of v8.1.0.
+PATTERN = re.compile(r"/.+/[AJUXgimsuxy]*")
+
+
+class Malformed(Exception):
+    """The file can't be checked, so it can't pass."""
+
+
+class StrictLoader(yaml.SafeLoader):
+    """Refuse what PyYAML resolves and release-drafter's YAML parser doesn't."""
+
+    def construct_mapping(self, node, deep=False):
+        if any(key.tag == "tag:yaml.org,2002:merge" for key, _ in node.value):
+            raise yaml.constructor.ConstructorError(
+                None, None, "`<<` merge keys aren't expanded by release-drafter", node.start_mark)
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.constructor.ConstructorError(
+                None, None, "a key is set twice in this mapping", node.start_mark)
+        return mapping
+
+
+def load(source: Path) -> dict:
+    try:
+        data = yaml.load(source.read_text(encoding="utf-8"), Loader=StrictLoader)
+    except FileNotFoundError:
+        raise Malformed(f"{source}: file not found") from None
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        raise Malformed(f"{source}: can't be read as YAML: {error}") from None
+    if not isinstance(data, dict):
+        raise Malformed(f"{source}: must be a mapping")
+    return data
 
 
 def area_labels(cyborg: Path) -> set[str]:
-    data = yaml.safe_load(cyborg.read_text()) or {}
-    return set((data.get("labelPRBasedOnFilePath") or {}).keys())
+    areas = load(cyborg).get("labelPRBasedOnFilePath")
+    if not isinstance(areas, dict) or not areas:
+        raise Malformed(f"{cyborg}: `labelPRBasedOnFilePath` must be a non-empty mapping")
+    return set(areas)
 
 
-def findings(drafter: Path, areas: set[str]) -> list[str]:
-    data = yaml.safe_load(drafter.read_text()) or {}
-    out: list[str] = []
-    for category in data.get("categories") or []:
-        for label in category.get("labels") or []:
-            if label in areas:
-                out.append(f"category '{category.get('title')}' matches area label '{label}'")
-    for level, spec in (data.get("version-resolver") or {}).items():
-        if not isinstance(spec, dict):
-            continue
-        for label in spec.get("labels") or []:
-            if label in areas:
-                out.append(f"version-resolver '{level}' lists area label '{label}'")
+def is_pattern(label: str) -> bool:
+    return "*" in label or PATTERN.fullmatch(label) is not None
+
+
+def shown(value: str) -> str:
+    """Keep file text from ending its log line or starting a workflow command."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", value).replace("##[", "#?[")
+
+
+def unknown_keys(mapping: dict, known: set[str], where: str) -> list[str]:
+    return [f"{where}: key `{key}` is unknown to release-drafter v8.0.0, which ignores it"
+            for key in mapping if key not in known]
+
+
+def condition_labels(condition: dict, where: str) -> list[str]:
+    labels = condition.get("labels", [])
+    if not isinstance(labels, list):
+        raise Malformed(f"{where}: `labels` must be a list")
+    if "label" in condition:
+        labels = [*labels, condition["label"]]
+    if not all(isinstance(label, str) for label in labels):
+        raise Malformed(f"{where}: every label must be a string")
+    return labels
+
+
+def findings(config: dict, areas: set[str]) -> list[str]:
+    out = [f"{DRAFTER}: deprecated key `{key}`, use {successor}"
+           for key, successor in DEPRECATED.items() if key in config]
+    if "_extends" in config:
+        out.append(f"{DRAFTER}: `_extends` brings in content this check doesn't see")
+    categories = config.get("categories")
+    if not isinstance(categories, list):
+        raise Malformed(f"{DRAFTER}: `categories` must be a list")
+    for index, category in enumerate(categories):
+        where = f"{DRAFTER}: categories[{index}]"
+        if not isinstance(category, dict):
+            raise Malformed(f"{where}: must be a mapping")
+        kind = category.get("type", "changelog")
+        where += f" ({category.get('title', kind)})"
+        out += [f"{where}: deprecated key `{key}`, use `when`"
+                for key in DEPRECATED_IN_CATEGORY if key in category]
+        out += unknown_keys(category, CATEGORY_KEYS.union(DEPRECATED_IN_CATEGORY), where)
+        when = category.get("when", [])
+        conditions = when if isinstance(when, list) else [when]
+        if not conditions and ("when" in category or kind in PRE_FILTERS):
+            out.append(f"{where}: no `when` condition, so it matches every pull request")
+        for condition in conditions:
+            if not isinstance(condition, dict):
+                raise Malformed(f"{where}: every `when` condition must be a mapping")
+            out += unknown_keys(condition, CONDITION_KEYS, where)
+            if isinstance(condition.get("conventional"), dict):
+                out += unknown_keys(condition["conventional"], CONVENTIONAL_KEYS, where)
+            if not any(condition.get(key) for key in PREDICATES):
+                out.append(f"{where}: empty `when` condition, it matches every pull request")
+            for label in condition_labels(condition, where):
+                if is_pattern(label):
+                    out.append(f"{where}: label pattern '{label}', name the labels instead")
+                elif label in areas and kind not in PRE_FILTERS:
+                    out.append(f"{where}: area label '{label}'")
     return out
 
 
-def overrides(drafter_v8: Path) -> list[str]:
-    if not drafter_v8.exists():
-        return []
-    data = yaml.safe_load(drafter_v8.read_text()) or {}
-    return [key for key in INHERITED_ONLY if key in data]
-
-
-def extends_elsewhere(drafter_v8: Path) -> bool:
-    if not drafter_v8.exists():
-        return False
-    data = yaml.safe_load(drafter_v8.read_text()) or {}
-    return data.get("_extends") != V8_EXTENDS
-
-
 def main() -> int:
-    status = 0
-    overridden = overrides(DRAFTER_V8)
-    if overridden:
-        print(
-            f"{DRAFTER_V8}: must inherit these keys from {DRAFTER}, not set them "
-            "-- a key set here replaces the checked one for every caller on "
-            "release-drafter v8:",
-            file=sys.stderr,
-        )
-        for key in overridden:
-            print(f"  {key}", file=sys.stderr)
-        status = 1
-    if extends_elsewhere(DRAFTER_V8):
-        print(
-            f"{DRAFTER_V8}: `_extends` must be exactly '{V8_EXTENDS}' -- any "
-            "other target takes every caller on release-drafter v8 past the "
-            "checked file.",
-            file=sys.stderr,
-        )
-        status = 1
-    errors = findings(DRAFTER, area_labels(CYBORG))
+    errors = [f"{other}: second release-drafter configuration, {DRAFTER} must stay the only one"
+              for other in sorted(DRAFTER.parent.glob(DRAFTER_GLOB)) if other != DRAFTER]
+    try:
+        errors += findings(load(DRAFTER), area_labels(CYBORG))
+    except Malformed as error:
+        errors.append(str(error))
     if errors:
         print(
-            f"{DRAFTER}: area labels from {CYBORG} must not select a release-notes "
-            "category or version level -- a pull request then renders under its "
-            "type and its area (see #413, #475):",
+            f"The shared release-drafter configuration is refused. An area label from {CYBORG} "
+            "must not select a category or version level: a pull request then renders under its "
+            "type and its area (see #413, #475).",
             file=sys.stderr,
         )
-        for e in errors:
-            print(f"  {e}", file=sys.stderr)
-        status = 1
-    return status
+        for error in errors:
+            print(f"  {shown(error)}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

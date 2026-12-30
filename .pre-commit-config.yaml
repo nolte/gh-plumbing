@@ -15,12 +15,15 @@ repos:
             language: python
             additional_dependencies: ['pyyaml']
             files: '^\.github/commons-settings\.yml$'
+          # `always_run`, not `files:`: pre-commit leaves deleted files out of
+          # the list it filters, so a commit that only deletes the shared
+          # configuration would skip the hook.
           - id: release-category-labels
             name: 'No area label selects a release-notes category (see #413, #475)'
             entry: .github/scripts/check-release-category-labels.py
             language: python
             additional_dependencies: ['pyyaml']
-            files: '^\.github/commons-(release-drafter(-v8)?|boring-cyborg)\.yml$'
+            always_run: true
             pass_filenames: false
           # A combined `actions/cache` step saves in its post step, after
           # everything the job ran -- third-party code included -- could

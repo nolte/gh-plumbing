@@ -56,7 +56,7 @@
 #
 # Previous propagation: 2026-08-01 (second) — propagate the new `experimental`
 # label from commons-settings.yml so the Settings App creates it portfolio-wide.
-# The `exp/` autolabeler in commons-release-drafter.yml is inert until the label
+# The `exp/` autolabeler in commons-release-drafter-v8.yml is inert until the label
 # exists in the repository it fires in.
 #
 # Previous propagation: 2026-08-01 — add the `actionlint / Workflow Lint` required

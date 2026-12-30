@@ -6,7 +6,7 @@ Release handling spans four workflows and one Probot configuration.
 - **`reusable-release-drafter-autolabel.yml`** applies the type label from each pull request's title and removes the type labels the title no longer implies, so the changelog files it under one category.
 - **`reusable-release-publish.yml`** promotes the open draft to a published release for a given tag, with an optional dry-run validation gate.
 - **`reusable-release-cd-refresh-master.yml`** points the presentation branch at the published release tag, so it always tracks the latest release. It fast-forwards the branch first: a plain push, with no force and no merge commit, whenever the branch is an ancestor of the release commit. That works under linear history and under a ban on force pushes. A pull-request requirement, a `pull_request` ruleset rule or classic required reviews, doesn't stop the attempt: GitHub accepts the push when the token's actor may bypass the requirement, and a failed push fails the run with a diagnosis that names it as the likely cause. A branch that already contains the release commit, as on a re-run of an older tag, isn't moved. Only when the branch has diverged does it read the target's protection: a merge commit where merge commits are allowed, or where only the classic protection is unreadable and no ruleset requires linear history; else a force-with-lease reset where it read that force pushes are allowed; else a loud refusal with a diagnosis. It never resets on protection it can't read, and it reads the ruleset rules across all pages. A branch refreshed by a merge stays diverged, so later releases merge again. See [ADR-001](../decisions/adr-001-presentation-branch-reset.md).
-- **`_extends: gh-plumbing:.github/commons-release-drafter-v8.yml`** provides shared release-drafter categorization. A caller whose pin still runs release-drafter v6 extends `commons-release-drafter.yml` instead, see [Upgrading to release-drafter v8](#upgrading-to-release-drafter-v8).
+- **`_extends: gh-plumbing:.github/commons-release-drafter-v8.yml`** provides shared release-drafter categorization. It needs release-drafter v8. A caller whose pin still runs v6 changes its pin and this pointer together, see [Upgrading to release-drafter v8](#upgrading-to-release-drafter-v8).
 
 ---
 
@@ -51,14 +51,26 @@ the check.
 _extends: gh-plumbing:.github/commons-release-drafter-v8.yml
 ```
 
-The file to extend follows the release-drafter version behind your pin of the reusable workflows:
+This is the only shared release-drafter configuration, and it needs release-drafter v8. The reusable workflows run v8 from gh-plumbing `v3.0.0` on. If your pin is older, see [Upgrading to release-drafter v8](#upgrading-to-release-drafter-v8).
 
-| Pinned gh-plumbing release | release-drafter | `_extends` target |
-| --- | --- | --- |
-| The release that carries the release-drafter v8 migration ([#625](https://github.com/nolte/gh-plumbing/issues/625)), or later | v8 | `gh-plumbing:.github/commons-release-drafter-v8.yml` |
-| Any earlier release | v6 | `gh-plumbing:.github/commons-release-drafter.yml` |
+!!! warning "Your own `categories` replace the shared list"
+    The shared `categories` list holds more than the changelog headings: it also keeps pull requests labeled `release` or `experimental` out of the notes, and it sets the version. If your `.github/release-drafter.yml` has its own `categories`, they replace the whole list. Without such rules of your own, those pull requests appear in the notes, and every release is a patch, even one with a `breaking-change` label. To add categories and keep the shared ones, use the long form of `_extends`:
 
-Both files hold the same categories, labels, and version rules. The v8 file extends the other one and overrides only `change-template`.
+    ```yaml title=".github/release-drafter.yml"
+    _extends:
+      from: gh-plumbing:.github/commons-release-drafter-v8.yml
+      strategy:
+        categories: append
+
+    categories:
+      - title: ⚡ Performance
+        when:
+          labels:
+            - "performance"
+    ```
+
+!!! warning "Deprecated keys in your own file"
+    Next to the shared list, `exclude-labels`, `exclude-paths`, or a `version-resolver.default` other than `patch` fails the Release Drafter run, because the list already has a category for that job. Labels under `version-resolver.major`, `version-resolver.minor`, or `version-resolver.patch` don't replace the shared version rules, they add to them. Write such rules as `categories` with `type: pre-exclude` or `type: version-resolver` instead. The shared configuration sets no deprecated key, so a deprecation warning in the log points at your own file.
 
 !!! tip "Categorization"
     Release-drafter buckets PRs by label. [commons-settings](../probot/settings.md) declares the shared label palette, and [boring-cyborg](../probot/labelling.md) applies the labels to each PR.
@@ -91,35 +103,34 @@ jobs:
     Under `pull_request`, a fork pull request gets a read-only token and the label write fails. The reusable checks out nothing and reads only metadata, such as the title and branch name. No code from the pull request runs with the write token. Don't add a checkout of the pull request head to it.
 
 !!! note "Area labels aren't categories"
-    boring-cyborg labels such as `documentation` or `cicd` describe *where* a pull request changed something. A category that matched one listed the pull request a second time, next to its type. A pre-commit hook in this repository refuses that combination.
+    boring-cyborg labels such as `documentation` or `cicd` describe *where* a pull request changed something. A category that matched one listed the pull request a second time, next to its type. A pre-commit hook in gh-plumbing refuses that combination in the shared configuration. It also refuses label patterns such as `*`, keys that release-drafter v8 deprecates, and a second shared release-drafter file.
 
 ### Upgrading to release-drafter v8
 
-The release that carries the release-drafter v8 migration ([#625](https://github.com/nolte/gh-plumbing/issues/625)) moves `reusable-release-drafter.yml` and `reusable-release-drafter-autolabel.yml` from release-drafter v6 to v8. Under v8, a `change-template` that uses the change variables `$TITLE`, `$NUMBER`, or `$AUTHOR` fails the run. Under v6, their replacements, such as `$CHANGE_TITLE`, come out as plain text, because v6 doesn't know them. No single template works for both versions, so gh-plumbing ships two shared files.
+From gh-plumbing `v3.0.0` on, `reusable-release-drafter.yml` and `reusable-release-drafter-autolabel.yml` run release-drafter v8 ([#625](https://github.com/nolte/gh-plumbing/issues/625)). Up to `v2.4.0` they run v6 or older. The shared configuration works with v8 only: v6 doesn't know its change variables, such as `$CHANGE_TITLE`, and prints them as plain text. The earlier file for v6, `commons-release-drafter.yml`, no longer exists.
 
-Your pin decides which release-drafter version runs. The shared configuration doesn't follow that pin: release-drafter reads it from the default branch of gh-plumbing. So change both in the same pull request:
+Your pin decides which release-drafter version runs. The shared configuration doesn't follow that pin: release-drafter reads it from the default branch of gh-plumbing. An old pin therefore doesn't keep the old file. Change both in the same pull request:
 
-1. Raise the pin of `reusable-release-drafter.yml` and `reusable-release-drafter-autolabel.yml` to that release or a later one.
-2. Point `.github/release-drafter.yml` at the v8 file:
+1. Raise the pin of `reusable-release-drafter.yml` and `reusable-release-drafter-autolabel.yml` to `v3.0.0` or later.
+2. Point `.github/release-drafter.yml` at the shared file:
 
     ```yaml title=".github/release-drafter.yml"
     _extends: gh-plumbing:.github/commons-release-drafter-v8.yml
     ```
 
 !!! warning "Change the pin and the pointer together"
-    With the new pin and the old pointer, the Release Drafter run fails with `'change-template' uses variables removed from change-entry templates`. The other way round doesn't work either: release-drafter v6 can't use the v8 file. So switch the pointer in the same pull request as the pin, not before.
+    With the new pin and the old pointer, both workflows fail with `Repo load failed. Config file not found with error 404. (target: nolte/gh-plumbing:.github/commons-release-drafter.yml)`. The new pointer doesn't help under the old pin either, because v6 can't use the shared file.
+
+    A caller that changes neither still points at the deleted file. How a v6 run reacts to that is untested, so don't rely on its draft until you have upgraded.
 
 !!! note "Templates of your own"
-    A repository that overrides `change-template`, `pr-template`, or `commit-template` in its own `.github/release-drafter.yml` uses the `$CHANGE_*` names under v8, for example `$CHANGE_TITLE` instead of `$TITLE`.
+    A repository that overrides `change-template`, `pr-template`, or `commit-template` in its own `.github/release-drafter.yml` uses the `$CHANGE_*` names under v8, for example `$CHANGE_TITLE` instead of `$TITLE`. An old name in `change-template` fails the run with `'change-template' uses variables removed from change-entry templates`.
 
 !!! note "Extending a file in the same repository"
     Under v8, release-drafter resolves a relative `_extends` target in the same repository and ref starting from the folder of the extending file. A target in another repository still starts at that repository's root, so the pointer in the preceding steps needs no change. A repository that extends a file of its own writes a leading `/`, which starts at the repository root: `/.github/<file>`. This repository itself uses `gh-plumbing:/.github/commons-release-drafter-v8.yml`.
 
 !!! note "Where v8 reads your configuration"
     Under v8, release-drafter reads the repository's own `.github/release-drafter.yml` from the ref the workflow runs for. Under v6, it always came from the default branch. For a push to the default branch, and for `pull_request_target` on a pull request against the default branch, both are the same ref.
-
-!!! note "Deprecation warnings in the log"
-    In every Release Drafter run that updates the draft, v8 logs deprecation warnings for `categories[*].labels`, `exclude-labels`, and `version-resolver.*.labels`. They come from the shared base file, which still serves callers on v6. A run of `reusable-release-drafter-autolabel.yml` doesn't show them. They're expected and need no action.
 
 The workflow files need no other change. Under v8, the action takes its token from an input, and both reusable workflows pass it. `secrets.token`, `app-id`, and the `permissions:` of the calling job stay as they are.
 
@@ -251,14 +262,6 @@ jobs:
     ```
 
 === "Release drafter Probot configuration"
-
-    ```yaml
-    {%
-       include "../../../.github/commons-release-drafter.yml"
-    %}
-    ```
-
-=== "Release drafter Probot configuration, v8"
 
     ```yaml
     {%
