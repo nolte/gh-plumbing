@@ -54,8 +54,8 @@ consistency_check:
 Step 1 of the migration of the masking guard onto one shell lexer (R-6,
 nolte/gh-plumbing#641; `project/plans/masking-guard-shared-lexer.md`, "Step 1.
 Lexer core"). `scripts/workflow_command_masking.py` gains `lex(text, entry)` and
-its result `Lexed`, which hold the quote, comment, substitution and
-here-document boundaries of a text once. `nested_walk`,
+its result `Lexed`, which hold the quote, comment and substitution boundaries of
+a text once, here-document text included. `nested_walk`,
 `nested_arithmetic_walk`, `nested_quote_walk` and `ansi_quotes_marked` become
 views of that result, and so do the `escaped` and `spaces` lists that
 `nested_walk` fills.

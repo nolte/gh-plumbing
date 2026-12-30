@@ -12,10 +12,12 @@ features: [F-9, F-10]
 
 ## Goal
 
-A maintainer who works on `scripts/workflow_command_masking.py` finds the quote,
-comment, substitution and here-document boundaries of a shell text in one
-place, `lex` and its result `Lexed`. The tables in the pull request show that
-the guard refuses and accepts exactly what it did before. The sprint delivers
+A maintainer who moves a reader of `scripts/workflow_command_masking.py` finds
+one lexer to move it onto: `lex` and its result `Lexed`, which hold the quote,
+comment and substitution boundaries of a text, here-document text included. The
+other readers still decide their own boundaries until steps 2 to 11. The tables
+in the pull request show that the guard refuses and accepts what it did before,
+on every body of the corpus and of this repository. The sprint delivers
 step 1 of roadmap item R-6 from issue #641 and the corpus change that comes
 before it.
 
@@ -30,7 +32,9 @@ corpus with F-9's generators, against the baseline F-9 names in the plan.
 
 F-10 `acceptance-3` verifies the sprint value: the verdict differential, the
 audit of this repository and the interpreter-detection grid show no difference
-from the guard at the baseline.
+from the guard at the baseline. That the lexer exists and that the `nested_walk`
+family reads from it rests on F-10 `acceptance-1`, `acceptance-2` and
+`acceptance-6`.
 
 ## Features
 
@@ -46,6 +50,14 @@ from the guard at the baseline.
 - The Python and Node readers of the guard. Criterion 2 of #641 covers the
   shell readers only.
 - Roadmap item R-4. This sprint starts after sprint 4 closes.
+
+## Risks
+
+- F-10 stops if the two readings `nested_walk` has of `$$'` can't both be views
+  of one `Lexed`. The choice then goes to the operator, and the value statement
+  may no longer hold.
+- F-9 stops if a new generator uncovers a body that bash prints and the guard
+  accepts, unless an issue and a gap entry cover it. F-10 waits for F-9.
 
 ## Review notes
 
