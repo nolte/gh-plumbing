@@ -24,6 +24,17 @@ jobs:
 
     runs-on: ubuntu-26.04
     steps:
+      # Before the checkout, and the order matters: setup-trivy clones its
+      # install script into `./trivy` of the workspace and deletes that
+      # directory afterwards. After the checkout it would take a caller's own
+      # top-level `trivy/` with it, and the scan would miss those files without
+      # a word (#686). trivy-action runs the same setup unless told to skip it.
+      # Renovate reads `version` itself, so it needs no annotation.
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.70.0
+
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +43,8 @@ jobs:
       - name: Run Trivy vulnerability scanner in repo mode
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          # Installed above, before the checkout; see there.
+          skip-setup-trivy: true
           scan-type: 'fs'
           ignore-unfixed: true
           # `format: sarif` is native. The previous `format: template` plus
@@ -88,16 +101,17 @@ jobs:
 
             # Trivy scans every text file for secrets, its own report included,
             # and that quotes advisory texts. It is uploaded by now. Then undo
-            # what the steps above did to the caller's files: setup-trivy
-            # deletes a top-level `trivy/`, and a committed symlink named like
-            # the report made the first scan overwrite its target, which may
-            # even be `$report`. LFS files stay pointers, as in the checkout.
+            # what the first scan did to the caller's files: a committed
+            # symlink named like the report made it overwrite the link's
+            # target, which may even be `$report`, and trivy-action deletes a
+            # top-level `trivy_envs.txt`. LFS files stay pointers, as in the
+            # checkout.
             rm -f trivy-results.sarif "$report" || return 1
             GIT_LFS_SKIP_SMUDGE=1 git restore . || return 1
 
-            # trivy-action left `trivy` on PATH and its database in the
-            # workspace; `--skip-db-update` makes this scan judge by the same
-            # one. Trivy exits 1 on its own errors, hence 10 for findings. The
+            # setup-trivy put `trivy` on PATH and trivy-action left its database
+            # in the workspace; `--skip-db-update` makes this scan judge by the
+            # same one. Trivy exits 1 on its own errors, hence 10 for findings. The
             # flags override a caller's trivy.yaml, which could otherwise drop
             # a scanner or send the report elsewhere.
             trivy fs --cache-dir "${GITHUB_WORKSPACE}/.cache/trivy" --skip-db-update \

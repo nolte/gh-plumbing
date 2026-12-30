@@ -41,7 +41,8 @@ repos:
           # The same save-after-everything shape, built into setup actions:
           # setup-node caches npm's store unless `package-manager-cache: false`
           # is set (#494), setup-python and setup-tflint when given `cache:`.
-          # Their post step saves after the job's later steps ran. Unlike the
+          # Their post step saves after the job's later steps ran. setup-trivy's
+          # `cache:` is refused for restoring the binary (#686). Unlike the
           # hook above, the predicate needs the step's `with:` keys, so it is a
           # script that reads the YAML, scanning every workflow and action.
           - id: no-builtin-action-cache

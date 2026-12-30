@@ -180,7 +180,9 @@ jobs:
   # shell again, no coverage line.
   # tests/test_reusable_trivy.py runs the failing step of reusable-trivy.yaml
   # against a stub Trivy, so a critical finding and a failed scan both keep the
-  # job red, told apart (#682); shell again, no coverage line.
+  # job red, told apart (#682); shell again, no coverage line. It also holds
+  # the #686 class guard: no workflow installs Trivy after a checkout, where
+  # the setup would delete a caller's `trivy/`.
   # tests/test_refresh_master_strategy.py drives the strategy, refresh and
   # refusal steps of reusable-release-cd-refresh-master.yml against a stub gh
   # and real git repositories (#524, #525), and
