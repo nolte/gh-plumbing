@@ -71,7 +71,8 @@ Those are fixed in step 3.
 
 The lexer stays in the guard's own file, because the differential tool loads
 one file per guard version. The feature comes after F-9: its proofs run over
-the corpus with F-9's generators, against the baseline F-9 names in the plan.
+the corpus with F-9's generators, against the comparison baseline F-9 names in
+the plan, called the plan's baseline commit here.
 
 ## Acceptance criteria
 

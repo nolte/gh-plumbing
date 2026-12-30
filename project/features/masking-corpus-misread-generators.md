@@ -83,7 +83,7 @@ commit every later step compares against anew.
 - [ ] **acceptance-2** `python3 scripts/tests/masking_differential.py ends` over the five P1 seeds lists at least one generated text of each of the five forms among its differing ends.
 - [ ] **acceptance-3** The plan's table under "Substitution ends against bash" carries the counts of that run (bodies, unique texts, substitutions, differing ends per class) in a column of its own, as the reference for steps 1 to 11, beside the counts of 2026-12-25, which stay.
 - [ ] **acceptance-4** The corpus run reports no accepted body that prints the value without a known gap and no body without an end, for seed 548 at 2000 bodies and for each of the five P1 seeds at 20000. A false accept the new forms uncover has an entry in `GAPS` named for its issue.
-- [ ] **acceptance-5** `scripts/workflow_command_masking.py` equals its content at the baseline commit the plan names.
+- [ ] **acceptance-5** `scripts/workflow_command_masking.py` equals its content at the comparison baseline the plan names (acceptance-7).
 - [ ] **acceptance-6** The plan states question 4 as decided in each of five sections (Can an existing reader be promoted?; Substitution ends against bash; Step 0; Step 3; Open questions): `nested_walk` stays the base of the lexer, the generators for the known misreads come before step 1, and their fix stays in step 3, not before step 2. No sentence of the plan still says that the corpus generates none of these forms.
 - [ ] **acceptance-7** The plan names as its comparison baseline a commit at which the guard equals the guard on `develop` when this feature is done, uses it in every instruction to compare against the baseline, and states what changed in the guard between `455d96c` and that commit. It keeps `455d96c`, named apart from the comparison baseline, as the commit its line numbers refer to.
 
@@ -166,7 +166,7 @@ Resolution: proceed.
 
 **Drift: the decision touches eight places of the plan.** Established: lines
 35, 210–215 and 484 leave question 4 open; lines 189, 201, 294–297, 319 and 479
-need an edit after the decision and the generators exist. acceptance-6 and its hook
+need an edit because of the decision or the new generators. acceptance-6 and its hook
 name the five sections. The feature list of R-6 in the roadmap
 (`roadmap.md:147-161`) has no entry for this feature and line 143 says "twelve
 steps"; that belongs to the roadmap skills, not to this file. Resolution:
