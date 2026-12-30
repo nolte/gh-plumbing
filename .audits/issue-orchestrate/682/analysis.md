@@ -88,5 +88,15 @@ P1 → P2
 
 | Finding | Source | Outcome | Reproduction | Issue |
 |---|---|---|---|---|
+| top-level `trivy/` missing from the scan | security-briefed diff review | fixed | reviewer, real Trivy or mutation | #682 |
+| symlink at the SARIF path hides a lockfile | security-briefed diff review | fixed | reviewer, real Trivy or mutation | #682 |
+| `trivy.yaml` drops scanners or package types | security-briefed diff review | fixed; other narrowing documented | reviewer, real Trivy or mutation | #682 |
+| committed Trivy database accepted | security-briefed diff review | fixed | reviewer, real Trivy or mutation | #682 |
+| job `if` and workflow `defaults` untested | security-briefed diff review | fixed | reviewer, real Trivy or mutation | #682 |
+| report from before the scan accepted | security-briefed diff review | fixed | reviewer, real Trivy or mutation | #682 |
+| LFS guard untested | security-briefed diff review | fixed | reviewer, real Trivy or mutation | #682 |
 
 ## Dispatch log
+
+- P1: nolte-engineering:fullstack-developer, done. P2: nolte-shared:audience-doc-author, done.
+- Review: independent agent at 192578f and 4ad9205, no blocking finding; the last two fixes are in 02e4de7, checked by mutation.
