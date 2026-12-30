@@ -1,8 +1,7 @@
 ---
 # These settings are synced to GitHub by https://probot.github.io/apps/release-drafter/
 
-# The `-v8` file, because this repository's release-drafter workflows run
-# release-drafter v8; see its header for why two commons files exist.
+# The shared configuration; its header says why the name carries `-v8`.
 #
 # The leading `/` is specific to this repository. From v8 on release-drafter
 # resolves a relative `_extends` target in the same repository and ref against

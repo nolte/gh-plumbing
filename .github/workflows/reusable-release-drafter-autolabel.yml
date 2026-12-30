@@ -94,10 +94,10 @@ jobs:
       # configuration the label the title implies is then on the pull request;
       # a consumer whose own configuration names its labels differently never
       # gets it, and the step below then removes nothing. The regexes mirror
-      # the `autolabeler:` title rules in .github/commons-release-drafter.yml;
-      # keep the two in step. Only those four labels are ever removed -- also
-      # when a consumer's own rule assigned one of them by file path or branch
-      # and the title implies another.
+      # the `autolabeler:` title rules in
+      # .github/commons-release-drafter-v8.yml; keep the two in step. Only those
+      # four labels are ever removed -- also when a consumer's own rule assigned
+      # one of them by file path or branch and the title implies another.
       - name: Remove type labels the title no longer implies
         env:
           GH_TOKEN: ${{ secrets.token }}

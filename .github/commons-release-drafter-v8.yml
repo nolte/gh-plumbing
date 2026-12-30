@@ -1,30 +1,148 @@
 ---
-# release-drafter v8 form of the portfolio-wide commons. Extend this file from
-# a repository whose release-drafter workflows call the gh-plumbing reusables
-# at a version that runs release-drafter v8:
+# Portfolio-wide release-drafter configuration. Every repository that extends
+# it reads it live from gh-plumbing's default branch, whatever version of the
+# reusable workflows it pins, so a change here reaches all of them the next
+# time release-drafter runs there:
 # `_extends: gh-plumbing:.github/commons-release-drafter-v8.yml`.
 #
-# It exists because one `change-template` cannot serve both versions. v8
-# refuses to run with the unprefixed change variables (`$TITLE`, `$NUMBER`,
-# `$AUTHOR`), and v6 doesn't know the `$CHANGE_*` ones and prints them into
-# the notes as written. Consumers pin the reusable workflows by tag or commit
-# but read this configuration from gh-plumbing's default branch, so the two
-# don't change together: both files must exist until every consumer has moved
-# to a v8 reusable.
+# The name carries `-v8` because the pointer in every consumer names it. The
+# file replaced a pair, one for release-drafter v6 and this one for v8 (#625,
+# #629); renaming it would mean a change in each consumer.
 #
-# Everything else is inherited. Edit categories, the version resolver and the
-# autolabeler in commons-release-drafter.yml only; this file carries nothing
-# but the keys whose syntax differs on v8.
+# It needs release-drafter v8. A caller whose reusable still runs v6 can't use
+# it: v6 doesn't know the `$CHANGE_*` variables and prints them into the notes
+# as written. Such a caller moves its pin to a v8 reusable first.
+#
+# Consumers run different v8 releases. Use only keys that the oldest of them
+# knows: v8.0.0 drops an unknown key without a warning, and it compares labels
+# literally where v8.1.0 also reads `*` and `/regex/`.
 
-# The leading `/` starts at the repository root, and every caller needs it. At
-# this step both files are in gh-plumbing at the same ref -- the default
-# branch for a consumer, the run's ref for gh-plumbing itself -- and
-# release-drafter v8 resolves a relative target in the same repository and ref
-# against this file's directory.
-_extends: /.github/commons-release-drafter.yml
+# $RESOLVED_VERSION, not $NEXT_PATCH_VERSION. Before the version-resolver
+# categories below existed every release was a patch regardless of what landed,
+# so a `breaking-change` label had no effect on the version. That combination
+# is worse than it sounds: consumers pin by tag and update through Renovate,
+# and a patch bump is the update class most likely to be automerged or waved
+# through -- so the change least likely to be scrutinised was the one carrying
+# the break.
+name-template: v$RESOLVED_VERSION
+tag-template: v$RESOLVED_VERSION
 
-# Renders the same line as the v6 template in commons-release-drafter.yml:
-# the escaped title in a code span, `#<number>`, and the pull request's author
-# without co-authors. Keep the two in step. `change-title-escapes` is
-# inherited and applies to `$CHANGE_TITLE`.
+branches:
+  - master
+  - develop
+
+# The label lists carry both the Conventional-Commits labels the portfolio
+# actually applies (`feat`, `fix`) and the GitHub defaults (`enhancement`,
+# `bug`). Previously the categories matched only the defaults, so a PR labelled
+# `fix` -- the portfolio convention -- fell into the uncategorised remainder of
+# the changelog and never appeared under a heading.
+categories:
+  - title: 🚀 Features
+    when:
+      labels:
+        - "feat"
+        - "enhancement"
+  - title: 🐛 Bug Fixes
+    when:
+      labels:
+        - "fix"
+        - "bug"
+  # Only labels that are a category in their own right. `project-config`,
+  # `cicd` and `dependencies` used to sit here too, and they are *area* labels
+  # -- boring-cyborg derives them from the touched paths, so they co-occur with
+  # a type label rather than replacing it. release-drafter lists a pull request
+  # under every matching category, so `fix(workflows):` appeared under both Bug
+  # Fixes and Maintenance, and `fix(vale):` under three headings at once (#413).
+  # `documentation` stayed behind and is the same class: boring-cyborg applies
+  # it to every pull request touching `docs/**`, so a `fix(ci):` that also
+  # updated a page rendered under both Bug Fixes and Maintenance (#475). The
+  # type label for a docs pull request is `docs`, from the `docs(...)` title.
+  # `.github/scripts/check-release-category-labels.py` refuses the class, for
+  # the version-resolver categories below too.
+  - title: 🧰 Maintenance
+    when:
+      labels:
+        - "chore"
+        - "docs"
+
+  # What never enters the notes, whatever else it is labelled; it doesn't count
+  # for the version either. The autolabeler below sets both labels.
+  - type: pre-exclude
+    when:
+      labels:
+        - "release"
+        - "experimental"
+
+  # The version: the highest increment any pull request in the release asks
+  # for. The category without `when` applies when no pull request matched one
+  # with a `when`, so a release without a breaking change or a feature is a
+  # patch, and the patch labels need no list here.
+  - type: version-resolver
+    semver-increment: major
+    when:
+      labels:
+        - "breaking-change"
+  - type: version-resolver
+    semver-increment: minor
+    when:
+      labels:
+        - "feat"
+        - "enhancement"
+  - type: version-resolver
+    semver-increment: patch
+
+autolabeler:
+  # Derive the type label from the title, so every pull request carries exactly
+  # one and the categories above always find it. Without this the type label was
+  # applied by hand and the result was arbitrary: of twelve consecutive merges,
+  # #415 carried `fix` *and* `chore` (two categories), #418 was a `feat(...)`
+  # carrying only `chore` (filed under Maintenance), and #420 carried no type
+  # label at all (the uncategorised remainder). Deriving it removes all three
+  # shapes at once, and is what makes reducing Maintenance above safe: a pull
+  # request touching only `.github/workflows/**` still lands under its type.
+  #
+  # release-drafter evaluates this block only on `pull_request` and
+  # `pull_request_target` events, never on the `push` that updates the draft.
+  # A repository gets it by calling `reusable-release-drafter-autolabel.yml`
+  # from a `pull_request_target` workflow; without that caller the block is
+  # inert and type labels depend on someone applying them by hand -- which is
+  # how the fork pull request #461 landed uncategorised (#475).
+  #
+  # `chore(release):` matches both this and the `release` rule below; that is
+  # intended, since the `pre-exclude` category above removes a `release` entry from
+  # the notes entirely.
+  - label: "feat"
+    title:
+      - '/^feat(\(.+\))?!?:/'
+  - label: "fix"
+    title:
+      - '/^fix(\(.+\))?!?:/'
+  - label: "chore"
+    title:
+      - '/^chore(\(.+\))?!?:/'
+  - label: "docs"
+    title:
+      - '/^docs(\(.+\))?!?:/'
+  - label: "release"
+    title:
+      - '/^chore\(release\):/'
+  # Exploratory work is not something a consumer shipped, so it does not belong
+  # in the changelog. Without this pairing an `exp/` pull request landed
+  # uncategorised in the "shipped" section, which reads as a delivered change.
+  - label: "experimental"
+    branch:
+      - '/^exp\//'
+
+# Release notes lint PR titles as metadata, not as prose. A title such as
+# `fix(ci): update actionlint and reviewdog` otherwise triggers Vale's spelling
+# and terminology rules and blocks publishing. Escape literal backticks so a
+# title cannot terminate the inline code span.
+# `$CHANGE_AUTHOR` names the pull request's author only, on purpose: listing
+# co-authors would change the format of every release note.
 change-template: '- `$CHANGE_TITLE` ($CHANGE_REFERENCE) @$CHANGE_AUTHOR'
+change-title-escapes: '`'
+
+template: |
+  ## Changes
+
+  $CHANGES
