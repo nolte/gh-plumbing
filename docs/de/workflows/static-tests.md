@@ -195,6 +195,51 @@ jobs:
 
 ---
 
+## Sicherheitsscan
+
+`reusable-trivy.yaml` durchsucht die Dateien des aufrufenden Repositorys mit [Trivy](https://trivy.dev/) nach verwundbaren Abhängigkeiten und eingecheckten Secrets und lädt das Ergebnis in den Security-Tab hoch. Standardmäßig lässt ein Befund den Job nie fehlschlagen. Verlangst du in diesem Zustand den Check `security / Build`, belegt er nur, dass der Scan gelaufen ist, nicht, dass er nichts gefunden hat.
+
+Mit `fail-on-findings: true` schlägt der Job bei kritischen Befunden fehl:
+
+```yaml title=".github/workflows/build-static-tests.yaml"
+jobs:
+  security:
+    permissions:
+      contents: read
+      security-events: write # Upload in den Security-Tab
+      actions: read # braucht der Upload in einem privaten Repository
+    uses: nolte/gh-plumbing/.github/workflows/reusable-trivy.yaml@<full-commit-sha> # <release-tag>
+    with:
+      fail-on-findings: true
+```
+
+| Input | Standard | Zweck |
+| --- | --- | --- |
+| `fail-on-findings` | `false` | Lässt den Job bei einer Schwachstelle vom Schweregrad `CRITICAL` fehlschlagen, für die es eine korrigierte Version gibt, oder bei einem kritischen Secret, etwa einem AWS-Zugriffsschlüssel. Das Job-Log listet diese Befunde auf. |
+
+Es entscheidet ein zweiter Scan nach dem Upload, ein roter Job hat seine Ergebnisse also trotzdem abgeliefert. Niedrigere Schweregrade lassen den Job nicht fehlschlagen, obwohl der Security-Tab sie zeigt. Auch eine Schwachstelle ohne korrigierte Version lässt ihn nicht fehlschlagen, und der Security-Tab führt sie nicht auf.
+
+Bei Pull-Requests aus Forks und von Dependabot hat das Token nur Leserechte, deshalb überspringt der Workflow den Upload. Mit `fail-on-findings: true` beurteilt der Check sie trotzdem, und nur das Job-Log zeigt ihre Befunde.
+
+### Einen Befund akzeptieren
+
+Aktualisiere zuerst die Abhängigkeit, oder entferne und widerrufe das Secret. Um einen Befund bewusst zu akzeptieren, trägst du seine ID in eine Datei `.trivyignore` in der Wurzel des Repositorys ein, eine ID pro Zeile, mit dem Grund in einem Kommentar:
+
+```text title=".trivyignore"
+# <Grund>
+<CVE-ID>
+```
+
+Das Job-Log zeigt die ID; bei einem Secret ist es der Name in Klammern, etwa `aws-access-key-id`. Ein Eintrag gilt für das ganze Repository, die ID eines Secrets nimmt also jedes Secret dieses Typs aus. Der Eintrag entfernt den Befund auch aus dem Upload in den Security-Tab.
+
+!!! warning "Änderungen an `.trivyignore` und `trivy.yaml` prüfen"
+    Ein Pull-Request kann seinen eigenen Eintrag in `.trivyignore` mitbringen und den Check damit grün färben. Er kann den Scan auch über eine `trivy.yaml` in der Wurzel des Repositorys einschränken, zum Beispiel mit `scan.skip-files`. Prüfe Änderungen an beiden Dateien im Review.
+
+!!! info "Der Check kann ohne Codeänderung rot werden"
+    Jeder Lauf lädt die aktuelle Schwachstellendatenbank herunter. Eine neu veröffentlichte kritische Schwachstelle kann einen Job fehlschlagen lassen, der am Vortag noch bestanden hat. Kann der zweite Scan nicht zu Ende laufen, schlägt der Job mit `Trivy could not scan the repository` fehl, statt zu bestehen. Schlägt der erste Scan fehl, endet der Job dort mit der Meldung von Trivy selbst, gleich was der Input sagt.
+
+---
+
 ## Terraform-Prüfungen
 
 `reusable-terraform-checks.yaml` führt die in Terraform eingebauten Prüfungen auf einem Modul aus. Der Workflow installiert ein festgelegtes Terraform-Release mit [hashicorp/setup-terraform](https://github.com/hashicorp/setup-terraform) und führt im Verzeichnis des Moduls vier Schritte aus, von denen jeder den Job für sich fehlschlagen lässt:

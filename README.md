@@ -45,7 +45,7 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 | ```reusable-stale.yaml```                    | Mark and close stale issues and pull requests via [actions/stale](https://github.com/actions/stale).                                                             |
 | ```reusable-terraform-checks.yaml```         | Run `terraform fmt -check`, `validate` and `test` on one Terraform module with a pinned Terraform release, credential-free, so tests that use `mock_provider` run on every pull request. |
 | ```reusable-tf-lint.yaml```                  | Lint Terraform sources with [terraform-linters/setup-tflint](https://github.com/terraform-linters/setup-tflint).                                                 |
-| ```reusable-trivy.yaml```                    | Scan the repository with [aquasecurity/trivy-action](https://github.com/aquasecurity/trivy-action).                                                              |
+| ```reusable-trivy.yaml```                    | Scan the repository with [aquasecurity/trivy-action](https://github.com/aquasecurity/trivy-action) and upload the findings to the Security tab, with an optional `fail-on-findings` gate for critical ones. |
 
 <!--td-workflows-end-->
 
