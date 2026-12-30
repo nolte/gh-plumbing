@@ -49,13 +49,16 @@ branch turns the check red and names the file and line.
 
 - Fixing unpinned references in consumer repositories. Each consumer pins its
   own workflows when it moves to the major release that carries F-3.
-- Nested references inside third-party actions. Whether `zizmor` reads them is
-  an open point of F-3.
+- Nested references inside third-party actions. `zizmor` runs offline and doesn't
+  read them, see the note of 2026-12-26 in F-3.
 - Sprint 3 and roadmap item R-6. This sprint starts after sprint 3 closes.
 
 ## Review notes
 
 Closed on 2026-12-30.
+
+The sprint passed `review` in the closing session: features, verifier and
+artefact were checked before the status changed to `closed`.
 
 **Value delivered.** `features/unpinned-action-check.md` (F-3) `acceptance-1`
 verifies the value statement and is checked. Its hook,

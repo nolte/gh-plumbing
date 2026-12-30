@@ -213,7 +213,7 @@ corpus change of F-6 shipped first, in `nolte/claude-shared` `v1.0.0`.
   is required, the Renovate bump PR itself is blocked.
 - nolte/vale-style extends the Renovate preset at `#v1.1.12`, without
   `pinDigests`, so it gets no automated re-pinning.
-- Settled on 2026-12-26: the step runs `zizmor` 1.33.1 with `--no-config`, so the
+- Settled on 2026-12-26: the step ran `zizmor` 1.33.1 on that day with `--no-config`, so the
   default `unpinned-uses` policy applies; measured, it refuses a tag, a branch, a
   short digest and a 41-character ref. A digest after a second `@` passes, a known gap
   the workflow page documents.
