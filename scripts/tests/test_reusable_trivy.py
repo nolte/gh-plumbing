@@ -129,6 +129,24 @@ def test_no_report_means_nothing_was_scanned(run, status):
     assert proc.stdout.splitlines()[-1].startswith(NOT_SCANNED)
 
 
+def test_a_report_from_before_the_scan_does_not_count(run):
+    (run.temp / "trivy-report").write_text("planted", encoding="utf-8")
+    proc = run(0, report="none")
+    assert proc.returncode == 1
+    assert proc.stdout.splitlines()[-1].startswith(NOT_SCANNED)
+    assert "planted" not in proc.stdout
+
+
+def test_the_restore_downloads_no_lfs_files(run):
+    stub = run.bin / "git"
+    stub.write_text("""#!/usr/bin/env bash
+if [[ "$1" == restore && "${GIT_LFS_SKIP_SMUDGE:-}" != 1 ]]; then echo "would download" >&2; exit 1; fi
+exec /usr/bin/git "$@"
+""", encoding="utf-8")
+    stub.chmod(0o755)
+    assert run(0).returncode == 0
+
+
 def test_the_scan_is_the_promised_one(run):
     proc = run(0)
     assert proc.args_seen == [

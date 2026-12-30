@@ -90,9 +90,9 @@ jobs:
             # and that quotes advisory texts. It is uploaded by now. Then undo
             # what the steps above did to the caller's files: setup-trivy
             # deletes a top-level `trivy/`, and a committed symlink named like
-            # the report made the first scan overwrite its target. LFS files
-            # stay pointers, as in the checkout.
-            rm -f trivy-results.sarif || return 1
+            # the report made the first scan overwrite its target, which may
+            # even be `$report`. LFS files stay pointers, as in the checkout.
+            rm -f trivy-results.sarif "$report" || return 1
             GIT_LFS_SKIP_SMUDGE=1 git restore . || return 1
 
             # trivy-action left `trivy` on PATH and its database in the
