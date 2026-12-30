@@ -1,11 +1,11 @@
 ---
 id: F-3
 title: Refuse non-digest-pinned actions in the shared `actionlint` check
-status: in_progress
+status: done
 roadmap_item: R-4
 sprint: 4
 created: 2026-11-15
-ended: null
+ended: 2026-12-30
 verifies_sprint_value: acceptance-1
 consistency_check:
   performed_at: 2026-11-15
@@ -81,7 +81,7 @@ the updated workflow documentation shows.
 - [x] **acceptance-3** gh-plumbing's own workflows pass the check.
 - [x] **acceptance-4** The `zizmor` step fails regardless of the `fail_level` and `actionlint_flags` inputs.
 - [x] **acceptance-5** Every `nolte/gh-plumbing` usage example under `docs/` (EN and DE) and in this repository's `CLAUDE.md` shows a digest pin with a trailing tag comment; none recommends `@develop` or a bare tag.
-- [ ] **acceptance-6** The change ships in a new major release whose release notes announce the breaking change for consumers.
+- [x] **acceptance-6** The change ships in a new major release whose release notes announce the breaking change for consumers.
 
 ## Test hooks
 
@@ -90,7 +90,7 @@ the updated workflow documentation shows.
 - **acceptance-3**: `actionlint` job on gh-plumbing's own pull request #665 green, run 51965819178; passing
 - **acceptance-4**: `scripts/tests/test_reusable_actionlint.py::test_the_check_does_not_depend_on_the_inputs` reads the shipped workflow: neither input reaches the job's environment or the two steps, both steps run when `actionlint` failed, and nothing carries `continue-on-error`; passing
 - **acceptance-5**: `grep -rnE 'nolte/gh-plumbing/[^ ]+@' docs CLAUDE.md | grep -vE '@<full-commit-sha> # <release-tag>'` returns nothing, and every line that `grep -rnE '@(develop|master|v?[0-9X]+\.)' docs CLAUDE.md` prints warns against the form; passing
-- **acceptance-6**: manual review of the release tag and release notes; pending
+- **acceptance-6**: manual review of the `v4.0.0` tag and its release notes; passing
 
 ## Consistency notes
 
@@ -197,6 +197,15 @@ check and #666 the examples. Established on `fdcd0af`:
   reusable workflows and composite `action.yml` files in the repository. It runs
   with `--offline`, so it doesn't fetch third-party actions; no test covers that.
 
+**Note of 2026-12-30 (the release that carries the check).** Established:
+`v4.0.0` was published on 2026-12-30 at 13:40:39Z from `94c5df1`, which contains
+#665 and #666. The previous release is `v3.1.0`, so it's a new major. Its notes
+name the break under "Consumer actions": a tag or a branch pin turns
+`reusable-actionlint.yaml` red, and no input relaxes it. The release ships
+`zizmor` 1.34.0 (#678), not the 1.33.1 that the notes of 2026-12-26 measured; the
+tests of `scripts/tests/test_reusable_actionlint.py` pass at the tag. The
+corpus change of F-6 shipped first, in `nolte/claude-shared` `v1.0.0`.
+
 ## Risks
 
 - Accepted in requirements round 7: every consumer that bumps to the release
@@ -204,7 +213,7 @@ check and #666 the examples. Established on `fdcd0af`:
   is required, the Renovate bump PR itself is blocked.
 - nolte/vale-style extends the Renovate preset at `#v1.1.12`, without
   `pinDigests`, so it gets no automated re-pinning.
-- Settled on 2026-12-26: the step runs `zizmor` 1.33.1 with `--no-config`, so the
+- Settled on 2026-12-26: the step ran `zizmor` 1.33.1 on that day with `--no-config`, so the
   default `unpinned-uses` policy applies; measured, it refuses a tag, a branch, a
   short digest and a 41-character ref. A digest after a second `@` passes, a known gap
   the workflow page documents.
