@@ -1,11 +1,11 @@
 ---
 id: F-4
 title: Best-practices rule against post-publish release rewrites
-status: in_progress
+status: done
 roadmap_item: R-4
 sprint: 4
 created: 2026-11-15
-ended: null
+ended: 2026-12-30
 verifies_sprint_value: null
 consistency_check:
   performed_at: 2026-11-15
@@ -48,17 +48,17 @@ drafted release notes of nolte/vale-style v0.1.14 to v0.1.17.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** The canonical EN spec states the rule as a MUST, phrased as the platform binding of the `continuous-delivery` §B invariant that it references rather than restates.
-- [ ] **acceptance-2** The rule names `gh release upload` without `--clobber` as the safe primitive and the `ncipollo/release-action` `allowUpdates` options that must be set.
-- [ ] **acceptance-3** The DE translation is structurally in sync.
-- [ ] **acceptance-4** The rationale cites the nolte/vale-style v0.1.14 to v0.1.17 release bodies.
+- [x] **acceptance-1** The canonical EN spec states the rule as a MUST, phrased as the platform binding of the `continuous-delivery` §B invariant that it references rather than restates.
+- [x] **acceptance-2** The rule names `gh release upload` without `--clobber` as the safe primitive and the `ncipollo/release-action` `allowUpdates` options that must be set.
+- [x] **acceptance-3** The DE translation is structurally in sync.
+- [x] **acceptance-4** The rationale cites the nolte/vale-style v0.1.14 to v0.1.17 release bodies.
 
 ## Test hooks
 
-- **acceptance-1**: manual review in `nolte/claude-shared` plus the `spec-readiness-reviewer` agent; pending
-- **acceptance-2**: manual review; pending
-- **acceptance-3**: `spec` skill drift check in `nolte/claude-shared`; pending
-- **acceptance-4**: manual review; pending
+- **acceptance-1**: manual review of `github-actions-best-practices/en.md` §M in `nolte/claude-shared` at `5b4b681`, plus the `spec-readiness-reviewer` agent on pull request 932; passing
+- **acceptance-2**: manual review of `github-actions-best-practices/en.md:148` and `:149` at `5b4b681`; passing
+- **acceptance-3**: `tests/test_spec_translation_parity.py` in `nolte/claude-shared`, in the `test` job of run 52383600462 on `5b4b681`; passing
+- **acceptance-4**: manual review of `github-actions-best-practices/en.md:144` at `5b4b681`; passing
 
 ## Consistency notes
 
@@ -106,6 +106,31 @@ duplication. Three findings are new:
   of v0.1.14 to v0.1.17; reading the vale-style workflow history at those tags
   would settle it, and this run didn't. Resolution: proceed; the specification
   change brings the sources or the marker.
+
+**Delivery check of 2026-12-30.** The rule merged in `nolte/claude-shared` as
+pull request 932, commit `5b4b681`, and shipped in its release `v1.0.0`. The
+line numbers below are those of `github-actions-best-practices/en.md` at that
+commit, section M.
+
+- **`acceptance-1`.** Established: `:146` and `:147` are MUST NOT rules. `:147`
+  covers attached assets and names itself the platform binding of
+  `continuous-delivery` §B. `:146` covers the body, the name, and the two flags;
+  it extends `release-automation` §Operational contract, because §B speaks of
+  bytes and not of metadata. That's the split the re-run of 2026-12-25 asked
+  for. Neither rule restates its source.
+- **`acceptance-2`.** Established: `:148` names `gh release upload` without
+  `--clobber`. `:149` lists the four `omit*DuringUpdate` options,
+  `replacesArtifacts`, `artifactErrorsFailBuild`, and `removeArtifacts`.
+- **`acceptance-3`.** Established: the hook's run is green, and the test passes
+  locally on the current `develop`. The German §M was read by hand.
+- **`acceptance-4`.** Established: `:144` cites v0.1.14 to v0.1.17 and says the
+  step ran for each release from v0.1.12 on. That identifies the step by
+  correlation, the point the re-run of 2026-12-25 left open. What the bodies held
+  before the step ran isn't established, as pull request 932 records.
+- **Accepted deviation.** The two tool rules rest on two independent origins
+  each, below the three that the specification asks for. It marks both
+  `unverified`; pull request 932 records that the operator accepted this on
+  2026-12-28.
 
 ## Risks
 
