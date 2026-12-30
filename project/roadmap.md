@@ -83,7 +83,7 @@ detail: fine
 outcomes: [O-1, O-4]
 target_sprint: 4
 mvp: false
-status: active
+status: done
 ```
 
 A consumer repository builds an arbitrary Task-built release archive, attests its
@@ -97,11 +97,11 @@ archive workflow onto the new reusable. Requirements:
 
 Features:
 
-- [ ] `reusable-release-archive.yml`: Task-built archive, provenance attestation, attach to draft before publish (gh-plumbing)
-- [ ] `zizmor` `unpinned-uses` step in `reusable-actionlint.yaml`, hash pin required for every external reference (gh-plumbing)
-- [ ] Post-publish metadata rule in `spec/project/github-actions-best-practices/` (`nolte/claude-shared`)
-- [ ] `nolte/vale-style` consumes `reusable-release-archive.yml` and deletes `release-cd-archive.yml` (after a gh-plumbing release ships the first feature)
-- [ ] Spec corpus requires digest pins with a tag comment for `nolte/gh-plumbing` and own-org references, no later than the release that ships the pinning check (`nolte/claude-shared`)
+- [x] `reusable-release-archive.yml`: Task-built archive, provenance attestation, attach to draft before publish (gh-plumbing)
+- [x] `zizmor` `unpinned-uses` step in `reusable-actionlint.yaml`, hash pin required for every external reference (gh-plumbing)
+- [x] Post-publish metadata rule in `spec/project/github-actions-best-practices/` (`nolte/claude-shared`)
+- [x] `nolte/vale-style` consumes `reusable-release-archive.yml` and deletes `release-cd-archive.yml` (after a gh-plumbing release ships the first feature)
+- [x] Spec corpus requires digest pins with a tag comment for `nolte/gh-plumbing` and own-org references, no later than the release that ships the pinning check (`nolte/claude-shared`)
 
 ## Phase 3: Shared-configuration upkeep
 
