@@ -114,13 +114,17 @@ detail: coarse
 outcomes: [O-2]
 target_sprint: null
 mvp: false
-status: proposed
+status: cancelled
 ```
 
 Every consumer moves its `gh-plumbing` pin to `v3.0.0` or later and points
 `.github/release-drafter.yml` at the v8 commons file. After that, one shared file
 carries the release-drafter configuration without deprecated keys, and the guard
 and the docs describe that single-file state. Scope and acceptance criteria: #629.
+
+Cancelled on 2026-12-30 as a roadmap item, not as work: #629 delivered the outcome
+directly, without a feature or a sprint, and `done` needs a closed sprint. The
+surviving file is `.github/commons-release-drafter-v8.yml`.
 
 ### R-6: One shared shell lexer for the workflow-command masking guard
 
