@@ -27,7 +27,11 @@ composite action under `.github/actions/` or `actions/`, whose `uses:` is
   * `terraform-linters/setup-tflint@<ref>` sets `with.cache` to nothing but a
     literal `false` (its default);
   * `aquasecurity/trivy-action@<ref>` sets `with.cache` to a literal `false`
-    -- a missing key is the implicit `true`.
+    -- a missing key is the implicit `true`;
+  * `aquasecurity/setup-trivy@<ref>` sets `with.cache` to nothing but a
+    literal `false` (its default). It saves right after the installation, not
+    in a post step, so its reason is another one: it would take the Trivy
+    binary from a cache that other jobs can write, and run it unverified.
 
 An expression (`${{ ... }}`) is not a literal `false`: the guard can't tell
 what it resolves to, so it is a finding, as in checkout_credentials.py. Every
@@ -80,6 +84,7 @@ RULES: dict[str, dict[str, str]] = {
     "actions/setup-python": {"cache": "absent"},
     "terraform-linters/setup-tflint": {"cache": "off"},
     "aquasecurity/trivy-action": {"cache": "false"},
+    "aquasecurity/setup-trivy": {"cache": "off"},
 }
 
 
@@ -154,6 +159,15 @@ REBUILD = (f"A step that needs this cache must be rebuilt as split "
            f"actions/cache/restore + actions/cache/save steps; see {PATTERN}.")
 
 
+POST_STEP_SAVE = f"its post step would save that cache after the job's later steps ran. {REBUILD}"
+# Actions whose cache is refused for another reason than a save in the post step.
+OTHER_REASONS = {
+    "aquasecurity/setup-trivy": (
+        "it would restore the Trivy binary from a cache that other jobs can write, and run it "
+        "unverified. Leave the cache off."),
+}
+
+
 def check_input(action: str, key: str, state: str, with_nodes: list[yaml.Node],
                 step_line: int) -> list[tuple[int, str]]:
     """Return (line, message) for every occurrence of `key` that breaks `state`."""
@@ -174,8 +188,8 @@ def check_input(action: str, key: str, state: str, with_nodes: list[yaml.Node],
                 f"after the job's later steps ran. {REBUILD}")))
         elif not is_false(value_node):
             results.append((line, (
-                f"`{action}` sets `with.{key}: {value}`, not a literal `false`; its post "
-                f"step would save that cache after the job's later steps ran. {REBUILD}")))
+                f"`{action}` sets `with.{key}: {value}`, not a literal `false`; "
+                f"{OTHER_REASONS.get(action, POST_STEP_SAVE)}")))
     return results
 
 

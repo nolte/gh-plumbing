@@ -1,19 +1,22 @@
-"""Behavioural tests for `fail-on-findings` in reusable-trivy.yaml (#682).
+"""Tests for reusable-trivy.yaml: `fail-on-findings` (#682) and the setup order (#686).
 
 The step behind the input promises that a fixable critical finding fails the
 job, that a scan Trivy couldn't finish fails it with another message instead of
 passing, and that nothing changes for a caller who doesn't set the input.
 
-Each test runs the step's real `run:` body under bash in a throwaway git
+Each of these tests runs the step's real `run:` body under bash in a throwaway git
 repository. Trivy is a stub on PATH that records its arguments and answers with
 a canned report, log and exit code, so the tests judge the step, not the
 scanner; `git` and `jq` are the real tools.
+
+The class guard at the end reads every workflow and composite action: setup-trivy
+deletes `./trivy` of the workspace, so it may only run before a checkout.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import pathlib
-import shutil
 import subprocess
 
 import pytest
@@ -21,6 +24,12 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+_spec = importlib.util.spec_from_file_location(
+    "builtin_action_cache", REPO_ROOT / "scripts" / "builtin_action_cache.py")
+cache_guard = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+_spec.loader.exec_module(cache_guard)
+SETUP = "Install Trivy"
 SCAN = "Run Trivy vulnerability scanner in repo mode"
 UPLOAD = "Upload Trivy scan results to GitHub Security tab"
 GATE = "Fail on fixable critical findings"
@@ -161,13 +170,11 @@ def test_the_uploaded_report_is_not_scanned(run):
     assert "trivy-results.sarif" not in run(0).tree
 
 
-def test_a_deleted_trivy_directory_is_scanned_again(run):
-    (run.work / "trivy").mkdir()
-    (run.work / "trivy" / "package-lock.json").write_text("{}", encoding="utf-8")
+def test_a_file_deleted_by_the_first_scan_is_scanned_again(run):
+    (run.work / "trivy_envs.txt").write_text("tracked", encoding="utf-8")
     commit(run.work)
-    shutil.rmtree(run.work / "trivy")  # as setup-trivy does
-    assert "trivy" in run(0).tree
-    assert (run.work / "trivy" / "package-lock.json").exists()
+    (run.work / "trivy_envs.txt").unlink()  # as trivy-action does
+    assert "trivy_envs.txt" in run(0).tree
 
 
 def test_a_file_overwritten_through_a_report_symlink_is_restored(run):
@@ -231,7 +238,7 @@ def test_the_input_is_an_opt_in_boolean():
 
 
 def test_the_gate_comes_last_and_only_the_input_decides():
-    assert [s["name"] for s in steps()] == ["Checkout code", SCAN, UPLOAD, GATE]
+    assert [s["name"] for s in steps()] == [SETUP, "Checkout code", SCAN, UPLOAD, GATE]
     gate = step(GATE)
     # No condition on the event: it runs on fork and Dependabot pull requests.
     assert gate["if"] == "${{ inputs.fail-on-findings }}"
@@ -246,7 +253,7 @@ def test_the_gate_comes_last_and_only_the_input_decides():
 def test_scan_and_upload_do_not_depend_on_the_input():
     scan, upload = step(SCAN), step(UPLOAD)
     assert set(scan) == {"name", "uses", "with"}
-    assert scan["with"] == {"scan-type": "fs", "ignore-unfixed": True, "format": "sarif",
+    assert scan["with"] == {"skip-setup-trivy": True, "scan-type": "fs", "ignore-unfixed": True, "format": "sarif",
                             "output": "trivy-results.sarif", "severity": "CRITICAL", "cache": False}
     assert set(upload) == {"name", "if", "uses", "with"}
     assert upload["with"] == {"sarif_file": "trivy-results.sarif"}
@@ -260,3 +267,84 @@ def test_this_repository_opts_in():
     caller = workflow("build-static-tests.yaml")["jobs"]["security"]
     assert caller["with"] == {"fail-on-findings": True}
     assert "if" not in caller
+
+
+# --- class guard: Trivy is installed before the checkout (#686) --------------
+
+
+def test_the_setup_names_its_version():
+    # Its default is `latest`, which would change the scanner unseen.
+    setup = step(SETUP)
+    assert set(setup) == {"name", "uses", "with"}
+    assert set(setup["with"]) == {"version"}
+    assert setup["with"]["version"].startswith("v")
+
+
+def setup_order_findings(document: object) -> list[str]:
+    """Every step of a workflow or composite action that could delete a caller's `trivy/`."""
+    if not isinstance(document, dict):
+        return []
+    # A composite action can't tell what its caller checked out before, so a
+    # setup-trivy step in one counts as coming after a checkout. The other way
+    # round, a step that runs a local action counts as a checkout: that action
+    # may run one, and is itself only there after one.
+    scopes = [(name, job.get("steps"), False) for name, job in (document.get("jobs") or {}).items()]
+    scopes.append(("(composite)", (document.get("runs") or {}).get("steps"), True))
+    findings = []
+    for scope, scope_steps, checked_out in scopes:
+        for number, entry in enumerate(scope_steps or [], 1):
+            uses = str(entry.get("uses", ""))
+            action = cache_guard.normalise(uses.partition("@")[0])
+            if action == "actions/checkout" or uses.startswith("./"):
+                checked_out = True
+            elif action == "aquasecurity/setup-trivy" and checked_out:
+                findings.append(f"{scope}, step {number}: setup-trivy after a checkout")
+            elif action == "aquasecurity/trivy-action":
+                skip = (entry.get("with") or {}).get("skip-setup-trivy")
+                if skip is not True and skip != "true":
+                    findings.append(f"{scope}, step {number}: trivy-action without skip-setup-trivy: true")
+    return findings
+
+
+def test_no_workflow_installs_trivy_after_a_checkout():
+    files = cache_guard.candidate_files(REPO_ROOT)
+    texts = {path: path.read_text(encoding="utf-8") for path in files}
+    # Guard against a vacuous pass: a moved directory would check nothing.
+    assert WORKFLOWS / "reusable-trivy.yaml" in texts
+    assert REPO_ROOT / "actions" / "setup-vale" / "action.yml" in texts
+    # The whole path as key: every composite action has the same file name.
+    found = {str(path.relative_to(REPO_ROOT)): setup_order_findings(yaml.safe_load(text)) for path, text in texts.items()}
+    assert {name: findings for name, findings in found.items() if findings} == {}
+
+
+CHECKOUT_STEP = {"uses": "actions/checkout@v7"}
+SETUP_STEP = {"uses": "aquasecurity/setup-trivy@v0.3.1"}
+
+
+def scan_step(**inputs: object) -> dict:
+    return {"uses": "aquasecurity/trivy-action@v0.36.0", "with": inputs}
+
+
+@pytest.mark.parametrize("skip", [True, "true"])
+def test_the_guard_accepts_the_setup_before_the_checkout(skip):
+    good = [SETUP_STEP, CHECKOUT_STEP, scan_step(**{"skip-setup-trivy": skip})]
+    # A checkout in another job has its own workspace.
+    assert setup_order_findings({"jobs": {"a": {"steps": good}, "b": {"steps": good}}}) == []
+
+
+@pytest.mark.parametrize("bad_steps", [
+    [CHECKOUT_STEP, SETUP_STEP],
+    [SETUP_STEP, CHECKOUT_STEP, SETUP_STEP],
+    [{"uses": "./actions/get-sources"}, SETUP_STEP],
+    [CHECKOUT_STEP, {"uses": "AquaSecurity//Setup-Trivy@v0.3.1"}],
+    [{"uses": "aquasecurity/trivy-action@v0.36.0"}],
+    [scan_step()],
+    [scan_step(**{"skip-setup-trivy": False})],
+    [scan_step(**{"skip-setup-trivy": "${{ inputs.skip }}"})],
+])
+def test_the_guard_refuses_a_setup_that_can_delete_the_callers_files(bad_steps):
+    assert len(setup_order_findings({"jobs": {"j": {"steps": bad_steps}}})) == 1
+
+
+def test_the_guard_refuses_the_setup_in_a_composite_action():
+    assert len(setup_order_findings({"runs": {"using": "composite", "steps": [SETUP_STEP]}})) == 1
