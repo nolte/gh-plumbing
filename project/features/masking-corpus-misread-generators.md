@@ -42,11 +42,11 @@ consistency_check:
     - kind: drift
       target: project/plans/masking-guard-shared-lexer.md
       resolution: proceed
-      evidence: "plan:35, :189, :201, :210-215, :294-297, :319, :479, :484 (question 4 named as open in eight places); roadmap.md:143 and :147-161 (no entry for this feature)"
+      evidence: "plan:35, :189, :201, :210-215, :294-297, :319, :479, :484 (eight places that name question 4 as open or need an edit once it is decided); roadmap.md:143 and :147-161 (no entry for this feature)"
     - kind: drift
       target: scripts/workflow_command_masking.py
       resolution: proceed
-      evidence: "`git diff 455d96c 4495adf -- scripts/workflow_command_masking.py`: 20 added lines, all in `ALLOWED` (`ACTIONLINT_FINDINGS` and its entry), from aec67eb (#665); plan:11 and :31 name 455d96c as the baseline"
+      evidence: "`git diff 455d96c 4495adf -- scripts/workflow_command_masking.py`: 20 added lines, the constant `ACTIONLINT_FINDINGS` and its `ALLOWED` entry, from aec67eb (#665); plan:11 and :31 name 455d96c as the baseline"
     - kind: drift
       target: spec/project/feature/en.md
       resolution: proceed
@@ -79,37 +79,37 @@ commit every later step compares against anew.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** For each of the five P1 seeds (548, 5501, 5502, 5731, 5901) at 20000 bodies, the corpus contains at least one substitution of each of five forms: `case` as its first command after an assignment, with an `esac` behind it; the same without an `esac`; `case` as its first command after a redirect; a `case` whose `in` is followed directly by `esac)`; and a double-quoted backtick with `\"` inside.
+- [ ] **acceptance-1** For each of the five P1 seeds (548, 5501, 5502, 5731, 5901) at 20000 bodies, the corpus contains at least one substitution of each of five forms: `case` as its first command after an assignment, with an `esac` behind it; the same without an `esac`; `case` as its first command after a redirect; `case` as its first command whose `in` is followed directly by `esac)`; and a double-quoted backtick with `\"` inside.
 - [ ] **acceptance-2** `python3 scripts/tests/masking_differential.py ends` over the five P1 seeds lists at least one generated text of each of the five forms among its differing ends.
 - [ ] **acceptance-3** The plan's table under "Substitution ends against bash" carries the counts of that run (bodies, unique texts, substitutions, differing ends per class) in a column of its own, as the reference for steps 1 to 11, beside the counts of 2026-12-25, which stay.
 - [ ] **acceptance-4** The corpus run reports no accepted body that prints the value without a known gap and no body without an end, for seed 548 at 2000 bodies and for each of the five P1 seeds at 20000. A false accept the new forms uncover has an entry in `GAPS` named for its issue.
-- [ ] **acceptance-5** No function of `scripts/workflow_command_masking.py` differs from its text at the baseline commit the plan names.
-- [ ] **acceptance-6** The plan states question 4 as decided in each of five sections (Can an existing reader be promoted?; Substitution ends against bash; Step 0; Step 3; Open questions): `nested_walk` stays the base of the lexer, the generators for the known misreads come before step 1, and their fix stays in step 3, not before step 2.
-- [ ] **acceptance-7** The plan names as its baseline a commit at which the guard equals the guard on `develop` when this feature starts, and states what changed in the guard between `455d96c` and that commit.
+- [ ] **acceptance-5** `scripts/workflow_command_masking.py` equals its content at the baseline commit the plan names.
+- [ ] **acceptance-6** The plan states question 4 as decided in each of five sections (Can an existing reader be promoted?; Substitution ends against bash; Step 0; Step 3; Open questions): `nested_walk` stays the base of the lexer, the generators for the known misreads come before step 1, and their fix stays in step 3, not before step 2. No sentence of the plan still says that the corpus generates none of these forms.
+- [ ] **acceptance-7** The plan names as its comparison baseline a commit at which the guard equals the guard on `develop` when this feature is done, uses it in every instruction to compare against the baseline, and states what changed in the guard between `455d96c` and that commit. It keeps `455d96c`, named apart from the comparison baseline, as the commit its line numbers refer to.
 
 ## Test hooks
 
-- **acceptance-1**: a test that searches `corpus.corpus(seed, 20000)` of each P1 seed for each form, anchored at the substitution's opener, beside the other corpus properties in `scripts/tests/test_workflow_command_masking_bash.py` or in `scripts/tests/test_masking_differential.py`, with its measured run time in the module docstring; pending
+- **acceptance-1**: a test that searches the generated corpus for each form, anchored at the substitution's opener, in `scripts/tests/test_masking_differential.py` for a corpus size CI has time for, and a hand run of the same search over the five P1 seeds at 20000 bodies, result in the pull request; pending
 - **acceptance-2**: hand run of `python3 scripts/tests/masking_differential.py ends` over the five P1 seeds, the listed texts read against the five forms; pending
 - **acceptance-3**: manual read of the plan's table under "Substitution ends against bash" against the output of that run; pending
 - **acceptance-4**: `scripts/tests/test_workflow_command_masking_bash.py` (seed 548, 2000 bodies) and a hand run of `python3 scripts/tests/masking_corpus.py --seed <n> --count 20000` for each P1 seed, exit status 0; pending
 - **acceptance-5**: `git diff <baseline> -- scripts/workflow_command_masking.py` prints nothing, with the baseline of acceptance-7; pending
-- **acceptance-6**: manual read of the plan at the five named sections against the decision of 2026-12-30 recorded below; pending
-- **acceptance-7**: `git diff <baseline> origin/develop -- scripts/workflow_command_masking.py` prints nothing; manual read of the plan's baseline paragraph against `git log 455d96c..<baseline> -- scripts/workflow_command_masking.py`; pending
+- **acceptance-6**: manual read of the plan at the five named sections against the decision of 2026-12-30 on nolte/gh-plumbing#641, and a search of the plan for the old statement; pending
+- **acceptance-7**: `git diff <baseline> origin/develop -- scripts/workflow_command_masking.py` prints nothing; manual read of the plan's baseline paragraph, and of every other place that names `455d96c`, against `git log 455d96c..<baseline> -- scripts/workflow_command_masking.py`; pending
 
 ## Consistency notes
 
 Reviewed on 2026-12-30 (`feature-consistency-reviewer@4495adf`) as the first of
 two features that follow step 0 of the plan. No duplication, and no overlap
 with the sibling draft F-10. The reviewer read a draft with five criteria; the
-wording above follows its findings and wasn't reviewed again.
+wording above follows its findings and those of an independent review of the
+pull request at `46a28c7`. The result wasn't reviewed again.
 
 **The decision this feature records.** Decided by the operator on 2026-12-30, in
 the session that decomposed this feature: `nested_walk` stays the base of the
 lexer; the corpus generators for the known misreads move before step 1; the fix
-of the misreads stays in step 3. Unestablished: that the decision is posted on
-nolte/gh-plumbing#641; no comment was posted when this file was written, and
-reading the issue's comments settles it.
+of the misreads stays in step 3. Established: the decision is posted on
+nolte/gh-plumbing#641 (issuecomment-8216477720, 2026-12-30).
 
 **Overlap: F-8 measured the same thing.** Established: F-8 acceptance-4 and its
 hook (`masking-lexer-plan-gaps.md:72`, `:81`) run the same command over the same
@@ -146,9 +146,11 @@ mixes words and redirects in any order (`masking_corpus.py:259-262`) inside
 `x=$(…)` and `: $(…)` (277–279), so it can already draw `> f case` or `in esac)`
 as arguments, where the walk reads correctly (plan, line 177). A search by text
 would pass without a new generator; acceptance-1 now names the position.
-Unestablished: that today's corpus contains none of the five forms at those
-positions. That was read from the grammar, not measured; a search anchored at
-the opener over the five seeds settles it. Resolution: proceed.
+Established: today's corpus contains none of the five forms at those positions.
+The review of the pull request searched the five P1 seeds at 20000 bodies and
+found none, and `ends` over the same bodies reports 5 differing ends, all of
+the known class of an argument `case` after a reserved word. Resolution:
+proceed.
 
 **Prior art: the pinned misread tests.** Established:
 `test_ends_reports_the_known_misreads` (`test_masking_differential.py:304-320`)
@@ -162,8 +164,9 @@ classes (`masking_differential.py:648-651`); three of the forms share the
 class where bash ends earlier. acceptance-2 therefore asks for listed texts, not classes.
 Resolution: proceed.
 
-**Drift: question 4 stands in eight places of the plan.** Established: lines
-35, 189, 201, 210–215, 294–297, 319, 479 and 484. acceptance-6 and its hook
+**Drift: the decision touches eight places of the plan.** Established: lines
+35, 210–215 and 484 leave question 4 open; lines 189, 201, 294–297, 319 and 479
+need an edit after the decision and the generators exist. acceptance-6 and its hook
 name the five sections. The feature list of R-6 in the roadmap
 (`roadmap.md:147-161`) has no entry for this feature and line 143 says "twelve
 steps"; that belongs to the roadmap skills, not to this file. Resolution:
@@ -177,23 +180,33 @@ names no other commit on that file. No reader changed. The draft's criterion
 "equals its content at `455d96c`" would have failed on the day it was written,
 and P3 against `455d96c` audits with the old guard's own `ALLOWED`
 (`masking_differential.py:510`). acceptance-7 was added and acceptance-5
-reworded for it. Resolution: proceed.
+reworded for it. The added lines also shift every line number of the plan after
+line 2450 (`nested_walk` is 4521 there and 4541 now), so acceptance-7 keeps
+`455d96c` as the commit the line numbers refer to instead of moving them all.
+Resolution: proceed.
 
 **Drift: grouped criteria.** Established: acceptance-6 holds three statements
 in one read of the plan, as F-8 acceptance-2 did, and acceptance-5 is a scope
-boundary, not a behaviour. Resolution: proceed.
+boundary, not a behaviour. The hooks use a colon and a semicolon where the spec
+shows em dashes, as F-7 and F-8 do, because Vale refuses the dashes.
+Resolution: proceed.
 
 ## Risks
 
 - A generator may uncover a body that bash prints and the guard accepts. The
   guard's readers can't change in this feature, so that needs an issue and a
   `GAPS` entry, or it stops the feature.
-- The hand-found forms as written are syntax errors as whole bodies
-  (`$(x=1 case y in a) :;; esac)`), so bash prints nothing from them; `ends`
-  still reads them through its probe. Only forms such as
-  `: $(y=1 case z in a); echo "$VALUE"` reach the oracle.
-- The run time of a search over 100000 generated bodies in CI isn't measured;
-  the corpus test module has a 30 s ceiling.
+- Three of the five forms as written (`$(x=1 case y in a) :;; esac)`, the
+  redirect form and `$(case x in esac) echo;; esac)`) are syntax errors in
+  bash, which prints nothing from them; `ends` still reads them through its
+  probe. The form without `esac`, the backtick form and a bare
+  `$(case x in esac)` run and can print, so they can trigger the first risk.
+- Generating and searching the 100000 bodies of the five P1 seeds took about
+  40 s in the review, more than the corpus test module's 30 s ceiling. CI
+  therefore searches a smaller corpus, in which a rare form may not occur.
+- The hand run of acceptance-4 is slow: five seeds in parallel at 20000 bodies
+  didn't finish within 550 s in the review. Whether the criterion holds on
+  today's corpus isn't measured.
 - More misread classes may exist. Nobody has searched for them systematically,
   and a corpus can't count a form it doesn't generate.
 - Moving the baseline changes what every later step compares against. If

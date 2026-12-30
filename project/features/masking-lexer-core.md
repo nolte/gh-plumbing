@@ -14,7 +14,7 @@ consistency_check:
     - kind: drift
       target: scripts/workflow_command_masking.py
       resolution: revisit-after F-9 acceptance-7
-      evidence: "`git diff 455d96c 4495adf -- scripts/workflow_command_masking.py`: 20 added lines in `ALLOWED`, from aec67eb (#665); masking_differential.py:510 (P3 audits with each guard's own `ALLOWED`); plan:11 and :31"
+      evidence: "`git diff 455d96c 4495adf -- scripts/workflow_command_masking.py`: 20 added lines, the constant `ACTIONLINT_FINDINGS` and its `ALLOWED` entry, from aec67eb (#665); masking_differential.py:510 (P3 audits with each guard's own `ALLOWED`); plan:11 and :31"
     - kind: drift
       target: scripts/tests/masking_differential.py
       resolution: proceed
@@ -75,7 +75,7 @@ the corpus with F-9's generators, against the baseline F-9 names in the plan.
 
 ## Acceptance criteria
 
-- [ ] **acceptance-1** `lex(text, entry)` returns a `Lexed` for every string, its runs cover the text exactly once and its spans nest properly, over a fuzz of a shell alphabet and over every prefix of every corpus text.
+- [ ] **acceptance-1** `lex(text, entry)` returns a `Lexed` for every string, its runs cover the text exactly once and its spans nest properly, over a fuzz of a shell alphabet, over every prefix of every corpus text of seed 548 at 2000 bodies, and over every whole text of the five P1 seeds at 20000 bodies.
 - [ ] **acceptance-2** For every unique text of the five P1 seeds at 20000 bodies and of this repository's bodies, `nested_walk`, `nested_arithmetic_walk`, `nested_quote_walk` and `ansi_quotes_marked` return exactly what they return at the plan's baseline commit, in each call form the guard uses: with a carried stack, the heredoc entry included, with `mark`, with `counted`, with `checkpoint` and `upto` through `walk_prefix`, and with `escaped` and `spaces`, both readings of `$$'` among them.
 - [ ] **acceptance-3** Against the guard at the plan's baseline commit, the verdict differential shows no differing finding and no differing used `ALLOWED` entry on the P1 seeds, with and without the `after` entry; the audit of this repository reports 0 findings and 0 stale entries and each body uses the same entries; and the interpreter-detection grid shows no difference.
 - [ ] **acceptance-4** The prefix invariant (`lex(text[:i], entry).exit` equals `lex(text, entry).stack_at(i)` at every token boundary) and the text-only invariant (the same result under every combination of the reading flags, and a substitution body read alone equals the parent's spans inside it where no backtick is on its stack) each hold and are each pinned by a test; the look-aheads of the steps of several characters and the comment in a backtick are tested by name, and a test pins what the content of a `((` re-read as a subshell was read as.
@@ -84,7 +84,7 @@ the corpus with F-9's generators, against the baseline F-9 names in the plan.
 
 ## Test hooks
 
-- **acceptance-1**: fuzz and partition tests for `lex` in `scripts/tests/`; pending
+- **acceptance-1**: fuzz and partition tests for `lex` in `scripts/tests/`, prefixes of seed 548 included; a hand run of the partition check over the five P1 seeds, result in the pull request; pending
 - **acceptance-2**: hand run of `python3 scripts/tests/masking_differential.py p1 --old <baseline>`, after `READERS` gained `ansi_quotes_marked` and `STACKS` the heredoc entry, result table in the pull request; pending
 - **acceptance-3**: hand runs of `masking_differential.py p2`, `p3` and `p4` with `--old <baseline>`, result tables in the pull request; pending
 - **acceptance-4**: prefix, text-only, look-ahead and `((` tests for `lex` in `scripts/tests/`; pending
@@ -96,7 +96,8 @@ the corpus with F-9's generators, against the baseline F-9 names in the plan.
 Reviewed on 2026-12-30 (`feature-consistency-reviewer@4495adf`). No overlap and
 no duplication with F-1 to F-8 or with the sibling draft F-9. The wording of
 the description, of acceptance-2 to acceptance-6 and of their hooks follows the
-findings and wasn't reviewed again.
+findings; acceptance-1 and the risks follow an independent review of the pull
+request at `46a28c7`. The result wasn't reviewed again.
 
 **Drift: the guard no longer equals `455d96c`.** Established with git, not by
 the reviewer, who inferred it from line anchors:
@@ -147,7 +148,7 @@ call `nested_walk` (guard, 4820–4831, 4895–4909). The new work is `lex`,
 
 **Drift: grouped criteria.** Established: four criteria hold two or three
 checks each; splitting them would pass seven. They stay grouped as in F-7 and
-F-8. Resolution: proceed.
+F-8, and the hooks use the punctuation of those files. Resolution: proceed.
 
 ## Risks
 
@@ -155,8 +156,9 @@ F-8. Resolution: proceed.
   stops, and the operator chooses with bash's output for each differing text.
 - The plan's other stop conditions apply: a needed dialect flag, about 800
   changed lines, or a third round of fixes. Its size estimate is +450 / −300.
-- `p1` over every prefix of every text of five seeds at 20000 bodies may not
-  finish in a usable time; that run time isn't measured.
+- The run time of acceptance-1 over every prefix of the texts of seed 548 at
+  2000 bodies isn't measured. If CI has no time for it, the prefixes move to a
+  hand run.
 - The plan gives `lex` a memo. Order-dependent errors from it show only in the
   `order` command, which isn't part of P1 to P6.
 - If a commit touches the guard between F-9 and this feature, the baseline
