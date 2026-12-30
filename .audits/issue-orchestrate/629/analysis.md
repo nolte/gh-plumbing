@@ -35,7 +35,7 @@ created: "2026-12-30"
 - **Established**: two repositories outside the list name the v6 file. `helm-charts-repo` has the pointer but no workflow that calls release-drafter. `pixoo-rest`, a fork last pushed on 2022-05-07, calls the v1.0.9 workflow and has no run on record.
 - **Established**: no consumer overrides a key; the 22 pointers contain only `_extends`.
 - **Established** (source at `219950e` and `a8c0645`): both v8.0.0 and v8.1.0 read `when`, `semver-increment`, `type: pre-exclude` and `type: version-resolver`.
-- **Unestablished**: that the migrated file gives the same result as the present pair for every label combination. Settled by the comparison in P1; not made yet.
+- **Established** (P1): the migrated file gives the same result as the pair on v8.0.0 and v8.1.0 for all 4096 label subsets and 20000 pairs of changes; deprecation warnings 7 before, 0 after; four altered files were reported as different.
 
 ## Scope
 
@@ -90,7 +90,7 @@ P1 → P2, P3
 ## Risks
 
 - The change reaches every consumer on merge. Mitigation: the comparison over both pinned versions, and a check of this repository's run right after the merge.
-- A caller still on v6 loses its target. Only pixoo-rest matches; a missing file fails its run instead of writing wrong notes.
+- A caller still on v6 loses its target. Only pixoo-rest matches. What v6 does with a missing target is unestablished: no v6 source or run was read.
 - Removing a public file is breaking: the pull request gets the `breaking-change` label. The open draft is already `v4.0.0`.
 - `nolte/claude-shared` names the removed file in specs and docs. Follow-up issue there.
 
@@ -104,3 +104,6 @@ P1 → P2, P3
 |---|---|---|---|---|
 
 ## Dispatch log
+2026-12-30 P1 dispatched to nolte-engineering:fullstack-developer — done, `68f0f5e`
+2026-12-30 P2 dispatched to nolte-shared:audience-doc-author — done
+2026-12-30 P3 no matching specialised agent — generalist remediation, `a6f7349`
