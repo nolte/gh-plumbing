@@ -189,6 +189,8 @@ jobs:
   # tests/test_gh_api_error_capture.py is the #524 class guard that no
   # workflow reads a `gh api` error body as data. Both had run in no job
   # (#525); shell and workflow files again, so no coverage line.
+  # tests/test_automerge_forks.py keeps the merge action off pull requests from
+  # forks; it reads the workflow files and has no module to measure.
   # tests/test_app_token_permissions.py is the #671 guard that every App
   # token but the propagation's is minted without `workflows`; workflow files,
   # so no coverage line.

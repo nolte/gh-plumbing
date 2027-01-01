@@ -27,10 +27,10 @@ def merge_steps(text: str) -> list[dict]:
 
 
 def merges_forks(text: str) -> bool:
-    # The action compares with the string "false"; an unquoted YAML false
-    # reaches it as the same string.
+    # The action compares with exactly "false"; an unquoted YAML false reaches
+    # it as that string, a quoted "False" doesn't.
     return any(
-        str(step.get("env", {}).get("MERGE_FORKS", "")).lower() != "false"
+        (value := (step.get("env") or {}).get("MERGE_FORKS")) != "false" and value is not False
         for step in merge_steps(text)
     )
 
@@ -46,4 +46,5 @@ def test_guard_sees_a_missing_or_changed_setting() -> None:
     line = '          MERGE_FORKS: "false"\n'
     assert line in text
     assert merges_forks(text.replace(line, ""))
-    assert merges_forks(text.replace(line, '          MERGE_FORKS: "true"\n'))
+    for value in ('"true"', '"False"', "0", ""):
+        assert merges_forks(text.replace(line, f"          MERGE_FORKS: {value}\n")), value
