@@ -79,3 +79,8 @@ jobs:
           # declared by commons-settings.yml and removing the per-PR
           # `gh api -X DELETE` catch-up step from consumer workflows.
           MERGE_DELETE_BRANCH: "true"
+          # The action merges pull requests from forks unless this is "false".
+          # The `automerge` label stays on a pull request when its author
+          # pushes again, so for a fork the label isn't tied to the commit a
+          # maintainer reviewed. Merge a fork's pull request by hand.
+          MERGE_FORKS: "false"
