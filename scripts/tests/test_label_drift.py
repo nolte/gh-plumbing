@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -114,3 +115,15 @@ def test_an_exclamation_mark_in_the_title_means_breaking_change(title, breaking)
         (ROOT / ".github" / "commons-release-drafter-v8.yml").read_text(encoding="utf-8"))
     rule = next(r for r in drafter["autolabeler"] if r["label"] == "breaking-change")
     assert any(re.search(p.strip("/"), title) for p in rule["title"]) is breaking
+
+
+def test_the_preset_reads_the_version_in_this_settings_file():
+    # A regex manager without a hit reports no error, and the sync it is there
+    # to trigger would silently never happen.
+    preset = json.loads((ROOT / "renovate-configs" / "common.json").read_text(encoding="utf-8"))
+    manager = next(m for m in preset["customManagers"] if m.get("depNameTemplate") == audit.COMMONS_REPO)
+    pattern = manager["managerFilePatterns"][0].strip("/")
+    assert re.search(pattern, ".github/settings.yml") and re.search(pattern, ".github/settings.yaml")
+    expression = manager["matchStrings"][0].replace("(?<", "(?P<")
+    text = (ROOT / ".github" / "settings.yml").read_text(encoding="utf-8")
+    assert len(re.findall(expression, text)) == 1

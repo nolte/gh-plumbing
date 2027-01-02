@@ -131,6 +131,21 @@ Three architectural alternatives are available the day drift turns load-bearing:
 Until then, treat **edits to `commons-*.yml` as a public API change** and
 roll them out as breaking changes.
 
+### Let Renovate trigger the sync
+
+The Settings App syncs a repository only when its own `.github/settings.yml`
+changes. Add this comment to the file, with the latest release, and Renovate
+changes it with every gh-plumbing release:
+
+```yaml
+# gh-plumbing-commons: v4.1.0
+```
+
+The manager is part of the shared Renovate preset, in the first release after
+`v4.1.0`. An older preset pin, or no Renovate at all, leaves the comment as it
+is. Merging the update applies the commons from the tip of `develop` at that
+moment, not the state of the release.
+
 ### Why the local `.github/settings.yml` here carries a propagation comment
 
 `gh-plumbing` is itself a consumer of its own commons. The Probot App reacts

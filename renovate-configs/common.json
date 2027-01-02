@@ -164,6 +164,14 @@
       ],
       "datasourceTemplate": "pypi",
       "depTypeTemplate": "workflow-pip-pin"
+    },
+    {
+      "customType": "regex",
+      "description": "Raise the gh-plumbing version a repository names in a comment of its .github/settings.yml. The Settings App applies a change of commons-settings.yml only when that file itself changes, so without this a repository nobody touches keeps the old labels and settings. Only a file that carries the comment `# gh-plumbing-commons: vX.Y.Z` is read.",
+      "managerFilePatterns": ["/(^|/)\\.github/settings\\.ya?ml$/"],
+      "matchStrings": ["# gh-plumbing-commons: (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "depNameTemplate": "nolte/gh-plumbing",
+      "datasourceTemplate": "github-releases"
     }
   ]
 }
