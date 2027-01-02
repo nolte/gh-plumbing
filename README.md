@@ -20,7 +20,7 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 | ```reusable-actionlint.yaml```               | Lint every workflow file with [actionlint](https://github.com/rhysd/actionlint), the shell in its `run:` blocks included, so an invalid workflow fails the pull request instead of sitting broken on the default branch. Also refuse every external `uses:` reference that isn't pinned to a 40-character commit digest. |
 | ```reusable-ansible-galaxy-push.yaml```      | Publish an Ansible role to [Ansible Galaxy](https://galaxy.ansible.com/) via [robertdebock/galaxy-action](https://github.com/robertdebock/galaxy-action).        |
 | ```reusable-ansible-molecule.yaml```         | Run a [Molecule](https://molecule.readthedocs.io/) test scenario via [gofrolist/molecule-action](https://github.com/gofrolist/molecule-action).                  |
-| ```reusable-automerge.yaml```                | Auto-merge pull requests via [pascalgn/automerge-action](https://github.com/pascalgn/automerge-action).                                                          |
+| ```reusable-automerge.yaml```                | Auto-merge pull requests via [pascalgn/automerge-action](https://github.com/pascalgn/automerge-action). Pull requests from forks are merged by hand.             |
 | ```reusable-branch-protection-audit.yaml```  | Compare the branch protection a repository declares in `.github/settings.yml` against what GitHub enforces, across classic protection and rulesets alike.        |
 | ```reusable-chain-bench.yaml```              | Run the supply-chain CIS (Center for Internet Security) benchmark via [aquasecurity/chain-bench-action](https://github.com/aquasecurity/chain-bench-action).     |
 | ```reusable-dependency-review.yaml```        | Gate pull requests against vulnerable or licence-incompatible dependency changes via [actions/dependency-review-action](https://github.com/actions/dependency-review-action). |
@@ -45,7 +45,7 @@ Centralised reusable [GitHub Actions workflows](https://docs.github.com/en/actio
 | ```reusable-stale.yaml```                    | Mark and close stale issues and pull requests via [actions/stale](https://github.com/actions/stale).                                                             |
 | ```reusable-terraform-checks.yaml```         | Run `terraform fmt -check`, `validate` and `test` on one Terraform module with a pinned Terraform release, credential-free, so tests that use `mock_provider` run on every pull request. |
 | ```reusable-tf-lint.yaml```                  | Lint Terraform sources with [terraform-linters/setup-tflint](https://github.com/terraform-linters/setup-tflint).                                                 |
-| ```reusable-trivy.yaml```                    | Scan the repository with [aquasecurity/trivy-action](https://github.com/aquasecurity/trivy-action).                                                              |
+| ```reusable-trivy.yaml```                    | Scan the repository with [aquasecurity/trivy-action](https://github.com/aquasecurity/trivy-action) and upload the findings to the Security tab, with an optional `fail-on-findings` gate for critical ones. |
 
 <!--td-workflows-end-->
 
@@ -195,3 +195,7 @@ shared tasks from [nolte/taskfiles](https://github.com/nolte/taskfiles)
 ## Links
 
 * [nolte/cookiecutter-gh-project](https://github.com/nolte/cookiecutter-gh-project) for templating.
+
+## License
+
+[MIT](LICENSE): Copyright (c) 2020-2027 nolte.
