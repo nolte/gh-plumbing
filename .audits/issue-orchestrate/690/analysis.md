@@ -81,3 +81,4 @@ none: slot override for #689 granted; v4.1.0 is published after the merge (opera
 |---|---|---|---|---|
 
 ## Dispatch log
+- 2027-01-02 P1 dispatched to nolte-shared:audience-doc-author — LICENSE and README section written; includes unaffected, strict docs build green

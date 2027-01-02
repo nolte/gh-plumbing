@@ -195,3 +195,7 @@ shared tasks from [nolte/taskfiles](https://github.com/nolte/taskfiles)
 ## Links
 
 * [nolte/cookiecutter-gh-project](https://github.com/nolte/cookiecutter-gh-project) for templating.
+
+## License
+
+[MIT](LICENSE): Copyright (c) 2020-2027 nolte.
