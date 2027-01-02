@@ -77,7 +77,7 @@ Das ist die einzige geteilte Release-Drafter-Konfiguration, und sie braucht Rele
 
 ### Typ-Labels an Pull Requests
 
-Die Kategorien greifen nur auf *Typ*-Labels: `feat`, `fix`, `chore`, `docs`. Der Block `autolabeler:` in der geteilten Konfiguration leitet dieses Label aus dem Conventional-Commits-Titel ab. Release-Drafter führt ihn nur bei Pull-Request-Events aus, nie beim Push, der den Entwurf aktualisiert. Ohne den folgenden Workflow landet ein Pull Request, der ohne von Hand gesetztes Typ-Label gemerged wird, unter keiner Kategorie.
+Die Kategorien greifen nur auf *Typ*-Labels: `feat`, `fix`, `chore`, `docs`. Der Block `autolabeler:` in der geteilten Konfiguration leitet dieses Label aus dem Conventional-Commits-Titel ab. Release-Drafter führt ihn nur bei Pull-Request-Events aus, nie beim Push, der den Entwurf aktualisiert. Ohne den folgenden Workflow landet ein Pull Request, der ohne von Hand gesetztes Typ-Label gemerged wird, unter keiner Kategorie. Ein `!` vor dem Doppelpunkt, wie in `feat!:`, setzt zusätzlich `breaking-change` und erhöht damit die Major-Version.
 
 Release-Drafter fügt Labels nur hinzu, solange seine Konfiguration nicht `sync-labels: true` setzt, und die geteilte Konfiguration setzt es nicht. Wechselt ein Titel den Typ, etwa von `feat:` zu `fix:`, bliebe das alte Label stehen, und der Changelog führte den Pull Request zweimal. Deshalb entfernt der Reusable nach Release-Drafter jedes andere Typ-Label vom Pull Request. Ein Titel, der kein Typ-Label ergibt, etwa `refactor:`, `ci:` oder freier Text, entfernt nichts, ein von Hand gesetztes Label bleibt also stehen. Andere Labels wie `documentation`, `release` oder `experimental` werden nie entfernt. Fehlt dem Pull Request das Label, das sein Titel ergibt, protokolliert der Schritt das und entfernt nichts. Das ist der Normalfall für ein Repository, dessen eigene Release-Drafter-Konfiguration andere Label-Namen verwendet. Ein Repository, dessen Konfiguration `feat`, `fix`, `chore` oder `docs` über Dateipfad oder Branch vergibt, verliert dieses Label, wenn der Titel ein anderes ergibt und der Pull Request dieses trägt. Das Entfernen braucht keine zusätzliche Berechtigung: `pull-requests: write` deckt es ab.
 
@@ -101,6 +101,21 @@ jobs:
 
 !!! warning "Warum `pull_request_target`"
     Unter `pull_request` erhält ein Pull Request aus einem Fork ein Token mit reinen Leserechten, und das Setzen des Labels schlägt fehl. Der Reusable checkt nichts aus und liest nur Metadaten wie Titel und Branch-Namen. Kein Code aus dem Pull Request läuft mit dem Schreib-Token. Füge ihm keinen Checkout des Pull-Request-Heads hinzu.
+
+!!! tip "Ohne Event-Policy: `pull_request`"
+    GitHub blockiert `pull_request_target` in öffentlichen Repositorys, die keine Actions-Event-Policy dafür haben. Ein Repository, dessen Pull Requests aus eigenen Branches kommen, kann stattdessen `pull_request` verwenden und Forks überspringen:
+
+    ```yaml
+    on:
+      pull_request:
+        types: [opened, reopened, edited]
+
+    jobs:
+      autolabel:
+        if: github.event.pull_request.head.repo.full_name == github.repository
+    ```
+
+    Alles andere bleibt wie oben gezeigt. Ein Pull Request aus einem Fork braucht sein Typ-Label dann von Hand.
 
 !!! note "Bereichs-Labels sind keine Kategorien"
     boring-cyborg-Labels wie `documentation` oder `cicd` beschreiben, *wo* ein Pull Request etwas geändert hat. Eine Kategorie, die auf eines davon griff, listete den Pull Request ein zweites Mal neben seinem Typ. Ein Pre-commit-Hook in gh-plumbing verweigert diese Kombination in der geteilten Konfiguration. Er verweigert auch Label-Muster wie `*`, Schlüssel, die Release-Drafter v8 als veraltet führt, und eine zweite geteilte Release-Drafter-Datei.

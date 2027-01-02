@@ -7,7 +7,12 @@
 # file as well (a comment touch is enough) so the App re-runs the merge.
 # Tracked by https://github.com/nolte/gh-plumbing/issues/331.
 #
-# Last propagation: 2026-11-18 — commons-settings.yml no longer declares a
+# Last propagation: 2027-01-02 — commons-settings.yml declares `audit`, drops
+# `github-actions` (the same area as `cicd`) and corrects label texts and the
+# `on-hold` color. The App deletes `github-actions` here; every issue and pull
+# request that carried it has `cicd` as well.
+#
+# Previous propagation: 2026-11-18 — commons-settings.yml no longer declares a
 # `master` entry (#481, ADR-006): its `restrictions.apps` can't work on a
 # user-owned repository, so GitHub rejects the master update and it applies
 # nothing (documented limit; not re-observed for master). This file now

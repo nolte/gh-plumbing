@@ -48,15 +48,15 @@ repository:
 labels:
   - name: bug
     color: "#CC0000"
-    description: An issue with the system.
+    description: Issue type — something doesn't work. Pull requests use `fix`.
 
   - name: enhancement
     color: "#336699"
-    description: New functionality.
+    description: Issue type — new functionality. Pull requests use `feat`.
 
   - name: chore
     color: "#6e70ef"
-    description: Maintenance
+    description: Conventional Commits type `chore` — maintenance.
 
   - name: fix
     color: "#d73a4a"
@@ -72,11 +72,11 @@ labels:
 
   - name: question
     color: "#3ffc8a"
-    description: User question
+    description: Issue type — a user question.
 
   - name: documentation
     color: "#caa7e8"
-    description: Update documentation.
+    description: Area — touches `docs/**`. The pull-request type is `docs`.
 
   - name: frontend
     color: "#d876e3"
@@ -96,15 +96,15 @@ labels:
 
   - name: cicd
     color: "#fbca04"
-    description: ci/cd process functionality.
+    description: Area — touches GitHub Actions workflows or other CI/CD configuration.
 
   - name: project-config
     color: "#ed979d"
-    description: Change GitHub project config, keep a extra eye on merge.
+    description: Area — changes the GitHub project configuration; review with extra care.
 
   - name: breaking-change
     color: "#fc415d"
-    description: Planed braking provider change.
+    description: Breaks consumers; raises the major version of the next release.
 
   - name: duplicate
     color: "#cfd3d7"
@@ -116,11 +116,11 @@ labels:
 
   - name: wontfix
     color: "#ffffff"
-    description: ""
+    description: Won't be worked on.
 
   - name: automerge
     color: "#19F700"
-    description: "Allow automatic Merge."
+    description: Merge automatically once every required check is green.
 
   - name: spec
     color: "#c5def5"
@@ -142,10 +142,6 @@ labels:
     color: "#5319e7"
     description: Version-alignment PR — excluded from release-drafter changelog.
 
-  - name: github-actions
-    color: "#000000"
-    description: Touches GitHub Actions workflows under `.github/workflows/`.
-
   - name: stale
     color: "#cccccc"
     description: Auto-applied by actions/stale to inactive issues and pull requests.
@@ -154,14 +150,18 @@ labels:
     color: "#d4c5f9"
     description: Exploratory work from an `exp/` branch. Excluded from release notes.
 
+  # The default of `audit-label` in reusable-pr-lint.yaml. Undeclared, the label
+  # exists only where a repository declares it itself, and the traceability
+  # rule that reads it never applies anywhere else.
+  - name: audit
+    color: "#ededed"
+    description: Tracks a portfolio audit; pull requests that link it record their source.
+
   # Named by `exempt-issue-labels` / `exempt-pr-labels` in
-  # reusable-stale.yaml, which lists `bug,wip,on-hold`. Neither `wip` nor
-  # `on-hold` was ever declared here, so two thirds of that exemption did
-  # nothing: an issue parked on purpose was staled anyway unless it happened
-  # to be a `bug`. `wip` stays undeclared -- a draft pull request already
-  # says the same thing, and stale exempts nothing by draft state.
+  # reusable-stale.yaml, next to `bug`. Every label listed there has to be
+  # declared here, or the exemption does nothing.
   - name: on-hold
-    color: "#fbca04"
+    color: "#bfd4f2"
     description: Parked on purpose; excluded from stale automation.
 
 # <!--td-commons-settings-labels-end-->

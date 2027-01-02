@@ -77,7 +77,7 @@ This is the only shared release-drafter configuration, and it needs release-draf
 
 ### Type labels on pull requests
 
-The categories match *type* labels only: `feat`, `fix`, `chore`, `docs`. The `autolabeler:` block in the shared configuration derives that label from the Conventional-Commits title. release-drafter runs it only on pull-request events, never on the push that updates the draft. Without the workflow below, a pull request merged without a hand-applied type label lands under no category.
+The categories match *type* labels only: `feat`, `fix`, `chore`, `docs`. The `autolabeler:` block in the shared configuration derives that label from the Conventional-Commits title. release-drafter runs it only on pull-request events, never on the push that updates the draft. Without the workflow below, a pull request merged without a hand-applied type label lands under no category. A `!` before the colon, as in `feat!:`, adds `breaking-change` as well, which raises the major version.
 
 release-drafter only adds labels unless its configuration sets `sync-labels: true`, which the shared configuration doesn't. When a title changes type, for example from `feat:` to `fix:`, the old label would stay and the changelog would list the pull request twice. So once release-drafter has run, the reusable removes every other type label from the pull request. A title that implies no type label, such as `refactor:`, `ci:`, or free text, removes nothing, so a label set by hand stays. Other labels, such as `documentation`, `release`, or `experimental`, are never removed. If the pull request lacks the label its title implies, the step logs that and removes nothing. That's the normal case for a repository whose own release-drafter configuration uses other label names. A repository whose configuration assigns `feat`, `fix`, `chore`, or `docs` by file path or branch loses that label when the title implies a different one and the pull request carries it. Removing a label needs no extra permission: `pull-requests: write` covers it.
 
@@ -101,6 +101,21 @@ jobs:
 
 !!! warning "Why `pull_request_target`"
     Under `pull_request`, a fork pull request gets a read-only token and the label write fails. The reusable checks out nothing and reads only metadata, such as the title and branch name. No code from the pull request runs with the write token. Don't add a checkout of the pull request head to it.
+
+!!! tip "Without an event policy: `pull_request`"
+    GitHub blocks `pull_request_target` in public repositories that have no Actions event policy for it. A repository whose pull requests come from its own branches can use `pull_request` instead and skip forks:
+
+    ```yaml
+    on:
+      pull_request:
+        types: [opened, reopened, edited]
+
+    jobs:
+      autolabel:
+        if: github.event.pull_request.head.repo.full_name == github.repository
+    ```
+
+    Everything else stays as shown earlier. A pull request from a fork then needs its type label by hand.
 
 !!! note "Area labels aren't categories"
     boring-cyborg labels such as `documentation` or `cicd` describe *where* a pull request changed something. A category that matched one listed the pull request a second time, next to its type. A pre-commit hook in gh-plumbing refuses that combination in the shared configuration. It also refuses label patterns such as `*`, keys that release-drafter v8 deprecates, and a second shared release-drafter file.
