@@ -126,6 +126,12 @@ autolabeler:
   - label: "release"
     title:
       - '/^chore\(release\):/'
+  # `feat!:` and the like announce a breaking change. Without the label the
+  # version resolver above never learns of it, and the release goes out as a
+  # minor or patch. Any type counts, also one without a type label.
+  - label: "breaking-change"
+    title:
+      - '/^[a-z]+(\(.+\))?!:/'
   # Exploratory work is not something a consumer shipped, so it does not belong
   # in the changelog. Without this pairing an `exp/` pull request landed
   # uncategorised in the "shipped" section, which reads as a delivered change.

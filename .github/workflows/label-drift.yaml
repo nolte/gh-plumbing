@@ -1,0 +1,44 @@
+name: Label Drift
+
+# Compares the labels every public repository declares with the ones it has.
+# The Settings App applies a changed palette only when a repository's own
+# `.github/settings.yml` changes, so repositories fall behind without an error
+# (scripts/label_drift.py). Reads only. The workflow token reads public
+# repositories; private ones aren't in the listing.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: label-drift
+  cancel-in-progress: false
+
+jobs:
+  label-drift:
+    name: Label Drift
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install PyYAML
+        run: pip install --require-hashes --no-deps -r scripts/requirements-audit.txt
+
+      - name: Compare declared against live labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/label_drift.py
