@@ -133,6 +133,21 @@ Drei architektonische Alternativen stehen bereit, sobald Drift load-bearing wird
 Bis dahin gilt: **Änderungen an `commons-*.yml` sind eine Public-API-Änderung**
 und werden als Breaking Change ausgerollt.
 
+### Renovate den Sync auslösen lassen
+
+Die Settings App synchronisiert ein Repository nur, wenn sich seine eigene
+`.github/settings.yml` ändert. Füge der Datei diesen Kommentar mit dem neuesten
+Release hinzu, dann ändert Renovate ihn mit jedem gh-plumbing-Release:
+
+```yaml
+# gh-plumbing-commons: v4.1.0
+```
+
+Der Manager gehört zum geteilten Renovate-Preset, ab dem ersten Release nach
+`v4.1.0`. Ein älterer Preset-Pin oder ein Repository ohne Renovate lässt den
+Kommentar unverändert. Der Merge des Updates wendet die Commons so an, wie sie
+in diesem Moment auf `develop` stehen, nicht wie im Release.
+
 ### Warum die lokale `.github/settings.yml` hier einen Propagation-Kommentar trägt
 
 `gh-plumbing` ist Konsument seiner eigenen Commons. Die Probot App reagiert

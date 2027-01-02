@@ -7,6 +7,9 @@
 # file as well (a comment touch is enough) so the App re-runs the merge.
 # Tracked by https://github.com/nolte/gh-plumbing/issues/331.
 #
+# Renovate raises this version with each release, which triggers that sync:
+# gh-plumbing-commons: v4.1.0
+#
 # Last propagation: 2027-01-02 — commons-settings.yml declares `audit`, drops
 # `github-actions` (the same area as `cicd`) and corrects label texts and the
 # `on-hold` color. The App deletes `github-actions` here; every issue and pull
