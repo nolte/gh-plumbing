@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
 
 import pytest
 import yaml
 
-import branch_protection_audit as audit
-import label_drift as drift
-
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import branch_protection_audit as audit  # noqa: E402
+import label_drift as drift  # noqa: E402
+
 BUG = {"name": "bug", "color": "#CC0000", "description": "Broken."}
 LIVE_BUG = {"name": "bug", "color": "cc0000", "description": "Broken."}
 EXTENDS = {"_extends": "gh-plumbing:.github/commons-settings.yml"}
